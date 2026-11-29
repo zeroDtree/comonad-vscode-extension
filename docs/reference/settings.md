@@ -41,6 +41,18 @@ JSON files hold the same names.
 | `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), `low`, `medium`, `high` or `max`; the provider's `topEffort` caps it |
 
 Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
+
+### Provider presets
+
+These are optional definitions: they appear in **Add provider** and create a provider entry only after you add one.
+
+| Provider | Base URL | Key env | Notes |
+| --- | --- | --- | --- |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY`, `ZHIPUAI_API_KEY`, `GLM_API_KEY` | GLM-5.3/5.4 always think; the catalog is used when `/models` cannot answer |
+| Kimi | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY`, `KIMI_API_KEY` | International base `https://api.moonshot.ai/v1`; keys are site-specific |
+| MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan uses a regional base; override it in the entry |
+| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | Model ids contain slashes and may contain `:` suffixes; public model list |
+| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | Workspace-specific regional bases are also supported; thinking uses `enable_thinking` |
 | `contextWindow` | `0` | Override the model's input window; `0` uses the provider |
 
 ## Context compaction

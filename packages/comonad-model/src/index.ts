@@ -14,6 +14,11 @@
 export { MODEL_API_VERSION, assertApiVersion } from './api-version';
 export { customProvider } from './providers/custom';
 export { deepseekProvider } from './providers/deepseek';
+export { glmProvider } from './providers/glm';
+export { kimiProvider } from './providers/kimi';
+export { mimoProvider } from './providers/mimo';
+export { openrouterProvider } from './providers/openrouter';
+export { qwenProvider } from './providers/qwen';
 export { SKIP_SIGNATURE, demandsSignature, googleProvider, googleSignatures } from './providers/google';
 export { openaiProvider } from './providers/openai';
 export { opencodeGoProvider } from './providers/opencode-go';

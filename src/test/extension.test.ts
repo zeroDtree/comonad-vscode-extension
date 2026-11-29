@@ -6025,13 +6025,13 @@ suite('Cordis kernel', () => {
 				},
 			});
 			const shipped = await kernel.ctx.model.availableModels();
-			assert.deepStrictEqual(shipped.map((choice) => choice.label), ['deepseek-flash', 'gemini-3.8-flash', 'Auto']);
+			assert.deepStrictEqual(shipped.map((choice) => choice.label), ['deepseek-flash', 'deepseek-v4-pro', 'gemini-3.8-flash', 'Auto']);
 			assert.strictEqual(
 				shipped[0]!.description,
 				'deepseek-flash · https://api.deepseek.com · models not listed · no key — set DEEPSEEK_API_KEY',
 			);
 			assert.strictEqual(shipped[0]!.id, 'deepseek:deepseek-flash', 'a choice names provider and model');
-			assert.match(shipped[2]!.description, /deepseek — the first provider, model deepseek-flash/);
+			assert.match(shipped[3]!.description, /deepseek — the first provider, model deepseek-flash/);
 			assert.ok(shipped.every((choice) => choice.needsKey), 'no key anywhere marks every row, including Auto');
 			assert.deepStrictEqual(kernel.ctx.model.definitions().find((def) => def.id === 'deepseek')!.keyEnv, 'DEEPSEEK_API_KEY');
 			// The shipped prices are DeepSeek's peak cache-miss input and output rates, with the much
@@ -6388,6 +6388,11 @@ suite('Cordis kernel', () => {
 			'first-appearance order, Auto not grouped',
 		);
 		assert.strictEqual(providerLabelFor('opencode-go'), 'OpenCode Go');
+		assert.strictEqual(providerLabelFor('glm'), 'GLM');
+		assert.strictEqual(providerLabelFor('kimi'), 'Kimi');
+		assert.strictEqual(providerLabelFor('mimo'), 'MiMo');
+		assert.strictEqual(providerLabelFor('openrouter'), 'OpenRouter');
+		assert.strictEqual(providerLabelFor('qwen'), 'Qwen');
 		assert.strictEqual(providerLabelFor('some-new-vendor'), 'Some new vendor', 'unknown ids humanize');
 	});
 
@@ -6403,6 +6408,9 @@ suite('Cordis kernel', () => {
 			assert.ok(!ids.some((id) => id.includes('deepseek') || id.includes('custom')));
 			// opencode-go now ships its console origin, so it is a whole-provider setup row.
 			assert.ok(ids.includes('__setup:opencode-go'), 'opencode-go is a setup row');
+			for (const id of ['glm:glm-5.4', 'kimi:kimi-k3.1-pro', 'mimo:mimo-v2.6-pro', 'qwen', 'openrouter']) {
+				assert.ok(ids.includes(`__setup:${id}`), `${id} is offered as a setup row`);
+			}
 			// openai ships no catalog: one whole-vendor row. google/anthropic ship catalogs: model rows.
 			assert.ok(ids.includes('__setup:openai'), 'openai is a single setup row');
 			assert.ok(ids.includes('__setup:google:gemini-3.8-flash'), 'google lists its catalog model');
@@ -6457,6 +6465,42 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('a provider catalog backs an endpoint that cannot list models', async () => {
+		const kernel = await createTestKernel({
+			config: {
+				providers: {
+					g: { provider: 'glm', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3' },
+				},
+			},
+		});
+		try {
+			useFakeModel(kernel, {
+				name: 'openai',
+				async chat() {
+					return { message: { role: 'assistant', content: '' }, toolCalls: [] };
+				},
+				async listModels() {
+					throw new Error('models endpoint unavailable');
+				},
+			});
+			const choices = await kernel.ctx.model.availableModels({ refresh: true });
+			const labels = choices.filter((choice) => choice.id.startsWith('g:')).map((choice) => choice.label);
+			assert.ok(labels.includes('GLM-5.4'), 'the definition catalog is the offline menu');
+			assert.ok(choices.some((choice) => choice.modelId === 'glm-5.3'), 'the declared model is kept');
+			const probe = await kernel.ctx.model.probeProvider(kernel.ctx.model.providerFor('g:glm-5.3')!, '');
+			assert.ok(probe.models.some((model) => model.id === 'glm-5.4'), 'the wizard still offers catalog models');
+			assert.match(probe.error ?? '', /models endpoint unavailable/);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('OpenRouter model ids keep slashes and colon suffixes', () => {
+		const ref = 'openrouter:openai/gpt-5.2:free';
+		assert.deepStrictEqual(parseModelRef(ref), { providerId: 'openrouter', model: 'openai/gpt-5.2:free' });
+		assert.strictEqual(formatModelId('openrouter', 'openai/gpt-5.2:free'), ref);
+	});
+
 	test('a failed model list keeps the error for the wizard', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -6470,7 +6514,8 @@ suite('Cordis kernel', () => {
 				},
 			});
 			const probe = await kernel.ctx.model.probeProvider(kernel.ctx.model.providerFor('auto')!, '');
-			assert.deepStrictEqual(probe.ids, []);
+			assert.ok(probe.ids.includes('deepseek-flash'), 'the catalog backs the failed listing');
+			assert.ok(probe.models.length > 0);
 			assert.match(probe.error ?? '', /401/);
 			const choices = await kernel.ctx.model.availableModels();
 			assert.match(choices[0]!.description, /models not listed/);
@@ -9449,6 +9494,25 @@ suite('Markdown math plugin', () => {
 		assert.strictEqual(format.fenceFor('a```b'), '````');
 	});
 
+	test('the copy formatter fences a code block only when the whole text is selected', async () => {
+		const format = (await import(pathToFileURL(join(MATH_PACKAGE, 'src', 'format.mjs')).href)) as {
+			selectsWholeBlock(block: string, selected: string): boolean;
+		};
+		assert.strictEqual(format.selectsWholeBlock('npm run check-types', 'npm run check-types'), true);
+		assert.strictEqual(format.selectsWholeBlock('npm run check-types', 'npm run'), false);
+		assert.strictEqual(format.selectsWholeBlock('a\nb\n', 'a\nb'), true, 'a trailing newline does not make a full block partial');
+		assert.strictEqual(format.selectsWholeBlock('a\nb', 'a\n'), false);
+	});
+
+	test('the copy formatter uses the shortest inline-code delimiter', async () => {
+		const format = (await import(pathToFileURL(join(MATH_PACKAGE, 'src', 'format.mjs')).href)) as {
+			inlineCode(text: string): string;
+		};
+		assert.strictEqual(format.inlineCode('selectsWholeBlock'), '`selectsWholeBlock`');
+		assert.strictEqual(format.inlineCode('a`b'), '``a`b``');
+		assert.strictEqual(format.inlineCode('`x`'), '`` `x` ``');
+	});
+
 	test('the core and plugin sources carry the math and copy seams', () => {
 		const math = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'math.ts'), 'utf8');
 		for (const needle of ['__comonadMath', 'mathHost', 'data-tex', 'math-block', 'math_inline', 'math_block']) {
@@ -9457,7 +9521,7 @@ suite('Markdown math plugin', () => {
 		const chat = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.js'), 'utf8');
 		assert.ok(chat.includes('__comonadMarkdown'), 'the chat delegates rendering to the bundle');
 		const copy = readFileSync(join(MATH_PACKAGE, 'src', 'copy.js'), 'utf8');
-		for (const needle of ['clipboardData', 'cloneContents', 'data-tex', "getElementById('messages')"]) {
+		for (const needle of ['clipboardData', 'cloneContents', 'data-tex', "getElementById('messages')", 'selectsWholeBlock']) {
 			assert.ok(copy.includes(needle), needle);
 		}
 	});

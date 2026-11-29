@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { fenceFor, inlineCode, wrapTex } from './format.mjs';
+import { fenceFor, inlineCode, selectsWholeBlock, wrapTex } from './format.mjs';
 
 /**
  * Selection copy for the chat transcript.
@@ -7,7 +7,8 @@ import { fenceFor, inlineCode, wrapTex } from './format.mjs';
  * The renderer is one-way, so a selected fragment is walked back to Markdown: math hosts carry their
  * TeX in `data-tex`, code blocks become fences, and the surrounding DOM supplies emphasis, links,
  * headings and lists. UI chrome (buttons, timers, tool headers, the code-block header) is skipped.
- * A selection that is wholly inside one formula or one code block is handled without cloning.
+ * A selection that is wholly inside one formula or one code block is handled without cloning; a
+ * whole code block keeps its fence, while a fragment within one is copied as its plain text.
  */
 
 const SKIP =
@@ -52,7 +53,14 @@ function copiedMarkdown() {
 	}
 	const startPre = preOf(range.startContainer);
 	if (startPre && startPre === preOf(range.endContainer)) {
-		return startPre.closest('.codeblock') ? fenced(startPre, range.toString()) : range.toString() || null;
+		const selected = range.toString();
+		if (!selected) {
+			return null;
+		}
+		if (startPre.closest('.codeblock') && selectsWholeBlock(startPre.textContent || '', selected)) {
+			return fenced(startPre, selected);
+		}
+		return selected;
 	}
 	const held = [];
 	let text = serializeChildren(range.cloneContents(), held);

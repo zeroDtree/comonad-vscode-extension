@@ -17,19 +17,33 @@ export function wrapTex(tex, display) {
 	return `$${source}$`;
 }
 
-/** A code fence long enough to contain the text. */
-export function fenceFor(text) {
+/** A backtick run longer than any in the text, never shorter than `minimum`. */
+function backticksFor(text, minimum) {
 	let longest = 0;
 	for (const match of String(text).matchAll(/`+/g)) {
 		longest = Math.max(longest, match[0].length);
 	}
-	return '`'.repeat(Math.max(3, longest + 1));
+	return '`'.repeat(Math.max(minimum, longest + 1));
 }
 
-/** Inline code with a delimiter the text itself does not contain. */
+/** A code fence long enough to contain the text. */
+export function fenceFor(text) {
+	return backticksFor(text, 3);
+}
+
+/** Inline code with a delimiter the text itself does not contain: one backtick, unless it has a run. */
 export function inlineCode(text) {
 	const value = String(text ?? '');
-	const fence = fenceFor(value);
+	const fence = backticksFor(value, 1);
 	const padding = value.startsWith('`') || value.endsWith('`') ? ' ' : '';
 	return `${fence}${padding}${value}${padding}${fence}`;
+}
+
+/**
+ * True when a selection covers the whole code block it came from. A trailing newline on either
+ * side does not make a full block count as a fragment.
+ */
+export function selectsWholeBlock(block, selected) {
+	const full = String(block ?? '').replace(/\n$/, '');
+	return full.length > 0 && String(selected ?? '').replace(/\n$/, '') === full;
 }

@@ -36,6 +36,18 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off）、`low`、`medium`、`high`、`max`；受提供商的 `topEffort` 封顶 |
 
 旧版 `profiles` 数组和旧 per-profile key id 不会被读取或迁移；provider 条目只来自 `providers`，key 按 endpoint 存储。
+
+### Provider 预设
+
+这些只是可选 definition：出现在 **Add provider** 中，添加后才产生 provider entry。
+
+| Provider | Base URL | Key env | 说明 |
+| --- | --- | --- | --- |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY`、`ZHIPUAI_API_KEY`、`GLM_API_KEY` | GLM-5.3/5.4 始终思考；`/models` 不可用时使用 catalog |
+| Kimi | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY`、`KIMI_API_KEY` | 国际站 `https://api.moonshot.ai/v1`；两站 key 不通用 |
+| MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan 使用地区 base，可在条目中覆盖 |
+| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 模型 ID 含 `/`，可能含 `:` 后缀；公共模型列表 |
+| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | 也支持 workspace 地区 base；思考使用 `enable_thinking` |
 | `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商 |
 
 ## 上下文压缩

@@ -12,11 +12,16 @@ import {
 	customProvider,
 	deepseekProvider,
 	geminiProtocol,
+	glmProvider,
 	googleProvider,
+	kimiProvider,
+	mimoProvider,
 	normalizeEndpoint,
 	openaiProvider,
 	openaiChatProtocol,
 	opencodeGoProvider,
+	openrouterProvider,
+	qwenProvider,
 	parseModelRef,
 	type ProviderDefinition,
 	type ChatOptions,
@@ -92,9 +97,14 @@ const PROVIDER_LABELS: Record<string, string> = {
 	anthropic: 'Anthropic',
 	custom: 'Custom',
 	deepseek: 'DeepSeek',
+	glm: 'GLM',
 	google: 'Google',
+	kimi: 'Kimi',
+	mimo: 'MiMo',
 	openai: 'OpenAI',
 	'opencode-go': 'OpenCode Go',
+	openrouter: 'OpenRouter',
+	qwen: 'Qwen',
 };
 
 /** The name a provider is shown under; unknown ids humanize (capitalize, `-` → space). */
@@ -180,7 +190,19 @@ export class Model extends Service {
 		for (const protocol of [openaiChatProtocol, anthropicMessagesProtocol, geminiProtocol]) {
 			this.runtime.registerProtocol(protocol);
 		}
-		for (const definition of [deepseekProvider, openaiProvider, opencodeGoProvider, googleProvider, anthropicProvider, customProvider]) {
+		for (const definition of [
+			deepseekProvider,
+			openaiProvider,
+			opencodeGoProvider,
+			googleProvider,
+			anthropicProvider,
+			glmProvider,
+			kimiProvider,
+			mimoProvider,
+			openrouterProvider,
+			qwenProvider,
+			customProvider,
+		]) {
 			this.runtime.registerDefinition(definition);
 			this.definitionMap.set(definition.id, definition);
 		}
@@ -276,6 +298,16 @@ export class Model extends Service {
 	 * shows up without touching settings. An instance whose list cannot be fetched (no key, offline)
 	 * still offers the default model it declares.
 	 */
+	/** The definition's shipped catalog, plus the instance's declared model, for an offline menu. */
+	private catalogModels(entry: ProviderEntry, includeDeclared = true): ModelInfo[] {
+		const definition = this.definitionMap.get(definitionIdOf(entry));
+		const models = (definition?.modelCatalog ?? []).map((model) => ({ ...model }));
+		if (includeDeclared && entry.model && !models.some((model) => model.id === entry.model)) {
+			models.push({ id: entry.model });
+		}
+		return models;
+	}
+
 	async availableModels(options: { refresh?: boolean } = {}): Promise<ModelChoice[]> {
 		const instances = providersOf(this.ctx.settings.get());
 		const first = instances[0];
@@ -314,11 +346,7 @@ export class Model extends Service {
 				failed = true;
 				this.ctx.log.message(`model list of ${instance.id} failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			const models: ModelInfo[] = listed.length
-				? listed
-				: instance.model
-					? [{ id: instance.model }]
-					: [];
+			const models: ModelInfo[] = listed.length ? listed : this.catalogModels(instance);
 			for (const info of models) {
 				const label = info.label?.trim() || info.id;
 				const ref = formatModelId(instance.id, info.id);
@@ -426,23 +454,28 @@ export class Model extends Service {
 	 * offering the one model the instance declares.
 	 */
 	async probeModels(providerId: string): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
+		const entry = this.provider(providerId);
 		try {
-			const models = await this.runtime.listModels(providerId, this.ctxOf());
+			const live = await this.runtime.listModels(providerId, this.ctxOf());
+			const models = live.length ? live : entry ? this.catalogModels(entry) : [];
 			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			return { ids: [], models: [], error: message };
+			const models = entry ? this.catalogModels(entry) : [];
+			return { ids: models.map((model) => model.id), models, error: message };
 		}
 	}
 
 	/** The wizard's probe of an endpoint before its instance is saved. `key` is used once, never stored. */
 	async probeProvider(instance: ProviderEntry, key?: string): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
 		try {
-			const models = await this.runtime.listModelsOf(instance, this.ctxOf(), key || undefined);
+			const live = await this.runtime.listModelsOf(instance, this.ctxOf(), key || undefined);
+			const models = live.length ? live : this.catalogModels(instance, false);
 			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			return { ids: [], models: [], error: message };
+			const models = this.catalogModels(instance, false);
+			return { ids: models.map((model) => model.id), models, error: message };
 		}
 	}
 

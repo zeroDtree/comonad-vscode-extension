@@ -2,9 +2,14 @@
 import * as assert from 'node:assert';
 import { customProvider } from '../src/providers/custom';
 import { deepseekProvider } from '../src/providers/deepseek';
+import { glmProvider } from '../src/providers/glm';
 import { SKIP_SIGNATURE, demandsSignature, googleSignatures } from '../src/providers/google';
+import { kimiProvider } from '../src/providers/kimi';
+import { mimoProvider } from '../src/providers/mimo';
 import { openaiProvider } from '../src/providers/openai';
 import { opencodeGoProvider } from '../src/providers/opencode-go';
+import { openrouterProvider } from '../src/providers/openrouter';
+import { qwenProvider } from '../src/providers/qwen';
 import type { InvocationContext } from '../src/types';
 
 const ctx: InvocationContext = {
@@ -87,6 +92,87 @@ suite('vendor data', () => {
 	test('opencode-go ships the console origin and its key env', () => {
 		assert.strictEqual(opencodeGoProvider.defaults.baseURL, 'https://opencode.ai');
 		assert.strictEqual(opencodeGoProvider.keyEnv, 'OPENCODE_API_KEY');
+	});
+
+	test('the new OpenAI-compatible providers carry their origins and key envs', () => {
+		assert.strictEqual(glmProvider.defaults.baseURL, 'https://open.bigmodel.cn/api/paas/v4');
+		assert.deepStrictEqual(glmProvider.keyEnv, ['ZAI_API_KEY', 'ZHIPUAI_API_KEY', 'GLM_API_KEY']);
+		assert.strictEqual(kimiProvider.defaults.baseURL, 'https://api.moonshot.cn/v1');
+		assert.deepStrictEqual(kimiProvider.keyEnv, ['MOONSHOT_API_KEY', 'KIMI_API_KEY']);
+		assert.strictEqual(mimoProvider.defaults.baseURL, 'https://api.xiaomimimo.com/v1');
+		assert.strictEqual(mimoProvider.keyEnv, 'MIMO_API_KEY');
+		assert.strictEqual(openrouterProvider.defaults.baseURL, 'https://openrouter.ai/api/v1');
+		assert.strictEqual(openrouterProvider.defaults.headers?.['X-OpenRouter-Title'], 'Comonad');
+		assert.strictEqual(qwenProvider.defaults.baseURL, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+		assert.strictEqual(qwenProvider.keyEnv, 'DASHSCOPE_API_KEY');
+	});
+
+	test('GLM normalizes its always-on thinking models', () => {
+		const hook = glmProvider.requestHooks?.[0]!;
+		const medium: Record<string, unknown> = {
+			model: 'glm-5.3',
+			reasoning_effort: 'medium',
+			thinking: { type: 'disabled' },
+		};
+		hook(medium, undefined as never, ctx);
+		assert.strictEqual(medium.reasoning_effort, 'high');
+		assert.ok(!('thinking' in medium));
+		const off: Record<string, unknown> = { model: 'glm-5.4', thinking: { type: 'disabled' } };
+		hook(off, undefined as never, ctx);
+		assert.strictEqual(off.reasoning_effort, 'low');
+		const older: Record<string, unknown> = { model: 'glm-5.2', thinking: { type: 'disabled' } };
+		hook(older, undefined as never, ctx);
+		assert.deepStrictEqual(older.thinking, { type: 'disabled' }, 'older GLM can still turn thinking off');
+	});
+
+	test('Kimi separates K3 effort from K2 thinking', () => {
+		const hook = kimiProvider.requestHooks?.[0]!;
+		const k3: Record<string, unknown> = {
+			model: 'kimi-k3.1-pro',
+			reasoning_effort: 'medium',
+			thinking: { type: 'disabled' },
+		};
+		hook(k3, undefined as never, ctx);
+		assert.strictEqual(k3.reasoning_effort, 'high');
+		assert.ok(!('thinking' in k3));
+		const k3Auto: Record<string, unknown> = { model: 'kimi-k3' };
+		hook(k3Auto, undefined as never, ctx);
+		assert.ok(!('reasoning_effort' in k3Auto), 'Auto keeps the provider default');
+		const k27: Record<string, unknown> = {
+			model: 'kimi-k2.7-code',
+			reasoning_effort: 'low',
+			thinking: { type: 'disabled' },
+		};
+		hook(k27, undefined as never, ctx);
+		assert.ok(!('reasoning_effort' in k27));
+		assert.deepStrictEqual(k27.thinking, { type: 'enabled' });
+		const k26: Record<string, unknown> = { model: 'kimi-k2.6', reasoning_effort: 'low', thinking: { type: 'disabled' } };
+		hook(k26, undefined as never, ctx);
+		assert.ok(!('reasoning_effort' in k26));
+		assert.deepStrictEqual(k26.thinking, { type: 'disabled' });
+	});
+
+	test('MiMo drops the effort ladder and keeps its thinking switch', () => {
+		const hook = mimoProvider.requestHooks?.[0]!;
+		const body: Record<string, unknown> = { model: 'mimo-v2.6-pro', reasoning_effort: 'high', thinking: { type: 'disabled' } };
+		hook(body, undefined as never, ctx);
+		assert.ok(!('reasoning_effort' in body));
+		assert.deepStrictEqual(body.thinking, { type: 'disabled' });
+	});
+
+	test('Qwen maps effort to enable_thinking, except Omni', () => {
+		const hook = qwenProvider.requestHooks?.[0]!;
+		const high: Record<string, unknown> = { model: 'qwen4-max', reasoning_effort: 'high' };
+		hook(high, undefined as never, ctx);
+		assert.strictEqual(high.enable_thinking, true);
+		assert.ok(!('reasoning_effort' in high));
+		const off: Record<string, unknown> = { model: 'qwen3.8-flash', thinking: { type: 'disabled' } };
+		hook(off, undefined as never, ctx);
+		assert.strictEqual(off.enable_thinking, false);
+		const omni: Record<string, unknown> = { model: 'qwen3.8-omni-flash', reasoning_effort: 'high' };
+		hook(omni, undefined as never, ctx);
+		assert.strictEqual(omni.reasoning_effort, 'high');
+		assert.ok(!('enable_thinking' in omni));
 	});
 
 	test('openai is the reference vendor; google carries its rules as data', () => {
