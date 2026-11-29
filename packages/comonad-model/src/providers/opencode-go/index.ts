@@ -2,8 +2,8 @@
 /**
  * OpenCode Go: speaks openai-chat at its own paths — chat and models live at independent
  * locations, not a `/models` suffix of the chat URL — and stamps every request with the
- * session header from the invocation context. The host origin is per-connection (the
- * instance configures `base`); only the paths are the vendor's.
+ * session header from the invocation context. The origin defaults to opencode.ai and stays
+ * per-connection (an instance may point `base` elsewhere); only the paths are the vendor's.
  */
 import type { ProviderDefinition } from '../../config/schema';
 
@@ -11,7 +11,9 @@ export const opencodeGoProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'opencode-go',
 	protocol: 'openai-chat',
+	keyEnv: 'OPENCODE_API_KEY',
 	defaults: {
+		baseURL: 'https://opencode.ai',
 		chatPath: '/inference/go/openai/v1/chat/completions',
 		modelsPath: '/inference/go/v1/models',
 		options: { includeUsage: true },

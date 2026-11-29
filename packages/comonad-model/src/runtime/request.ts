@@ -38,12 +38,18 @@ export function chatRequest(
 	};
 }
 
-/** Builds a GET against the provider's models URL, with the same hook and auth order. */
+/**
+ * Builds a GET against the provider's models URL, with the same hook and auth order.
+ * A keyless instance sends no Authorization header at all: an empty bearer is rejected by
+ * providers (OpenCode answers 401), while their public catalog answers a plain GET.
+ */
 export function modelsRequest(wire: ResolvedProvider, ctx: InvocationContext): TransportRequest {
 	const headers = { ...wire.headers };
 	for (const hook of wire.headerHooks) {
 		hook(headers, ctx);
 	}
-	const authed = applyAuth({ url: wire.modelsURL, headers }, wire.auth, wire.key ?? '');
+	const authed = wire.key
+		? applyAuth({ url: wire.modelsURL, headers }, wire.auth, wire.key)
+		: { url: wire.modelsURL, headers };
 	return { url: authed.url, method: 'GET', headers: authed.headers, signal: ctx.signal, ctx };
 }

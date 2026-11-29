@@ -26,6 +26,25 @@ export function shapeModelIds(ids: readonly string[], rules: { prefix: string; s
 	return out;
 }
 
+/** The same shaping for listings that carry a display label; the first label for an id wins. */
+function shapeModels(models: readonly ModelInfo[], rules: { prefix: string; skip?: RegExp }): ModelInfo[] {
+	const out: ModelInfo[] = [];
+	const seen = new Set<string>();
+	for (const model of models) {
+		if (rules.skip?.test(model.id)) {
+			continue;
+		}
+		const id = rules.prefix && model.id.startsWith(rules.prefix) ? model.id.slice(rules.prefix.length) : model.id;
+		if (!id || seen.has(id)) {
+			continue;
+		}
+		seen.add(id);
+		const label = model.label?.trim();
+		out.push(label ? { ...model, id, label } : { ...model, id });
+	}
+	return out;
+}
+
 interface CatalogEntry {
 	models: ModelInfo[];
 	at: number;
@@ -53,7 +72,7 @@ export class ModelCatalog {
 	async list(
 		providerId: string,
 		wire: ResolvedProvider,
-		fetchIds: () => Promise<string[]>,
+		fetchModels: () => Promise<ModelInfo[]>,
 		now: () => number = Date.now,
 	): Promise<ModelInfo[]> {
 		const keyFingerprint = fingerprint(wire.key);
@@ -61,10 +80,10 @@ export class ModelCatalog {
 		if (cached && cached.keyFingerprint === keyFingerprint && now() - cached.at < this.ttlMs) {
 			return cached.models;
 		}
-		const ids = shapeModelIds(await fetchIds(), wire.modelRules);
-		const models = ids.map((id) => {
-			const facts = wire.models.get(id);
-			return { ...facts, id, label: facts?.label ?? id };
+		const listed = shapeModels(await fetchModels(), wire.modelRules);
+		const models = listed.map((entry) => {
+			const facts = wire.models.get(entry.id);
+			return { ...entry, ...facts, id: entry.id, label: facts?.label ?? entry.label ?? entry.id };
 		});
 		this.cache.set(providerId, { models, at: now(), keyFingerprint });
 		return models;

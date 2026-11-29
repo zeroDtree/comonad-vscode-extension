@@ -32,7 +32,7 @@
 	// The scope selector names where a write lands.
 	const SCOPE_HINTS = {
 		user: 'Changes apply globally and become the default for every workspace.',
-		workspace: 'Applies only to this workspace, overriding the matching user values.',
+		workspace: 'Applies only to this workspace. Provider entries override matching ids; other user providers remain visible.',
 	};
 	const SCOPE_TITLES = {
 		user: 'User — global defaults for every workspace',
@@ -90,6 +90,10 @@
 		path.title = file ? 'Open ' + file + ' in the editor' : '';
 		path.disabled = !file;
 		$('scope-hint').textContent = scopeAvailable(scope) ? SCOPE_HINTS[scope] : unavailable;
+		// The Models JSON editor edits this scope's raw overrides, not the effective map.
+		if (state) {
+			renderModels();
+		}
 	}
 
 	for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
@@ -360,15 +364,280 @@
 		return rows;
 	}
 
-	/** A model option's text: the id, plus whatever the description keeps besides the endpoint URL. */
+	/** The model id behind a choice: `modelId` when present, else the part after the provider. */
+	function modelIdOf(m) {
+		if (!m) {
+			return '';
+		}
+		if (typeof m.modelId === 'string' && m.modelId) {
+			return m.modelId;
+		}
+		const ref = String(m.id || '');
+		const colon = ref.indexOf(':');
+		return colon >= 0 ? ref.slice(colon + 1) : ref;
+	}
+
+	/** A model option's text: its display name, the id when they differ, then the key/base hint. */
 	function modelOptionText(m) {
-		const entryId = m.id.split(':')[0] || '';
+		const entryId = String(m.id || '').split(':')[0] || '';
+		const id = modelIdOf(m);
 		let text = String(m.description || '').replace(/https?:\/\/\S+/g, '');
 		if (entryId) {
 			text = text.replace(new RegExp('^' + entryId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' · '), '');
 		}
+		if (id && text.indexOf(id + ' · ') === 0) {
+			text = text.slice(id.length + 3);
+		} else if (id && text === id) {
+			text = '';
+		}
 		text = text.replace(/\s*·\s*·\s*/g, ' · ').replace(/^\s*·\s*/, '').replace(/\s+$/, '');
-		return text ? m.label + ' — ' + text : m.label;
+		const label = String(m.label || '').trim() || id || String(m.id || '');
+		const head = label && id && label !== id ? label + ' — ' + id : label || id;
+		return text ? head + ' · ' + text : head;
+	}
+
+	let modelComboSeq = 0;
+
+	/** The text a closed combobox shows: the selected option's display name. */
+	function selectedModelText(select) {
+		if (!select || !select.options || select.selectedIndex < 0) {
+			return '';
+		}
+		const selected = select.options[select.selectedIndex];
+		return selected ? String(selected.textContent || selected.value || '') : '';
+	}
+
+	/** The structured rows behind a model select, falling back to its options for older pushes. */
+	function modelComboRows(select) {
+		if (Array.isArray(select._modelChoices) && select._modelChoices.length) {
+			return select._modelChoices;
+		}
+		return Array.from((select && select.options) || []).map((row) => ({
+			id: String(row.value || ''),
+			modelId: modelIdOf({ id: String(row.value || '') }),
+			label: String(row.textContent || row.value || ''),
+		}));
+	}
+
+	/** Every whitespace token must appear in the label, id or hint: "deepseek flash" works. */
+	function modelComboMatches(row, query) {
+		if (!query) {
+			return true;
+		}
+		const haystack = [row.label, row.modelId, row.providerLabel, row.description, row.id]
+			.filter(Boolean)
+			.join(' ')
+			.toLowerCase();
+		return query
+			.toLowerCase()
+			.split(/\s+/)
+			.filter(Boolean)
+			.every((token) => haystack.includes(token));
+	}
+
+	function setModelComboActive(select, index, scroll = true) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		const options = combo.menu.querySelectorAll('.model-combo-option');
+		if (!options.length) {
+			combo.active = -1;
+			return;
+		}
+		const next = Math.max(0, Math.min(index, options.length - 1));
+		combo.active = next;
+		for (let i = 0; i < options.length; i++) {
+			const on = i === next;
+			options[i].classList.toggle('is-active', on);
+			options[i].setAttribute('aria-selected', String(on));
+		}
+		if (scroll && typeof options[next].scrollIntoView === 'function') {
+			options[next].scrollIntoView({ block: 'nearest' });
+		}
+	}
+
+	function renderModelCombo(select) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		const query = combo.open ? String(combo.input.value || '').trim() : '';
+		const rows = modelComboRows(select).filter((row) => modelComboMatches(row, query));
+		combo.rows = rows;
+		combo.menu.innerHTML = '';
+		if (!rows.length) {
+			const empty = document.createElement('div');
+			empty.className = 'model-combo-empty';
+			empty.textContent = 'No models match';
+			combo.menu.append(empty);
+			combo.active = -1;
+		} else {
+			const current = rows.findIndex((row) => String(row.id) === String(select.value));
+			rows.forEach((row, index) => {
+				const button = document.createElement('button');
+				button.type = 'button';
+				button.className = 'model-combo-option';
+				button.setAttribute('role', 'option');
+				button.tabIndex = -1;
+				const label = document.createElement('span');
+				label.className = 'model-combo-label';
+				label.textContent = String(row.label || row.modelId || row.id || '');
+				button.append(label);
+				const id = modelIdOf(row);
+				if (id && id !== label.textContent) {
+					const note = document.createElement('span');
+					note.className = 'model-combo-id';
+					note.textContent = id;
+					button.append(note);
+				}
+				button.addEventListener('mousedown', (event) => event.preventDefault());
+				button.addEventListener('mouseenter', () => setModelComboActive(select, index, false));
+				button.addEventListener('click', () => pickModelCombo(select, row));
+				combo.menu.append(button);
+			});
+			setModelComboActive(select, current >= 0 ? current : 0, false);
+		}
+		combo.menu.hidden = !combo.open;
+		combo.input.setAttribute('aria-expanded', String(Boolean(combo.open)));
+	}
+
+	function syncModelCombo(select) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		const row = modelComboRows(select).find((item) => String(item.id) === String(select.value));
+		combo.input.value = row ? String(row.label || row.modelId || row.id || '') : selectedModelText(select);
+	}
+
+	function openModelCombo(select) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		combo.open = true;
+		combo.input.value = '';
+		renderModelCombo(select);
+		combo.input.select();
+	}
+
+	function closeModelCombo(select) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		combo.open = false;
+		combo.menu.hidden = true;
+		combo.input.setAttribute('aria-expanded', 'false');
+		syncModelCombo(select);
+	}
+
+	function pickModelCombo(select, row) {
+		const combo = select && select._combo;
+		if (!combo) {
+			return;
+		}
+		combo.open = false;
+		combo.menu.hidden = true;
+		combo.input.setAttribute('aria-expanded', 'false');
+		select.value = String(row.id ?? '');
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		syncModelCombo(select);
+		combo.input.blur();
+	}
+
+	/** A native select plus a type-to-filter combobox: the select stays the value and change source. */
+	function enhanceModelSelect(select) {
+		if (!select || select._combo || !select.parentNode || typeof select.parentNode.insertBefore !== 'function') {
+			return;
+		}
+		const wrap = document.createElement('div');
+		wrap.className = 'model-combo';
+		const input = document.createElement('input');
+		input.className = 'control model-combo-input';
+		input.type = 'text';
+		input.autocomplete = 'off';
+		input.spellcheck = false;
+		input.placeholder = 'Search models — name or id';
+		input.setAttribute('role', 'combobox');
+		input.setAttribute('aria-autocomplete', 'list');
+		input.setAttribute('aria-expanded', 'false');
+		const menu = document.createElement('div');
+		menu.className = 'model-combo-menu';
+		menu.hidden = true;
+		menu.setAttribute('role', 'listbox');
+		const menuId = 'model-combo-' + (++modelComboSeq);
+		menu.id = menuId;
+		input.setAttribute('aria-controls', menuId);
+		select.parentNode.insertBefore(wrap, select);
+		wrap.append(input, menu, select);
+		select.classList.add('model-combo-native');
+		select.tabIndex = -1;
+		select.setAttribute('aria-hidden', 'true');
+		select._combo = { wrap, input, menu, rows: [], active: -1, open: false };
+		select.addEventListener('change', () => {
+			if (!select._combo || !select._combo.open) {
+				syncModelCombo(select);
+			}
+		});
+		input.addEventListener('focus', () => openModelCombo(select));
+		input.addEventListener('click', () => {
+			if (!select._combo.open) {
+				openModelCombo(select);
+			}
+		});
+		input.addEventListener('input', () => {
+			select._combo.open = true;
+			renderModelCombo(select);
+		});
+		input.addEventListener('keydown', (event) => {
+			const combo = select._combo;
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				if (!combo.open) {
+					openModelCombo(select);
+				}
+				setModelComboActive(select, combo.active + (event.key === 'ArrowDown' ? 1 : -1));
+			} else if (event.key === 'Enter') {
+				if (!combo.open) {
+					openModelCombo(select);
+					return;
+				}
+				event.preventDefault();
+				if (combo.active >= 0 && combo.rows[combo.active]) {
+					pickModelCombo(select, combo.rows[combo.active]);
+				}
+			} else if (event.key === 'Escape') {
+				event.preventDefault();
+				closeModelCombo(select);
+			} else if (event.key === 'Tab') {
+				closeModelCombo(select);
+			}
+		});
+		input.addEventListener('blur', () => {
+			setTimeout(() => {
+				if (select._combo && !select._combo.wrap.contains(document.activeElement)) {
+					closeModelCombo(select);
+				}
+			}, 120);
+		});
+		syncModelCombo(select);
+	}
+
+	function refreshModelCombo(select) {
+		if (!select) {
+			return;
+		}
+		if (!select._combo) {
+			enhanceModelSelect(select);
+		}
+		if (!select._combo) {
+			return;
+		}
+		if (!select._combo.open) {
+			syncModelCombo(select);
+		}
 	}
 
 	/** The model half of a pair: the models one provider lists, keeping a stored ref visible. */
@@ -376,16 +645,23 @@
 		if (!node) {
 			return;
 		}
+		if (document.activeElement === node || (node._combo && node._combo.wrap.contains(document.activeElement))) {
+			return;
+		}
 		node.innerHTML = '';
 		if (entryId === 'auto') {
 			const auto = (models || []).find((m) => m.id === 'auto');
 			node.append(option(['auto', auto && auto.description ? 'Auto — ' + auto.description : 'Auto'], ''));
 			node.value = 'auto';
+			node._modelChoices = [{ id: 'auto', modelId: 'auto', label: 'Auto' }];
+			refreshModelCombo(node);
 			return;
 		}
 		if (entryId === '') {
 			node.append(option(['', "Chat's own model"], ''));
 			node.value = '';
+			node._modelChoices = [{ id: '', modelId: '', label: "Chat's own model" }];
+			refreshModelCombo(node);
 			return;
 		}
 		const rows = (models || []).filter((m) => m && m.id && m.id !== 'auto' && m.id.split(':')[0] === entryId);
@@ -394,10 +670,14 @@
 		}
 		const owned = Boolean(currentRef) && currentRef.split(':')[0] === entryId;
 		const desired = owned ? currentRef : rows.length ? rows[0].id : '';
+		const choices = rows.slice();
 		if (desired && !rows.some((m) => m.id === desired)) {
 			node.append(option([desired, desired], ''));
+			choices.push({ id: desired, modelId: modelIdOf({ id: desired }), label: desired });
 		}
 		node.value = desired;
+		node._modelChoices = choices;
+		refreshModelCombo(node);
 	}
 
 	function fillModels(models, current) {
@@ -412,10 +692,25 @@
 		}
 		const ref = String(current || 'auto');
 		const entryId = ref.split(':')[0] || 'auto';
+		const providers = providersIn(models);
+		if (!providers.length) {
+			if (provNode) {
+				provNode.innerHTML = '';
+				provNode.append(option(['', 'No providers configured'], ''));
+				provNode.value = '';
+				provNode.disabled = true;
+			}
+			node.innerHTML = '';
+			node.append(option(['', 'Add a provider…'], ''));
+			node.value = '';
+			node.disabled = true;
+			return;
+		}
 		if (provNode) {
+			provNode.disabled = false;
 			provNode.innerHTML = '';
 			provNode.append(option(['auto', 'Auto'], ''));
-			for (const p of providersIn(models)) {
+			for (const p of providers) {
 				provNode.append(option([p.id, p.label], ''));
 			}
 			provNode.value = entryId;
@@ -423,6 +718,7 @@
 				provNode.append(option([entryId, entryId], entryId));
 			}
 		}
+		node.disabled = false;
 		fillModelOptions(node, models, entryId, ref);
 	}
 
@@ -1202,7 +1498,7 @@
 	$('mcp-save').addEventListener('click', () => post({ type: 'saveMcp', json: $('mcp').value, scope: activeScope }));
 	$('mcp-reload').addEventListener('click', () => post({ type: 'reloadMcp' }));
 	$('providers-save').addEventListener('click', () => post({ type: 'saveProviders', json: $('providers').value, scope: activeScope }));
-	$('providers-add').addEventListener('click', () => post({ type: 'configureModel' }));
+	$('providers-add').addEventListener('click', () => post({ type: 'configureModel', scope: activeScope }));
 	$('providers-probe').addEventListener('click', () => post({ type: 'probeProviders' }));
 	$('routes-save').addEventListener('click', () =>
 		post({
@@ -1404,9 +1700,10 @@
 				const status = statusById.get(entry.id);
 				const key = status ? String(status.key || 'missing') : 'unknown';
 				const keyMissing = key === 'missing';
-				const row = document.createElement('button');
-				row.type = 'button';
+				const row = document.createElement('div');
 				row.className = 'provider-list-row';
+				row.setAttribute('role', 'button');
+				row.tabIndex = 0;
 				const dot = document.createElement('span');
 				dot.className =
 					'provider-dot ' + (status && status.error ? 'is-error' : keyMissing ? 'is-warn' : 'is-ok');
@@ -1416,6 +1713,10 @@
 				text.className = 'provider-list-text';
 				text.textContent = [entry.id, entry.base, entry.model].filter(Boolean).join(' · ');
 				row.append(text);
+				const origin = document.createElement('span');
+				origin.className = 'provider-origin';
+				origin.textContent = entry.origin || 'user';
+				row.append(origin);
 				// Where the key comes from. When both a keychain key and an env var exist, the
 				// endpoint records which one wins — the row lets the user pick right there.
 				const bothAvailable = Boolean(status && status.keyStored && status.keyEnvName);
@@ -1430,27 +1731,45 @@
 					chooser.value = status.keyPreferred === 'env' ? 'env' : 'keychain';
 					chooser.addEventListener('click', (event) => event.stopPropagation());
 					chooser.addEventListener('change', () =>
-						post({ type: 'setKeySource', id: entry.id, source: chooser.value }),
+						post({ type: 'setKeySource', id: entry.id, source: chooser.value, scope: activeScope }),
 					);
 					row.append(chooser);
 				} else {
 					const keyChip = document.createElement('span');
-					const kind = keyMissing ? 'is-missing' : key.startsWith('env ') ? 'is-env' : key === 'keychain' ? 'is-stored' : 'is-unknown';
+					const kind = keyMissing ? 'is-missing' : key.startsWith('env ') ? 'is-env' : key.startsWith('keychain') ? 'is-stored' : 'is-unknown';
 					keyChip.className = 'provider-key ' + kind;
 					keyChip.textContent = key;
 					keyChip.title =
 						(keyMissing
 							? 'No API key: run "Comonad: Configure Model Provider"'
-							: key === 'keychain'
-								? 'Saved in the VS Code keychain for this endpoint'
+							: key.startsWith('keychain')
+								? `Saved in the VS Code keychain for this endpoint (${key.includes('workspace') ? 'workspace' : 'user'} scope)`
 								: key.startsWith('env ')
 									? `Read from the ${key.slice(4)} environment variable`
 									: 'Status not probed yet') + ' — click to set the environment variable name';
 					keyChip.addEventListener('click', (event) => {
 						event.stopPropagation();
-						post({ type: 'editKeyEnv', id: entry.id });
+						post({ type: 'editKeyEnv', id: entry.id, scope: activeScope });
 					});
 					row.append(keyChip);
+				}
+				const action = (label, type) => {
+					const button = document.createElement('button');
+					button.type = 'button';
+					button.className = 'provider-action';
+					button.textContent = label;
+					button.addEventListener('click', (event) => {
+						event.stopPropagation();
+						post({ type, id: entry.id, scope: activeScope });
+					});
+					row.append(button);
+				};
+				const raw = state.providerLayers && state.providerLayers[activeScope]
+					? state.providerLayers[activeScope][entry.id]
+					: undefined;
+				action(raw !== undefined ? 'Reset' : 'Disable', raw !== undefined ? 'resetProvider' : 'disableProvider');
+				if (status && status.keyStored && status.storedScope === activeScope) {
+					action('Forget key', 'forgetKey');
 				}
 				row.title = 'Edit under Advanced';
 				row.addEventListener('click', () => {
@@ -1460,33 +1779,61 @@
 						advanced.scrollIntoView({ block: 'center' });
 					}
 				});
+				row.addEventListener('keydown', (event) => {
+					if (event.target !== row) {
+						return;
+					}
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						row.click();
+					}
+				});
 				node.append(row);
 			}
 		}
-		if (!endpoints.length) {
+		const layer = (state && state.providerLayers && state.providerLayers[activeScope]) || {};
+		let disabled = 0;
+		for (const [id, value] of Object.entries(layer)) {
+			if (value !== null || endpoints.some((entry) => entry.id === id)) {
+				continue;
+			}
+			disabled += 1;
+			const row = document.createElement('div');
+			row.className = 'provider-list-row is-disabled';
+			const text = document.createElement('span');
+			text.className = 'provider-list-text';
+			text.textContent = `${id} · disabled in this scope`;
+			row.append(text);
+			const action = document.createElement('button');
+			action.type = 'button';
+			action.className = 'provider-action';
+			action.textContent = 'Enable';
+			action.addEventListener('click', () => post({ type: 'resetProvider', id, scope: activeScope }));
+			row.append(action);
+			node.append(row);
+		}
+		if (!endpoints.length && !disabled) {
 			const empty = document.createElement('p');
 			empty.className = 'hint';
-			empty.textContent = 'No providers yet — the shipped ones stand in until you add one.';
+			empty.textContent = 'No providers yet — add one to run a model.';
 			node.append(empty);
+		}
+		const issues = (state && state.providerIssues) || [];
+		if (issues.length) {
+			const problem = document.createElement('div');
+			problem.className = 'provider-issues';
+			problem.textContent = issues.join('\n');
+			node.append(problem);
 		}
 	}
 
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */
-	/** An empty map runs the shipped providers: show them — the example and the effective config. */
-	function shippedProvidersJson() {
-		const map = {};
-		for (const entry of (state && state.endpoints) || []) {
-			map[entry.id] = { base: entry.base, model: entry.model };
-		}
-		return JSON.stringify(map, null, 2);
-	}
-
 	function renderModels() {
 		renderProviderList();
 		const providers = $('providers');
 		if (providers && document.activeElement !== providers) {
-			const stored = state.config?.providers;
-			const text = stored && Object.keys(stored).length ? JSON.stringify(stored, null, 2) : shippedProvidersJson();
+			const layer = (state && state.providerLayers && state.providerLayers[activeScope]) || {};
+			const text = JSON.stringify(layer, null, 2);
 			if (providers.value !== text) {
 				providers.value = text;
 			}

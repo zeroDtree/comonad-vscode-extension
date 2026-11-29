@@ -2493,7 +2493,11 @@ export function chatPanel(ctx: Context): void {
 						const colon = rest.indexOf(':');
 						const providerId = colon < 0 ? rest : rest.slice(0, colon);
 						const presetModel = colon < 0 ? undefined : rest.slice(colon + 1) || undefined;
-						await vscode.commands.executeCommand('comonad.configureModel', { providerId, model: presetModel });
+						await vscode.commands.executeCommand('comonad.configureModel', {
+							providerId,
+							model: presetModel,
+							scope: composerScope(),
+						});
 						break;
 					}
 					if (!(await ctx.model.keyReady(model))) {
@@ -2502,7 +2506,7 @@ export function chatPanel(ctx: Context): void {
 							'Configure provider…',
 						);
 						if (action) {
-							await vscode.commands.executeCommand('comonad.configureModel');
+							await vscode.commands.executeCommand('comonad.configureModel', { scope: composerScope() });
 						}
 						break;
 					}

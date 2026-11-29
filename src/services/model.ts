@@ -4,6 +4,7 @@ import { Service, type Context } from 'cordis';
 import {
 	definitionIdOf,
 	HttpTransport,
+	ModelError,
 	ModelRuntime,
 	anthropicProvider,
 	anthropicMessagesProtocol,
@@ -30,13 +31,17 @@ import {
 	type UsageRecord,
 } from '@comonad/model';
 import { limitEffort, type EffortTop } from '../lib/effort';
+import type { SettingsScope } from '../lib/settings-file';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */
 
 export interface ModelChoice {
 	id: string;
+	/** What the menu shows: the endpoint's display name, else the model id. */
 	label: string;
+	/** The endpoint's model id, kept for search and for stable dedupe. */
+	modelId?: string;
 	description: string;
 	/** No key resolves for the instance behind this row; picking it would fail on the next turn. */
 	needsKey: boolean;
@@ -117,14 +122,23 @@ export interface CompleteCall {
 }
 
 /**
- * The secret id for one provider endpoint. A stored key belongs to the endpoint, not to a profile:
- * two instances on `https://api.deepseek.com` share one key. Hashed so a URL with a query does not
- * become a huge keychain label. This formula predates the Model Runtime and must not change —
- * existing SecretStorage entries key by it.
+ * The user-scoped secret id for one provider endpoint. Two instances on the same endpoint share
+ * one key. Hashed so a URL with a query does not become a huge keychain label.
  */
 export function providerSecretKey(base: string | undefined): string {
 	const identity = normalizeEndpoint(base ?? '');
 	return identity ? `comonad.key.provider.${createHash('sha256').update(identity).digest('hex')}` : '';
+}
+
+/** The workspace-scoped secret id for one endpoint; a workspace key wins over the user key. */
+export function workspaceProviderSecretKey(workspace: string, base: string | undefined): string {
+	const identity = normalizeEndpoint(base ?? '');
+	if (!identity || !workspace.trim()) {
+		return '';
+	}
+	const scope = createHash('sha256').update(workspace).digest('hex');
+	const endpoint = createHash('sha256').update(identity).digest('hex');
+	return `comonad.key.workspace.${scope}.${endpoint}`;
 }
 
 declare module 'cordis' {
@@ -139,13 +153,22 @@ export class Model extends Service {
 	private readonly runtime: ModelRuntime;
 	private readonly keyLogged = new Set<string>();
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
+	/** Display labels seen in the last listing, keyed by `provider:model`; `describe` is sync. */
+	private readonly labels = new Map<string, string>();
 
 	constructor(ctx: Context) {
 		super(ctx, 'model');
 		const keys: KeyProvider = {
-			keyFor: async (baseURL) => {
-				const stored = await this.ctx.host.secret(providerSecretKey(baseURL));
-				return stored || undefined;
+			keyFor: async (baseURL, _providerId, origin) => {
+				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
+				const workspace = this.ctx.host.workspace();
+				if (origin === 'workspace' && workspace) {
+					const scoped = await this.ctx.host.secret(workspaceProviderSecretKey(workspace, baseURL));
+					if (scoped) {
+						return scoped;
+					}
+				}
+				return user || undefined;
 			},
 			env: (name) => this.ctx.host.env(name) || undefined,
 		};
@@ -178,20 +201,29 @@ export class Model extends Service {
 		return [...this.definitionMap.values()];
 	}
 
+	private ensureProvider(): void {
+		if (!providersOf(this.ctx.settings.get()).length) {
+			throw new ModelError('invalid_request', 'No provider is configured — add one in Settings → Models.');
+		}
+	}
+
 	/** One attempt over one provider: the conformance primitive. */
 	stream(request: ChatRequest): Promise<ChatResult> {
+		this.ensureProvider();
 		return this.runtime.stream(request);
 	}
 
 	/** The full pipeline: resolve → retry → fallback → usage. */
 	chat(request: ChatRequest): Promise<ChatResult> {
-		return this.runtime.chat(this.withKnownRef(request));
+		this.ensureProvider();
+		return this.runtime.chat(request);
 	}
 
 	/** One-shot text: a stopped or timed-out call throws instead of returning a partial. */
 	complete(call: CompleteCall): Promise<string> {
+		this.ensureProvider();
 		return this.runtime.complete({
-			model: this.knownModel(call.model),
+			model: call.model,
 			system: call.system,
 			prompt: call.prompt,
 			ctx: call.ctx,
@@ -282,19 +314,27 @@ export class Model extends Service {
 				failed = true;
 				this.ctx.log.message(`model list of ${instance.id} failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			const models = listed.length ? listed.map((model) => model.id) : instance.model ? [instance.model] : [];
-			for (const model of models) {
+			const models: ModelInfo[] = listed.length
+				? listed
+				: instance.model
+					? [{ id: instance.model }]
+					: [];
+			for (const info of models) {
+				const label = info.label?.trim() || info.id;
+				const ref = formatModelId(instance.id, info.id);
+				this.labels.set(ref, label);
 				candidates.push({
 					choice: {
-						id: formatModelId(instance.id, model),
-						label: model,
-						description: `${hint}${instance.base}${failed ? ' · models not listed' : ''}${where}`,
+						id: ref,
+						label,
+						modelId: info.id,
+						description: `${hint}${info.id} · ${instance.base}${failed ? ' · models not listed' : ''}${where}`,
 						needsKey: !resolved.provider.key,
 						definitionId: definitionIdOf(instance),
 						providerLabel: providerLabelFor(definitionIdOf(instance)),
 					},
 					position: position++,
-					declared: instance.model === model,
+					declared: instance.model === info.id,
 					hasKey: Boolean(resolved.provider.key),
 					base: normalizeEndpoint(instance.base),
 				});
@@ -306,7 +346,8 @@ export class Model extends Service {
 		// genuinely different endpoints (official API vs a proxy) and each row must stay pickable.
 		const byKey = new Map<string, Candidate>();
 		for (const candidate of candidates) {
-			const key = `${candidate.base} ${candidate.choice.label.toLowerCase()}`;
+			const modelId = candidate.choice.modelId ?? candidate.choice.id;
+			const key = `${candidate.base} ${modelId.toLowerCase()}`;
 			const current = byKey.get(key);
 			if (!current) {
 				byKey.set(key, candidate);
@@ -384,41 +425,58 @@ export class Model extends Service {
 	 * The same read, with the failure kept: the wizard says why a list is missing instead of silently
 	 * offering the one model the instance declares.
 	 */
-	async probeModels(providerId: string): Promise<{ ids: string[]; error?: string }> {
+	async probeModels(providerId: string): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
 		try {
 			const models = await this.runtime.listModels(providerId, this.ctxOf());
-			return { ids: models.map((model) => model.id) };
+			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			return { ids: [], error: message };
+			return { ids: [], models: [], error: message };
 		}
 	}
 
 	/** The wizard's probe of an endpoint before its instance is saved. `key` is used once, never stored. */
-	async probeProvider(instance: ProviderEntry, key?: string): Promise<{ ids: string[]; error?: string }> {
+	async probeProvider(instance: ProviderEntry, key?: string): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
 		try {
 			const models = await this.runtime.listModelsOf(instance, this.ctxOf(), key || undefined);
-			return { ids: models.map((model) => model.id) };
+			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			return { ids: [], error: message };
+			return { ids: [], models: [], error: message };
 		}
 	}
 
-	/** The key already stored for an endpoint, or ''. */
-	async storedKeyFor(base: string): Promise<string> {
+	/** The user-level key for an endpoint, or ''. */
+	private async userSecretFor(base: string): Promise<string> {
 		return (await this.ctx.host.secret(providerSecretKey(base))) ?? '';
 	}
 
+	/** The current workspace's key for an endpoint, or ''. */
+	private async workspaceSecretFor(base: string): Promise<string> {
+		const workspace = this.ctx.host.workspace();
+		return workspace ? ((await this.ctx.host.secret(workspaceProviderSecretKey(workspace, base))) ?? '') : '';
+	}
+
+	/** The effective stored key for an endpoint in a scope; workspace falls back to user. */
+	async storedKeyFor(base: string, scope: SettingsScope = 'user'): Promise<string> {
+		const user = await this.userSecretFor(base);
+		if (scope !== 'workspace') {
+			return user;
+		}
+		return (await this.workspaceSecretFor(base)) || user;
+	}
+
 	/**
-	 * Store a key for an endpoint. A key belongs to the provider, not to the instance that was on
-	 * screen: every instance with the same normalized base resolves the same secret. An empty key
-	 * clears the stored one, letting the environment fallback take over.
+	 * Store a key for an endpoint in a scope. A workspace key is tried before the user key for
+	 * workspace-defined providers; an empty key clears that scope's entry.
 	 */
-	async setSecret(providerId: string, key: string, base?: string): Promise<void> {
+	async setSecret(providerId: string, key: string, base?: string, scope: SettingsScope = 'user'): Promise<void> {
 		const entry = this.provider(providerId);
 		const endpoint = base ?? entry?.base;
-		const id = providerSecretKey(endpoint);
+		const workspaceId = scope === 'workspace' && this.ctx.host.workspace()
+			? workspaceProviderSecretKey(this.ctx.host.workspace(), endpoint)
+			: '';
+		const id = workspaceId || providerSecretKey(endpoint);
 		if (key) {
 			await this.ctx.host.setSecret(id, key);
 		} else {
@@ -427,6 +485,11 @@ export class Model extends Service {
 		this.runtime.invalidateCatalog();
 		this.keyLogged.clear();
 		this.ctx.emit('llm/keys-changed');
+	}
+
+	/** Forget the key in a scope, then report the source that remains (workspace → user). */
+	async forgetSecret(providerId: string, scope: SettingsScope): Promise<void> {
+		await this.setSecret(providerId, '', undefined, scope);
 	}
 
 	/** The key of an instance and where it came from, for the menu and the once-per-instance log. */
@@ -454,17 +517,22 @@ export class Model extends Service {
 		source: 'stored' | 'env' | 'none';
 		envName?: string;
 		stored: boolean;
+		storedScope: 'user' | 'workspace' | 'none';
 		env: boolean;
 		preferred: 'keychain' | 'env';
 	}> {
 		const entry = this.provider(providerId);
 		const resolved = await this.resolveCall(providerId).catch(() => undefined);
-		const stored = entry ? Boolean((await this.storedKeyFor(entry.base)).trim()) : false;
+		const workspaceStored = entry && entry.origin === 'workspace'
+			? Boolean((await this.workspaceSecretFor(entry.base)).trim())
+			: false;
+		const userStored = entry ? Boolean((await this.userSecretFor(entry.base)).trim()) : false;
 		const envName = resolved?.provider.keyEnvNames.find((name) => this.ctx.host.env(name)?.trim());
 		return {
 			source: resolved?.provider.keySource ?? 'none',
 			envName,
-			stored,
+			stored: workspaceStored || userStored,
+			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
 			preferred: entry?.keySource === 'env' ? 'env' : 'keychain',
 		};
@@ -474,11 +542,11 @@ export class Model extends Service {
 		return providersOf(this.ctx.settings.get()).find((entry) => entry.id === id);
 	}
 
-	/** Whether a model id names an instance (the ids `auto` and empty always do). */
+	/** Whether a model id names a configured instance; `auto` needs at least one provider. */
 	known(policyModel: string): boolean {
 		const wanted = policyModel.trim();
 		if (!wanted || wanted === 'auto') {
-			return true;
+			return providersOf(this.ctx.settings.get()).length > 0;
 		}
 		return Boolean(this.provider(parseModelRef(wanted).providerId ?? ''));
 	}
@@ -545,37 +613,25 @@ export class Model extends Service {
 		return costFor(usage, this.modelInfo(policyModel)?.pricing);
 	}
 
-	/** What to call a selection: always the model it resolves to, which is what a turn will run. */
+	/** What to call a selection: the endpoint's display name when we have seen it, else its id. */
 	describe(policyModel: string): string {
 		try {
-			const { wire, model } = this.preview(policyModel);
-			return model ? (wire.models.get(model)?.label ?? model) : 'no model';
+			const { wire, model, entry } = this.preview(policyModel);
+			if (!model) {
+				return 'no model — add a provider';
+			}
+			return this.labels.get(formatModelId(entry.id, model)) ?? wire.models.get(model)?.label ?? model;
 		} catch {
-			return 'no model';
+			const wanted = policyModel.trim();
+			if (!wanted || wanted === 'auto') {
+				return 'no model — add a provider';
+			}
+			return `missing provider: ${parseModelRef(wanted).providerId ?? wanted}`;
 		}
 	}
 
 	invalidateCatalog(providerId?: string): void {
 		this.runtime.invalidateCatalog(providerId);
-	}
-
-	/** A chat can remember an instance that is gone; its intent is "my model", so it runs on the first. */
-	private withKnownRef(request: ChatRequest): ChatRequest {
-		const model = this.knownModel(request.model);
-		return model === request.model ? request : { ...request, model };
-	}
-
-	private knownModel(policyModel: string): string {
-		const wanted = policyModel.trim();
-		if (this.known(wanted)) {
-			return wanted;
-		}
-		const first = providersOf(this.ctx.settings.get())[0];
-		if (!first) {
-			return wanted;
-		}
-		this.ctx.log.message(`unknown provider in "${wanted}"; using ${first.id}`);
-		return first.id;
 	}
 
 	private preview(policyModel: string) {
@@ -595,8 +651,8 @@ export class Model extends Service {
 		if (!wanted || wanted === 'auto') {
 			return {};
 		}
-		const parsed = parseModelRef(wanted);
-		return this.provider(parsed.providerId ?? '') ? parsed : {};
+		// A missing provider is surfaced by the runtime; never substitute another one.
+		return parseModelRef(wanted);
 	}
 
 	private ctxOf(): InvocationContext {

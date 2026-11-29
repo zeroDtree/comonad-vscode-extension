@@ -84,6 +84,11 @@ suite('vendor data', () => {
 		assert.strictEqual(customProvider.protocol, 'openai-chat');
 	});
 
+	test('opencode-go ships the console origin and its key env', () => {
+		assert.strictEqual(opencodeGoProvider.defaults.baseURL, 'https://opencode.ai');
+		assert.strictEqual(opencodeGoProvider.keyEnv, 'OPENCODE_API_KEY');
+	});
+
 	test('openai is the reference vendor; google carries its rules as data', () => {
 		assert.strictEqual(openaiProvider.defaults.baseURL, 'https://api.openai.com/v1');
 		assert.ok(openaiProvider.modelRules === undefined);

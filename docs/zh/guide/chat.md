@@ -31,6 +31,10 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 | **Context window** | Auto 使用提供商；固定档位覆盖它 |
 | **Model** | 新一轮使用的模型；列表从各端点读取 |
 
+模型行显示端点给出的展示名，保存和运行的仍是模型 ID。模型列表带有搜索框，输入展示名或 ID
+即可过滤。没有配置 provider 时，菜单只显示 setup 行——先添加一个。从这里打开 setup 行会把
+provider 和 model 写入工作区文件（受信任时），与输入区其他选择一致。
+
 **Max** 会用到端点支持的最深层级；提供商的 `topEffort` 会封顶——Gemini 最高只到 **High**，
 此时菜单会显示成 `Max → high`。
 

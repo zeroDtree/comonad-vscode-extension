@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
-import { SHIPPED_PROVIDERS, type ModelInfo, type ProviderEntry } from '@comonad/model';
+import {
+	resolveProviderLayers,
+	type ModelInfo,
+	type ProviderEntry,
+	type ProviderLayer,
+	type ProviderMap,
+} from '@comonad/model';
 import { BUILTIN_ROLES, READ_ONLY_GRANT, type AgentRole, type SubagentGrant } from '../lib/agents';
 import { normalizeBudget, type BudgetLimits, type SubagentBudgetMode } from '../lib/budget';
 import { asApproval, asApprovalResponse, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
@@ -30,113 +36,249 @@ export const SUBAGENT_BUDGET_MODES: readonly SubagentBudgetMode[] = ['inherit', 
 export const DEFAULT_SUBAGENT_BUDGET_MODE: SubagentBudgetMode = 'inherit';
 
 /**
- * A user's `comonad.providers` map: one provider per entry — its definition, connection,
- * and whatever the user overrides. Empty (or absent) means "use SHIPPED_PROVIDERS". Model facts
- * (windows, prices, thinking quirks) are not configured here: the definition carries them and the
- * merge engine layers them under the instance at resolve time.
+ * A provider layer is one settings scope's `providers` object: complete provider entries, or
+ * `null` to disable an id inherited from the other scope. There is no shipped/default set.
+ * Model facts (windows, prices, thinking quirks) are not configured here: the definition carries
+ * them and the merge engine layers them under the instance at resolve time.
  */
-export type ProviderMap = Record<string, ProviderEntry>;
-
 const PROVIDER_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 const MAX_PROVIDER_INSTANCES = 64;
+const PROVIDER_FIELDS = new Set([
+	'id',
+	'provider',
+	'protocol',
+	'base',
+	'model',
+	'keyEnv',
+	'chatPath',
+	'modelsPath',
+	'auth',
+	'headers',
+	'options',
+	'models',
+	'modelRules',
+	'retry',
+	'fallback',
+	'keySource',
+	// Runtime-only; accepted and stripped so a round-trip cannot persist it.
+	'origin',
+]);
 
-/** A settings file is untrusted input: bad entries drop out, good ones survive. */
-export function sanitizeProviders(value: unknown): ProviderMap {
-	const out: ProviderMap = {};
-	if (!value || typeof value !== 'object' || Array.isArray(value)) {
-		return out;
+export interface ProviderLayerResult {
+	providers: ProviderLayer;
+	errors: string[];
+}
+
+function httpUrl(value: string): boolean {
+	try {
+		const url = new URL(value);
+		return url.protocol === 'http:' || url.protocol === 'https:';
+	} catch {
+		return false;
 	}
-	for (const [rawName, rawInstance] of Object.entries(value as Record<string, unknown>).slice(0, MAX_PROVIDER_INSTANCES)) {
-		const name = rawName.trim().toLowerCase();
-		if (!PROVIDER_NAME.test(name) || name.length > 64 || UNSAFE_PROVIDER_KEYS.has(name)) {
-			continue;
+}
+
+function optionalString(value: unknown, path: string, errors: string[]): string | undefined {
+	if (value === undefined) {
+		return undefined;
+	}
+	if (typeof value !== 'string' || !value.trim()) {
+		errors.push(`${path}: expected a non-empty string`);
+		return undefined;
+	}
+	return value.trim();
+}
+
+function providerEntry(
+	name: string,
+	raw: Record<string, unknown>,
+	path: string,
+	errors: string[],
+): ProviderEntry | undefined {
+	const unknown = Object.keys(raw).filter((key) => !PROVIDER_FIELDS.has(key));
+	if (unknown.length) {
+		errors.push(`${path}: unknown field(s): ${unknown.join(', ')}`);
+	}
+	if (raw.id !== undefined && (typeof raw.id !== 'string' || raw.id !== name)) {
+		errors.push(`${path}.id: must match the map key "${name}"`);
+	}
+	const base = typeof raw.base === 'string' ? raw.base.trim() : '';
+	const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+	if (!base) {
+		errors.push(`${path}.base: expected a non-empty URL`);
+	} else if (!httpUrl(base)) {
+		errors.push(`${path}.base: expected an http(s) URL`);
+	}
+	if (!model) {
+		errors.push(`${path}.model: expected a non-empty model id`);
+	}
+	if (!base || !model || !httpUrl(base)) {
+		return undefined;
+	}
+	const instance: ProviderEntry = { id: name, base, model };
+	const provider = optionalString(raw.provider, `${path}.provider`, errors);
+	if (provider) {
+		instance.provider = provider;
+	}
+	const protocol = optionalString(raw.protocol, `${path}.protocol`, errors);
+	if (protocol) {
+		instance.protocol = protocol;
+	}
+	const chatPath = optionalString(raw.chatPath, `${path}.chatPath`, errors);
+	if (chatPath) {
+		instance.chatPath = chatPath;
+	}
+	const modelsPath = optionalString(raw.modelsPath, `${path}.modelsPath`, errors);
+	if (modelsPath) {
+		instance.modelsPath = modelsPath;
+	}
+	if (raw.keyEnv === null) {
+		instance.keyEnv = null;
+	} else if (typeof raw.keyEnv === 'string') {
+		const name = raw.keyEnv.trim();
+		if (name) {
+			instance.keyEnv = name;
+		} else {
+			instance.keyEnv = null;
 		}
-		if (!rawInstance || typeof rawInstance !== 'object' || Array.isArray(rawInstance)) {
-			continue;
+	} else if (Array.isArray(raw.keyEnv)) {
+		const names = raw.keyEnv.map((item) => String(item).trim()).filter(Boolean);
+		instance.keyEnv = names.length ? names : null;
+	} else if (raw.keyEnv !== undefined) {
+		errors.push(`${path}.keyEnv: expected a string, an array of strings, or null`);
+	}
+	const auth = sanitizeAuth(raw.auth);
+	if (auth) {
+		instance.auth = auth;
+	} else if (raw.auth !== undefined) {
+		errors.push(`${path}.auth: expected a bearer/header/query object`);
+	}
+	if (raw.headers !== undefined) {
+		if (!raw.headers || typeof raw.headers !== 'object' || Array.isArray(raw.headers)) {
+			errors.push(`${path}.headers: expected an object of string values`);
+		} else {
+			const headers = sanitizeStringMap(raw.headers);
+			if (headers) {
+				instance.headers = headers;
+			}
 		}
-		const entry = rawInstance as Record<string, unknown>;
-		// `provider` names the definition; absent means the map key (the common case).
-		const provider = typeof entry.provider === 'string' ? entry.provider.trim() : '';
-		if ('provider' in entry && !provider) {
-			continue;
+	}
+	if (raw.options !== undefined) {
+		if (!raw.options || typeof raw.options !== 'object' || Array.isArray(raw.options)) {
+			errors.push(`${path}.options: expected an object`);
+		} else {
+			const options = sanitizeRecord(raw.options);
+			if (options) {
+				instance.options = options;
+			}
 		}
-		const base = typeof entry.base === 'string' ? entry.base.trim() : '';
-		const model = typeof entry.model === 'string' ? entry.model.trim() : '';
-		if (!base || !model) {
-			continue;
+	}
+	if (raw.models !== undefined) {
+		if (!raw.models || typeof raw.models !== 'object' || Array.isArray(raw.models)) {
+			errors.push(`${path}.models: expected an object of model facts`);
+		} else {
+			const models = sanitizeModelFacts(raw.models);
+			if (models) {
+				instance.models = models;
+			}
 		}
-		const instance: ProviderEntry = { id: name, base, model };
-		if (provider) {
-			instance.provider = provider;
-		}
-		if (typeof entry.protocol === 'string' && entry.protocol.trim()) {
-			instance.protocol = entry.protocol.trim();
-		}
-		const keyEnv = Array.isArray(entry.keyEnv)
-			? entry.keyEnv.map((item) => String(item).trim()).filter(Boolean)
-			: typeof entry.keyEnv === 'string' && entry.keyEnv.trim()
-				? entry.keyEnv.trim()
-				: undefined;
-		if (keyEnv !== undefined && (!Array.isArray(keyEnv) || keyEnv.length > 0)) {
-			instance.keyEnv = keyEnv;
-		}
-		if (typeof entry.chatPath === 'string' && entry.chatPath.trim()) {
-			instance.chatPath = entry.chatPath.trim();
-		}
-		if (typeof entry.modelsPath === 'string' && entry.modelsPath.trim()) {
-			instance.modelsPath = entry.modelsPath.trim();
-		}
-		const auth = sanitizeAuth(entry.auth);
-		if (auth) {
-			instance.auth = auth;
-		}
-		const headers = sanitizeStringMap(entry.headers);
-		if (headers) {
-			instance.headers = headers;
-		}
-		const options = sanitizeRecord(entry.options);
-		if (options) {
-			instance.options = options;
-		}
-		const models = sanitizeModelFacts(entry.models);
-		if (models) {
-			instance.models = models;
-		}
-		const rules = entry.modelRules;
-		if (rules && typeof rules === 'object' && !Array.isArray(rules)) {
+	}
+	const rules = raw.modelRules;
+	if (rules !== undefined) {
+		if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
+			errors.push(`${path}.modelRules: expected an object`);
+		} else {
 			const rule = rules as Record<string, unknown>;
 			const modelRules: { prefix?: string; skip?: string } = {};
-			if (typeof rule.prefix === 'string') {
-				modelRules.prefix = rule.prefix;
+			if (rule.prefix !== undefined) {
+				if (typeof rule.prefix === 'string') {
+					modelRules.prefix = rule.prefix;
+				} else {
+					errors.push(`${path}.modelRules.prefix: expected a string`);
+				}
 			}
-			if (typeof rule.skip === 'string') {
-				try {
-					new RegExp(rule.skip);
-					modelRules.skip = rule.skip;
-				} catch {
-					// A skip that is not a regex drops out; the listing just stays unfiltered.
+			if (rule.skip !== undefined) {
+				if (typeof rule.skip === 'string') {
+					try {
+						new RegExp(rule.skip);
+						modelRules.skip = rule.skip;
+					} catch {
+						errors.push(`${path}.modelRules.skip: expected a valid regular expression`);
+					}
+				} else {
+					errors.push(`${path}.modelRules.skip: expected a string`);
 				}
 			}
 			if (modelRules.prefix !== undefined || modelRules.skip !== undefined) {
 				instance.modelRules = modelRules;
 			}
 		}
-		const retry = sanitizeRetry(entry.retry);
-		if (retry) {
-			instance.retry = retry;
+	}
+	if (raw.retry !== undefined) {
+		if (!raw.retry || typeof raw.retry !== 'object' || Array.isArray(raw.retry)) {
+			errors.push(`${path}.retry: expected an object`);
+		} else {
+			const retry = sanitizeRetry(raw.retry);
+			if (retry) {
+				instance.retry = retry;
+			}
 		}
-		if (Array.isArray(entry.fallback)) {
-			const fallback = entry.fallback.map((item) => String(item).trim()).filter(Boolean);
-			if (fallback.length > 0) {
+	}
+	if (raw.fallback !== undefined) {
+		if (!Array.isArray(raw.fallback)) {
+			errors.push(`${path}.fallback: expected an array of provider ids`);
+		} else {
+			const fallback = raw.fallback.map((item) => String(item).trim()).filter(Boolean);
+			if (fallback.length) {
 				instance.fallback = [...new Set(fallback)];
 			}
 		}
-		if (entry.keySource === 'keychain' || entry.keySource === 'env') {
-			instance.keySource = entry.keySource;
-		}
-		out[name] = instance;
 	}
-	return out;
+	if (raw.keySource !== undefined) {
+		if (raw.keySource === 'keychain' || raw.keySource === 'env') {
+			instance.keySource = raw.keySource;
+		} else {
+			errors.push(`${path}.keySource: expected "keychain" or "env"`);
+		}
+	}
+	return instance;
+}
+
+/** Parses one settings layer. Invalid entries are dropped from the runtime view and reported. */
+export function sanitizeProviderLayer(value: unknown, label = 'providers'): ProviderLayerResult {
+	const providers: ProviderLayer = {};
+	const errors: string[] = [];
+	if (value === undefined) {
+		return { providers, errors };
+	}
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		errors.push(`${label}: expected an object of provider entries`);
+		return { providers, errors };
+	}
+	const entries = Object.entries(value as Record<string, unknown>);
+	if (entries.length > MAX_PROVIDER_INSTANCES) {
+		errors.push(`${label}: at most ${MAX_PROVIDER_INSTANCES} providers (found ${entries.length})`);
+	}
+	for (const [rawName, raw] of entries.slice(0, MAX_PROVIDER_INSTANCES)) {
+		const name = rawName.trim().toLowerCase();
+		if (!PROVIDER_NAME.test(name) || name.length > 64 || UNSAFE_PROVIDER_KEYS.has(name)) {
+			errors.push(`${label}.${rawName}: invalid provider id`);
+			continue;
+		}
+		if (raw === null) {
+			providers[name] = null;
+			continue;
+		}
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+			errors.push(`${label}.${name}: expected an object or null`);
+			continue;
+		}
+		const entry = providerEntry(name, raw as Record<string, unknown>, `${label}.${name}`, errors);
+		if (entry) {
+			providers[name] = entry;
+		}
+	}
+	return { providers, errors };
 }
 
 const UNSAFE_PROVIDER_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -275,10 +417,9 @@ function sanitizeRoutes(value: unknown): ModelRoutes {
 	return out;
 }
 
-/** The configured instances, in menu order; the first one is `auto`. */
+/** The effective instances, in menu order; the first one is `auto`; an empty map is valid. */
 export function providersOf(config: Pick<Config, 'providers'>): ProviderEntry[] {
-	const entries = Object.values(config.providers);
-	return entries.length ? entries : [...SHIPPED_PROVIDERS];
+	return Object.values(config.providers);
 }
 
 /**
@@ -382,7 +523,7 @@ export interface Config {
 	/** `inherit` copies the parent's four limits; `custom` spends `subagentBudget`. */
 	subagentBudgetMode: SubagentBudgetMode;
 	model: string;
-	/** One provider instance per entry; empty means the shipped instances. */
+	/** The effective providers after the user and workspace layers are folded. */
 	providers: ProviderMap;
 	/** Per-purpose model overrides; absent falls back to the chat's own model. */
 	modelRoutes: ModelRoutes;
@@ -622,8 +763,31 @@ export class Settings extends Service {
 		return this.ctx.host;
 	}
 
+	/** The raw provider layers, with invalid entries dropped and their reasons kept. */
+	private providerLayerState(): { layers: { user: ProviderLayer; workspace: ProviderLayer }; errors: string[] } {
+		const raw = this.host.layers();
+		const user = sanitizeProviderLayer(raw.user.providers, 'user.providers');
+		const workspace = sanitizeProviderLayer(raw.workspace.providers, 'workspace.providers');
+		return {
+			layers: { user: user.providers, workspace: workspace.providers },
+			errors: [...user.errors, ...workspace.errors],
+		};
+	}
+
+	/** The provider overrides each scope actually stores; used by the Settings JSON editor. */
+	providerLayers(): { user: ProviderLayer; workspace: ProviderLayer } {
+		return this.providerLayerState().layers;
+	}
+
+	/** Invalid provider entries found while reading the layers. */
+	providerIssues(): string[] {
+		return this.providerLayerState().errors;
+	}
+
 	get(): Config {
 		const raw = this.host.config();
+		const providerState = this.providerLayerState();
+		const effectiveProviders = resolveProviderLayers(providerState.layers.user, providerState.layers.workspace).providers;
 		const folder = this.workspace();
 		const value = <T>(key: keyof Config, fallback: T): T => {
 			const found = raw[key];
@@ -672,9 +836,9 @@ export class Settings extends Service {
 			subagentBudget: budget('subagentBudget', DEFAULT_SUBAGENT_BUDGET),
 			subagentBudgetMode: oneOf('subagentBudgetMode', SUBAGENT_BUDGET_MODES, DEFAULT_SUBAGENT_BUDGET_MODE),
 			model: typeof raw.model === 'string' ? raw.model : 'auto',
-			// A settings file is untrusted input; bad entries drop out. An empty map means "nothing
-			// configured", and `providersOf` stands the shipped instances in for it.
-			providers: sanitizeProviders(raw.providers),
+			// A settings file is untrusted input; bad entries drop out. No provider is implicit:
+			// two empty layers mean there is nothing to run until the user adds one.
+			providers: effectiveProviders,
 			modelRoutes: sanitizeRoutes(raw.modelRoutes),
 			mcpServers: raw.mcpServers && typeof raw.mcpServers === 'object' ? (raw.mcpServers as Record<string, McpServerSettings>) : {},
 			permissions:
@@ -735,6 +899,12 @@ export class Settings extends Service {
 	/** Writes one key through to the host store — the kernel's own, or a plugin's. */
 	async update(key: string, value: unknown, scope?: SettingsScope): Promise<void> {
 		await this.host.update(key, value, scope);
+		this.ctx.emit('settings/changed');
+	}
+
+	/** Writes several keys into one scope in one file write. */
+	async updateMany(entries: Record<string, unknown>, scope: SettingsScope): Promise<void> {
+		await this.host.updateMany(entries, scope);
 		this.ctx.emit('settings/changed');
 	}
 

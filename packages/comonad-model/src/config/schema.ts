@@ -88,7 +88,7 @@ export interface ProtocolImpl {
 		},
 		emit: (event: ProviderStreamEvent) => void,
 	): Promise<{ message: Message; toolCalls: ToolCall[]; usage?: UsageRecord; finish: FinishReason }>;
-	listModels(ctx: InvocationContext): Promise<string[]>;
+	listModels(ctx: InvocationContext): Promise<ModelInfo[]>;
 }
 
 /** A provider definition: everything one vendor does differently, as data and hooks. */
@@ -120,6 +120,15 @@ export interface ProviderDefaults {
 	options?: OptionValues;
 }
 
+/** Which settings layer supplied an effective provider. */
+export type ProviderOrigin = 'user' | 'workspace';
+
+/** One settings scope's provider overrides; `null` disables the id in that scope. */
+export type ProviderLayer = Record<string, ProviderEntry | null>;
+
+/** The effective providers after the user and workspace layers are folded. */
+export type ProviderMap = Record<string, ProviderEntry>;
+
 /** One configured provider: the settings JSON shape. Pure data, no hooks. */
 export interface ProviderEntry {
 	id: string;
@@ -130,8 +139,8 @@ export interface ProviderEntry {
 	base: string;
 	/** The model a bare `providerId` ref runs; `providerId:model` names one explicitly. */
 	model?: string;
-	/** Overrides the definition's `keyEnv` list. */
-	keyEnv?: string | string[];
+	/** Overrides the definition's `keyEnv` list; `null` clears an inherited override. */
+	keyEnv?: string | string[] | null;
 	chatPath?: string;
 	modelsPath?: string;
 	auth?: AuthScheme;
@@ -145,6 +154,8 @@ export interface ProviderEntry {
 	fallback?: string[];
 	/** Which credential wins when both a stored key and `keyEnv` hold one. Default: keychain. */
 	keySource?: 'keychain' | 'env';
+	/** Runtime provenance; never written to a settings file. */
+	origin?: ProviderOrigin;
 }
 
 /** Which `ProviderDefinition` an entry speaks for: the explicit field, else the map key. */
@@ -187,8 +198,8 @@ export interface ResolvedProvider extends ResolvedWire {
 
 /** The credential seam: the package never touches SecretStorage or process.env itself. */
 export interface KeyProvider {
-	/** The stored secret for this endpoint identity, when the user configured one. */
-	keyFor(baseURL: string, providerId: string): Promise<string | undefined>;
+	/** The stored secret for this endpoint identity, scoped to the provider's settings layer. */
+	keyFor(baseURL: string, providerId: string, origin?: ProviderOrigin): Promise<string | undefined>;
 	/** An environment variable's value, or undefined when unset. */
 	env(name: string): string | undefined;
 }

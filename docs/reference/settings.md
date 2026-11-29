@@ -5,16 +5,22 @@ Settings live in Comonad's own files, not in VS Code's configuration:
 | Scope | File | What it is |
 | --- | --- | --- |
 | **User** | `~/.comonad/settings.json` | Defaults for every workspace |
-| **Workspace** | `<workspace>/.comonad/settings.json` | This workspace only; a key here overrides the user's |
+| **Workspace** | `<workspace>/.comonad/settings.json` | This workspace only; provider entries override the same ids |
 
 The Settings panel's scope selector chooses where a save lands, and a newly opened panel starts on
-**Workspace** when a folder is open and trusted and on **User** otherwise. The panel always shows
-the merged effective value; the selector changes only the destination. Keys are stored bare
-(`model`, not `comonad.model`).
+**Workspace** when a folder is open and trusted and on **User** otherwise. Scalar keys use the
+workspace value when present. Keys are stored bare (`model`, not `comonad.model`).
+
+Provider entries are the exception: they are a **per-id overlay**. The effective list is the user
+layer first, then the workspace layer; a workspace entry replaces the same id in place, and a new
+id appends. `null` disables that provider in the scope that declares it. **There are no built-in
+providers**: with two empty layers there is nothing to run until you add one. The Advanced JSON box
+edits the selected scope's raw layer, not the effective list; `{}` means no overrides in that layer.
 
 Picks made in the chat composer — **Model**, **Reasoning**, **Context window**, and the **Mode**,
 **Tool approval** and **Sandbox** pills, including the plan card's **Build** — are written to the
-workspace's file when a folder is open and trusted, and to your user file otherwise. Two windows on
+workspace's file when a folder is open and trusted, and to your user file otherwise. The Add
+Provider flow and key/env controls write to the scope selected in Settings. Two windows on
 different projects therefore keep their own picks. In a multi-root workspace the first folder is
 the workspace.
 
@@ -29,10 +35,12 @@ JSON files hold the same names.
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `model` | `auto` | `auto` for the first provider, a provider id for its default model, or `provider:model` for a model that provider lists |
-| `providers` | shipped DeepSeek and Google | One provider per entry: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise (`{ "my-proxy": { "provider": "custom", … } }`); `keyEnv`, `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry and override its definition. An empty map uses the shipped providers. See [Chat](/guide/chat) |
+| `model` | `auto` | `auto` for the first effective provider, a provider id for its default model, or `provider:model` for a model that provider lists. With no providers, `auto` is not runnable |
+| `providers` | `{}` | One complete provider per entry: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. OpenCode Go adds with its console origin `https://opencode.ai` and reads `OPENCODE_API_KEY`. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. See [Chat](/guide/chat) |
 | `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook}`, each a `provider[:model]` id). Absent uses the chat's own model |
 | `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), `low`, `medium`, `high` or `max`; the provider's `topEffort` caps it |
+
+Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
 | `contextWindow` | `0` | Override the model's input window; `0` uses the provider |
 
 ## Context compaction

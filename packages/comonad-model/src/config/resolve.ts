@@ -9,7 +9,7 @@ import type { ProviderDefinition, KeyProvider, ProtocolDefinition, ProviderEntry
 import { mergeWire } from './merge';
 
 /** Normalizes a `keyEnv` value to the ordered list of names to try. */
-export function keyEnvNames(value: string | string[] | undefined): string[] {
+export function keyEnvNames(value: string | string[] | null | undefined): string[] {
 	const names = value ?? [];
 	return (Array.isArray(names) ? names : [names]).map((name) => name.trim()).filter(Boolean);
 }
@@ -23,7 +23,7 @@ export async function resolveProvider(
 	const wire = mergeWire(protocol, definition, entry);
 	// The entry's `keyEnv` replaces the definition's list wholesale when present.
 	const envNames = keyEnvNames(entry.keyEnv ?? definition.keyEnv);
-	const stored = (await keys.keyFor(wire.baseURL, entry.id))?.trim() || undefined;
+	const stored = (await keys.keyFor(wire.baseURL, entry.id, entry.origin))?.trim() || undefined;
 	let env: string | undefined;
 	for (const name of envNames) {
 		const value = keys.env(name)?.trim();

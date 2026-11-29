@@ -22,10 +22,18 @@ import { type ContextForm } from '../lib/prompt';
 import { ensureSettingsFile, settingsDisplayPath, workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
 import { estimateTokens } from '../lib/tokens';
 import { describe } from '../lib/util';
-import { asList, normalizeAgentPatch, providersOf, sanitizeProviders, sanitizeSubagentGrants, subagentGrant, type ToolCardMode } from '../services/settings';
+import {
+	asList,
+	normalizeAgentPatch,
+	providersOf,
+	sanitizeProviderLayer,
+	sanitizeSubagentGrants,
+	subagentGrant,
+	type ToolCardMode,
+} from '../services/settings';
 import { formatModelId, groupModelChoices, providerLabelFor } from '../services/model';
 import { definitionIdOf } from '@comonad/model';
-import type { ProviderEntry } from '@comonad/model';
+import type { ProviderEntry, ProviderLayer } from '@comonad/model';
 import { unavailableInSandbox } from '../services/tools';
 import { registerCommand } from './register';
 
@@ -282,6 +290,8 @@ export function settingsPanel(ctx: Context): void {
 		const dependencies = pluginDependencies();
 		void panel.webview.postMessage({
 			type: 'state',
+			providerLayers: ctx.settings.providerLayers(),
+			providerIssues: ctx.settings.providerIssues(),
 			config: {
 				mode: config.mode,
 				approval: config.approval,
@@ -359,6 +369,7 @@ export function settingsPanel(ctx: Context): void {
 				providerLabel: providerLabelFor(definitionIdOf(entry)),
 				base: entry.base,
 				model: entry.model ?? '',
+				origin: entry.origin ?? 'user',
 			})),
 			mcpServers: config.mcpServers,
 			mcp: ctx.mcp.status(),
@@ -502,13 +513,15 @@ export function settingsPanel(ctx: Context): void {
 				definitionId: definitionIdOf(instance),
 				base: instance.base,
 				model: instance.model ?? '',
+				origin: instance.origin ?? 'user',
 				key:
 					info.source === 'stored'
-						? 'keychain'
+						? `keychain (${info.storedScope})`
 						: info.source === 'env'
 							? `env ${info.envName ?? ''}`.trim()
 							: 'missing',
 				keyStored: info.stored,
+				storedScope: info.storedScope,
 				keyEnvName: info.envName ?? '',
 				keyPreferred: info.preferred,
 				listed: probe.ids.length,
@@ -554,9 +567,10 @@ export function settingsPanel(ctx: Context): void {
 					);
 					break;
 				case 'configureModel':
-					await vscode.commands.executeCommand('comonad.configureModel');
+					await vscode.commands.executeCommand('comonad.configureModel', { scope: panelScope(message.scope) });
 					// A newly added provider shows without another click on List models.
 					void postProviderStatus();
+					void refreshModels(true);
 					break;
 				case 'saveProviders': {
 					let parsed: unknown;
@@ -567,11 +581,16 @@ export function settingsPanel(ctx: Context): void {
 						return;
 					}
 					const scope = panelScope(message.scope);
-					await ctx.settings.update('providers', sanitizeProviders(parsed), scope);
+					const result = sanitizeProviderLayer(parsed, `${scope}.providers`);
+					if (result.errors.length) {
+						void panel.webview.postMessage({ type: 'error', message: result.errors.join('\n') });
+						return;
+					}
+					await ctx.settings.update('providers', result.providers, scope);
 					ctx.model.invalidateCatalog();
 					void panel.webview.postMessage({
 						type: 'ok',
-						message: `Providers updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
+						message: `Provider overrides updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
 					});
 					void refreshModels(true);
 					void postProviderStatus();
@@ -579,12 +598,20 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'saveRoutes': {
 					const routes = (message.routes ?? {}) as Record<string, unknown>;
+					const known = new Set(providersOf(ctx.settings.get()).map((entry) => entry.id));
 					const clean: Record<string, string> = {};
 					for (const key of ['compaction', 'softRoute', 'hook'] as const) {
 						const value = routes[key];
-						if (typeof value === 'string' && value.trim()) {
-							clean[key] = value.trim();
+						if (typeof value !== 'string' || !value.trim()) {
+							continue;
 						}
+						const ref = value.trim();
+						const providerId = ref.split(':')[0] ?? '';
+						if (providerId !== 'auto' && providerId !== '' && !known.has(providerId)) {
+							void panel.webview.postMessage({ type: 'error', message: `${key}: unknown provider "${providerId}".` });
+							return;
+						}
+						clean[key] = ref;
 					}
 					await ctx.settings.update('modelRoutes', clean, panelScope(message.scope));
 					void panel.webview.postMessage({ type: 'ok', message: 'Model routing saved.' });
@@ -594,21 +621,75 @@ export function settingsPanel(ctx: Context): void {
 					// No settings changed: answer with rows only, and skip the fall-through schedulePush.
 					await postProviderStatus();
 					return;
+				case 'forgetKey': {
+					const id = String(message.id ?? '');
+					const scope = panelScope(message.scope);
+					const answer = await vscode.window.showWarningMessage(
+						scope === 'workspace'
+							? `Forget the workspace key for ${id}? The user key, if any, remains as the fallback.`
+							: `Forget the user key for ${id}? Every workspace that relies on this endpoint key will lose it.`,
+						'Forget',
+					);
+					if (answer !== 'Forget') {
+						return;
+					}
+					await ctx.model.forgetSecret(id, scope);
+					ctx.model.invalidateCatalog(id);
+					void panel.webview.postMessage({ type: 'ok', message: `${id}: ${scope} key forgotten.` });
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
+				case 'disableProvider': {
+					const id = String(message.id ?? '');
+					const scope = panelScope(message.scope);
+					const info = await ctx.model.keyInfo(id);
+					let forget = false;
+					if (info.stored && info.storedScope === scope) {
+						const answer = await vscode.window.showWarningMessage(
+							`${id} has a stored ${scope} key. Disable the provider and forget that key?`,
+							'Disable and forget',
+							'Disable and keep key',
+						);
+						if (!answer) {
+							return;
+						}
+						forget = answer === 'Disable and forget';
+					}
+					const layers = ctx.settings.providerLayers();
+					const target: ProviderLayer = { ...layers[scope], [id]: null };
+					await ctx.settings.updateMany({ providers: target }, scope);
+					if (forget) {
+						await ctx.model.forgetSecret(id, scope);
+					}
+					ctx.model.invalidateCatalog(id);
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
+				case 'resetProvider': {
+					const id = String(message.id ?? '');
+					const scope = panelScope(message.scope);
+					const layers = ctx.settings.providerLayers();
+					const target: ProviderLayer = { ...layers[scope] };
+					delete target[id];
+					await ctx.settings.updateMany({ providers: target }, scope);
+					ctx.model.invalidateCatalog(id);
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
 				case 'setKeySource': {
 					// Both a keychain key and an env var exist: the endpoint records which wins.
 					const id = String(message.id ?? '');
 					const source = message.source === 'env' ? 'env' : 'keychain';
-					const providers: Record<string, ProviderEntry> = {};
-					for (const entry of providersOf(ctx.settings.get())) {
-						providers[entry.id] = entry.id === id ? { ...entry, keySource: source } : entry;
-					}
-					if (!providers[id]) {
+					const scope = panelScope(message.scope);
+					if (!(await patchProvider(ctx, id, scope, { keySource: source }))) {
 						return;
 					}
-					await ctx.settings.update('providers', providers);
-					ctx.model.invalidateCatalog(id);
 					void panel.webview.postMessage({ type: 'ok', message: `${id}: key now comes from ${source === 'env' ? 'the environment' : 'the keychain'}.` });
 					void postProviderStatus();
+					void refreshModels(true);
 					break;
 				}
 				case 'editKeyEnv': {
@@ -630,27 +711,16 @@ export function settingsPanel(ctx: Context): void {
 						return;
 					}
 					const names = answer.split(',').map((name) => name.trim()).filter(Boolean);
-					const providers: Record<string, ProviderEntry> = {};
-					for (const row of providersOf(ctx.settings.get())) {
-						if (row.id !== id) {
-							providers[row.id] = row;
-							continue;
-						}
-						const next: ProviderEntry = { ...row };
-						if (names.length === 0) {
-							delete next.keyEnv;
-						} else {
-							next.keyEnv = names.length === 1 ? names[0] : names;
-						}
-						providers[id] = next;
+					const scope = panelScope(message.scope);
+					if (!(await patchProvider(ctx, id, scope, { keyEnv: names.length ? (names.length === 1 ? names[0] : names) : null }))) {
+						return;
 					}
-					await ctx.settings.update('providers', providers);
-					ctx.model.invalidateCatalog(id);
 					void panel.webview.postMessage({
 						type: 'ok',
 						message: names.length ? `${id}: keyEnv = ${names.join(', ')}.` : `${id}: keyEnv cleared — using the definition's default.`,
 					});
 					void postProviderStatus();
+					void refreshModels(true);
 					break;
 				}
 				case 'saveMcp': {
@@ -768,12 +838,17 @@ export function settingsPanel(ctx: Context): void {
 		await ctx.mcp.reload();
 		void vscode.window.showInformationMessage('Comonad: MCP servers reloaded.');
 	});
-	registerCommand(ctx, 'comonad.pickModel', () => pickModel(ctx));
-	registerCommand(ctx, 'comonad.configureModel', (preset?: { providerId?: string; model?: string }) => configureModel(ctx, preset));
+	registerCommand(ctx, 'comonad.pickModel', (scope?: SettingsScope) => pickModel(ctx, scope));
+	registerCommand(ctx, 'comonad.configureModel', (preset?: { providerId?: string; model?: string; scope?: SettingsScope }) =>
+		configureModel(ctx, preset, preset?.scope),
+	);
 }
 settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
 
-export async function pickModel(ctx: Context): Promise<void> {
+export async function pickModel(
+	ctx: Context,
+	scope: SettingsScope = workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
+): Promise<void> {
 	const choices = await ctx.model.availableModels({ refresh: true });
 	const setup = ctx.model.setupChoices();
 	const groups = groupModelChoices(choices);
@@ -813,17 +888,21 @@ export async function pickModel(ctx: Context): Promise<void> {
 		emit(auto);
 	}
 	items.push({ label: '$(gear) Configure a provider…', description: 'Add an OpenAI-compatible endpoint', id: '' });
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad model', ignoreFocusOut: true });
+	const picked = await vscode.window.showQuickPick(items, {
+		title: 'Comonad model',
+		ignoreFocusOut: true,
+		matchOnDescription: true,
+	});
 	if (!picked) {
 		return;
 	}
 	const setupRef = parseSetupRef(picked.id);
 	if (setupRef) {
-		await configureModel(ctx, setupRef);
+		await configureModel(ctx, setupRef, scope);
 		return;
 	}
 	if (!picked.id) {
-		await configureModel(ctx);
+		await configureModel(ctx, undefined, scope);
 		return;
 	}
 	const choice = choices.find((item) => item.id === picked.id);
@@ -833,30 +912,69 @@ export async function pickModel(ctx: Context): Promise<void> {
 			'Configure provider…',
 		);
 		if (action) {
-			await configureModel(ctx);
+			await configureModel(ctx, undefined, scope);
 		}
 		return;
 	}
-	await ctx.settings.update('model', picked.id);
+	await ctx.settings.update('model', picked.id, scope);
 }
 
-/** Persist one provider: write the providers map, adopt it as the chat's model, keep its key. */
-async function saveEndpoint(ctx: Context, instance: ProviderEntry, key?: string): Promise<void> {
-	// Model facts (window, prices, thinking quirks) are not copied around: the definition carries them
-	// and the merge engine layers them under this instance at resolve time.
-	const providers: Record<string, ProviderEntry> = {};
-	for (const entry of providersOf(ctx.settings.get())) {
-		if (entry.id !== instance.id) {
-			providers[entry.id] = entry;
-		}
-	}
-	providers[instance.id] = instance;
-	await ctx.settings.update('providers', providers);
-	await ctx.settings.update('model', formatModelId(instance.id, instance.model));
+/** The persisted shape of an effective entry: runtime provenance is not written. */
+function withoutOrigin(entry: ProviderEntry): ProviderEntry {
+	const { origin: _origin, ...rest } = entry;
+	return rest;
+}
+
+/**
+ * Persist one provider override. The target scope's layer is the source of truth: an existing
+ * entry is patched, an inherited entry is copied once, and a new one is appended. The model is
+ * written in the same file operation so a provider and its selection cannot land in two scopes.
+ */
+async function saveProvider(ctx: Context, instance: ProviderEntry, scope: SettingsScope, key?: string): Promise<void> {
+	const id = instance.id.trim().toLowerCase();
+	const layers = ctx.settings.providerLayers();
+	const target: ProviderLayer = { ...layers[scope] };
+	const current = target[id];
+	const effective = ctx.settings.get().providers[id];
+	const base = current && current !== null
+		? current
+		: effective
+			? withoutOrigin(effective)
+			: undefined;
+	const next = {
+		...(base ?? {}),
+		...withoutOrigin(instance),
+		id,
+	} as ProviderEntry;
+	target[id] = next;
+	await ctx.settings.updateMany(
+		{ providers: target, model: formatModelId(id, instance.model) },
+		scope,
+	);
 	if (key) {
-		await ctx.model.setSecret(instance.id, key, instance.base);
+		await ctx.model.setSecret(id, key, instance.base, scope);
 	}
-	ctx.model.invalidateCatalog(instance.id);
+	ctx.model.invalidateCatalog(id);
+}
+
+/** Patch one provider in one scope, copying an inherited entry into an explicit override. */
+async function patchProvider(ctx: Context, id: string, scope: SettingsScope, patch: Partial<ProviderEntry>): Promise<boolean> {
+	const layers = ctx.settings.providerLayers();
+	const target: ProviderLayer = { ...layers[scope] };
+	const current = target[id];
+	const effective = ctx.settings.get().providers[id];
+	const base = current && current !== null
+		? current
+		: effective
+			? withoutOrigin(effective)
+			: undefined;
+	if (!base) {
+		return false;
+	}
+	target[id] = { ...base, ...patch, id };
+	await ctx.settings.updateMany({ providers: target }, scope);
+	ctx.model.invalidateCatalog(id);
+	return true;
 }
 
 /**
@@ -881,7 +999,11 @@ export function parseSetupRef(ref: string): { providerId: string; model?: string
  * that carry defaults (base URL, keyEnv) skip those questions. With a preset (a `__setup:` row)
  * the definition and often the model are already known, so only the missing pieces are asked.
  */
-export async function configureModel(ctx: Context, preset?: { providerId?: string; model?: string }): Promise<void> {
+export async function configureModel(
+	ctx: Context,
+	preset?: { providerId?: string; model?: string },
+	scope: SettingsScope = workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
+): Promise<void> {
 	const definitions = ctx.model.definitions();
 	const configured = providersOf(ctx.settings.get());
 	const remote = ctx.host.remoteName();
@@ -943,7 +1065,12 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 			void vscode.window.showWarningMessage('Comonad: a provider id cannot contain ":", it separates the model in `comonad.model`.');
 			return;
 		}
-		id = answer || def.id;
+		const chosen = (answer || def.id).trim().toLowerCase();
+		if (!/^[a-z0-9][a-z0-9._-]*$/.test(chosen) || chosen.length > 64) {
+			void vscode.window.showWarningMessage('Comonad: a provider id must be lowercase letters, digits, dot, underscore or dash.');
+			return;
+		}
+		id = chosen;
 	} else {
 		// Preset with a free id: mint it without asking (suffix if a race took the name).
 		for (let n = 2; configured.some((entry) => entry.id === id); n++) {
@@ -956,13 +1083,19 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 	if (existing) {
 		const model = preset?.model ?? existing.model ?? '';
 		if (model) {
-			await ctx.settings.update('model', formatModelId(existing.id, model));
+			await ctx.settings.update('model', formatModelId(existing.id, model), scope);
 		}
 		return;
 	}
 
-	// --- base: from the definition when it has one, else asked ---
-	const defaultBase = def.defaults?.baseURL?.trim();
+	const entryId = id || def.id;
+	const effectiveExisting = configured.find((entry) => entry.id === entryId);
+	const targetLayer = ctx.settings.providerLayers()[scope];
+	const targetExisting = targetLayer[entryId];
+	const scopedExisting = targetExisting && targetExisting !== null ? targetExisting : undefined;
+
+	// --- base: the scoped/effective entry first, then the definition default ---
+	const defaultBase = scopedExisting?.base ?? effectiveExisting?.base ?? def.defaults?.baseURL?.trim();
 	let base: string;
 	if (defaultBase) {
 		const answer = await vscode.window.showInputBox({
@@ -981,6 +1114,16 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 		}
 		base = answer.trim();
 	}
+	try {
+		const url = new URL(base);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+			void vscode.window.showWarningMessage('Comonad: the provider base must be an http(s) URL.');
+			return;
+		}
+	} catch {
+		void vscode.window.showWarningMessage('Comonad: the provider base must be a valid http(s) URL.');
+		return;
+	}
 	if (remote && isLoopbackBase(base)) {
 		const go = await vscode.window.showWarningMessage(
 			`Comonad runs on the remote (${remote}). ${base} is a loopback address there: it reaches the remote machine, not your local one.`,
@@ -994,9 +1137,10 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 	// --- keyEnv: the definition owns it; only definitions without one are asked ---
 	let keyEnv: string[] = [];
 	if (!def.keyEnv) {
+		const currentKeyEnv = effectiveExisting?.keyEnv ?? '';
 		const answer = await vscode.window.showInputBox({
 			prompt: 'Environment variable(s) holding the key, comma separated (optional)',
-			value: '',
+			value: Array.isArray(currentKeyEnv) ? currentKeyEnv.join(', ') : currentKeyEnv,
 			ignoreFocusOut: true,
 		});
 		if (answer === undefined) {
@@ -1006,7 +1150,7 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 	}
 
 	// --- key: always asked, so a stored one can be replaced ---
-	const stored = await ctx.model.storedKeyFor(base);
+	const stored = await ctx.model.storedKeyFor(base, scope);
 	const key = await vscode.window.showInputBox({
 		prompt: stored
 			? 'API key — this provider already has a saved key; leave empty to reuse it'
@@ -1023,20 +1167,37 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 	}
 
 	// --- probe, then pick the model ---
-	const probeEntry: ProviderEntry = { id: id || def.id, provider: def.id, base, model: preset?.model || 'placeholder' };
+	const probeEntry: ProviderEntry = {
+		...(effectiveExisting ? withoutOrigin(effectiveExisting) : {}),
+		...(scopedExisting ?? {}),
+		id: entryId,
+		provider: def.id,
+		base,
+		model: preset?.model || effectiveExisting?.model || 'placeholder',
+	};
 	const probe = await ctx.model.probeProvider(probeEntry, key || stored);
 	if (probe.error) {
 		void vscode.window.showWarningMessage(`Comonad: could not list models from ${base}: ${probe.error}`);
 	}
-	let model = preset?.model ?? '';
+	let model = preset?.model ?? effectiveExisting?.model ?? '';
 	if (!model) {
-		const ids = [...new Set(probe.ids)];
-		if (ids.length) {
-			const picked = await vscode.window.showQuickPick(ids, { title: `${defLabel}: pick the model`, ignoreFocusOut: true });
+		if (probe.models.length) {
+			const picked = await vscode.window.showQuickPick(
+				probe.models.map((row) => ({
+					label: row.label?.trim() || row.id,
+					description: row.id,
+					id: row.id,
+				})),
+				{
+					title: `${defLabel}: pick the model`,
+					ignoreFocusOut: true,
+					matchOnDescription: true,
+				},
+			);
 			if (picked === undefined) {
 				return; // cancel aborts — a model is required
 			}
-			model = picked;
+			model = picked.id;
 		} else {
 			const typed = await vscode.window.showInputBox({ prompt: 'Model name', value: '', ignoreFocusOut: true });
 			if (!typed) {
@@ -1052,15 +1213,16 @@ export async function configureModel(ctx: Context, preset?: { providerId?: strin
 	}
 
 	// --- save ---
-	const entry: ProviderEntry = { id: id || def.id, base, model };
-	if ((id || def.id) !== def.id) {
+	const entry: ProviderEntry = { id: entryId, base, model };
+	if (entryId !== def.id) {
 		entry.provider = def.id;
 	}
-	if (keyEnv.length) {
-		entry.keyEnv = keyEnv;
+	if (!def.keyEnv) {
+		entry.keyEnv = keyEnv.length ? (keyEnv.length === 1 ? keyEnv[0] : keyEnv) : null;
 	}
-	await saveEndpoint(ctx, entry, key || (stored || undefined));
-	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model}).`);
+	await saveProvider(ctx, entry, scope, key || (stored || undefined));
+	const file = settingsDisplayPath(ctx.host.settingsPath(scope), homedir());
+	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model})${file ? ` in ${file}` : ''}.`);
 }
 
 /** A pane names its own tab and titles it, and that text lands in the host's markup: it is escaped. */
@@ -1288,7 +1450,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label for="providers">Providers JSON</label>
-        <p class="hint">One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. The key names the provider unless <code>"provider"</code> says otherwise (<code>{ "my-proxy": { "provider": "custom", … } }</code>). The box starts with the shipped providers (DeepSeek Flash, Gemini 3.8 Flash) — clearing it back to <code>{}</code> keeps using them; an entry's <code>keyEnv</code> replaces its definition's. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p>
+        <p class="hint">This box edits the <strong>selected scope's raw provider layer</strong>, not the effective list. One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. <code>{}</code> means no overrides in this scope; <code>null</code> disables that provider here. The key names the provider unless <code>"provider"</code> says otherwise. Keys are stored in VS Code's keychain, never in this file. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p>
         <textarea id="providers" class="control" spellcheck="false" style="min-height:200px"></textarea>
         <div class="row">
           <button class="secondary" id="providers-save" type="button">Save providers</button>

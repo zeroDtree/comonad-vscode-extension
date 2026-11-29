@@ -1396,12 +1396,34 @@ th {
 	background: var(--st-hover);
 }
 
+.provider-list-row.is-disabled {
+	opacity: 0.65;
+	cursor: default;
+}
+
 .provider-list-text {
 	flex: 1 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	color: var(--vscode-foreground);
+}
+
+.provider-action {
+	flex: none;
+	padding: 1px 6px;
+	border: 1px solid var(--st-border);
+	border-radius: 5px;
+	background: transparent;
+	color: var(--st-muted);
+	font: inherit;
+	font-size: 10px;
+	cursor: pointer;
+}
+
+.provider-action:hover {
+	background: var(--st-hover);
 	color: var(--vscode-foreground);
 }
 
@@ -1730,4 +1752,104 @@ th.num {
 	#graph-wrap {
 		grid-template-columns: 1fr;
 	}
+}
+
+.provider-issues {
+	margin-top: 6px;
+	padding: 6px 8px;
+	border-radius: 5px;
+	background: var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.12));
+	color: var(--vscode-inputValidation-errorForeground, inherit);
+	font-size: var(--st-small);
+	white-space: pre-wrap;
+}
+
+/* Provider origin: user vs workspace. */
+.provider-origin {
+	flex: none;
+	margin-left: auto;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10px;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	background: var(--st-selected);
+	color: var(--st-muted);
+}
+
+/* ------------------------------------------------------------ model combobox */
+
+/* The native select stays the value and change source; the input is what the user sees. */
+.model-combo {
+	position: relative;
+	flex: 1 1 240px;
+	min-width: 180px;
+}
+
+.model-combo-native {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.model-combo-menu {
+	position: absolute;
+	z-index: 30;
+	top: calc(100% + 2px);
+	right: 0;
+	left: 0;
+	max-height: 260px;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.model-combo-option {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	width: 100%;
+	padding: 5px 8px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	font: inherit;
+	font-size: var(--st-text);
+	cursor: pointer;
+}
+
+.model-combo-option:hover,
+.model-combo-option.is-active {
+	background: var(--st-selected);
+}
+
+.model-combo-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-combo-id {
+	flex: none;
+	margin-left: auto;
+	color: var(--st-muted);
+	font-size: var(--st-small);
+	white-space: nowrap;
+}
+
+.model-combo-empty {
+	padding: 7px 8px;
+	color: var(--st-muted);
+	font-size: var(--st-small);
 }

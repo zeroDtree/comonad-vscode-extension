@@ -29,11 +29,15 @@ export interface Host {
 	trusted(): boolean;
 	/** Effective settings: the user file with the trusted workspace file merged over it. */
 	config(): Record<string, unknown>;
+	/** The raw layers, before any key is merged; a workspace is read only while trusted. */
+	layers(): { user: Record<string, unknown>; workspace: Record<string, unknown> };
 	/**
 	 * Writes one key. With no scope it goes where it already lives: the trusted workspace file when
 	 * it declares the key, else the user file.
 	 */
 	update(key: string, value: unknown, scope?: SettingsScope): Promise<void>;
+	/** Writes several keys into one scope in one file write; `undefined` removes the key. */
+	updateMany(entries: Record<string, unknown>, scope: SettingsScope): Promise<void>;
 	/** The file a scope writes; '' for the workspace scope when no folder is open. */
 	settingsPath(scope: SettingsScope): string;
 	secret(id: string): Promise<string | undefined>;

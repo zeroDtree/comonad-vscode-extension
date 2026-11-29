@@ -10,6 +10,7 @@ import {
 	readSettings,
 	settingsFile,
 	writeSettings,
+	type SettingsData,
 	type SettingsScope,
 } from './lib/settings-file';
 import { hostStorage, type Host } from './services/host';
@@ -33,7 +34,7 @@ export function host(ctx: Context, config: HostConfig): void {
 	const fileOf = (scope: SettingsScope): string => settingsFile(home(), workspace(), scope);
 	/** Saves made by this process, so the watchers do not answer them as external edits. */
 	const written = new Map<string, string>();
-	let cached: Record<string, unknown> | undefined;
+	let cached: { user: SettingsData; workspace: SettingsData; merged: SettingsData } | undefined;
 
 	const invalidate = (): void => {
 		cached = undefined;
@@ -47,15 +48,18 @@ export function host(ctx: Context, config: HostConfig): void {
 		return result.data;
 	};
 
-	/** The effective record: user file first, the trusted workspace file over it. */
-	const readConfig = (): Record<string, unknown> => {
+	/** The raw layers plus the generic merged view. */
+	const readLayers = (): { user: SettingsData; workspace: SettingsData; merged: SettingsData } => {
 		if (!cached) {
 			const user = readLayer(fileOf('user'), 'user settings');
 			const project = workspace() && trusted() ? readLayer(fileOf('workspace'), 'workspace settings') : {};
-			cached = mergeSettings(user, project);
+			cached = { user, workspace: project, merged: mergeSettings(user, project) };
 		}
 		return cached;
 	};
+
+	/** The effective record: user file first, the trusted workspace file over it. */
+	const readConfig = (): Record<string, unknown> => ({ ...readLayers().merged });
 
 	/** Writes one scope file and remembers the text, so its watcher event is recognisable. */
 	const writeScope = (file: string, data: Record<string, unknown>): void => {
@@ -90,12 +94,24 @@ export function host(ctx: Context, config: HostConfig): void {
 		return file;
 	};
 
-	const update: Host['update'] = async (key, value, scope) => {
-		const project = workspace() && trusted() ? readSettings(fileOf('workspace')).data : undefined;
-		const target = scope ?? defaultWriteScope(key, project);
-		const file = requireWritable(target);
+	const updateMany: Host['updateMany'] = async (entries, scope) => {
+		const file = requireWritable(scope);
 		const existing = readSettings(file).data;
-		writeScope(file, { ...existing, [key]: value });
+		const next = { ...existing };
+		for (const [key, value] of Object.entries(entries)) {
+			if (value === undefined) {
+				delete next[key];
+			} else {
+				next[key] = value;
+			}
+		}
+		writeScope(file, next);
+	};
+
+	const update: Host['update'] = async (key, value, scope) => {
+		const layers = readLayers();
+		const project = workspace() && trusted() ? layers.workspace : undefined;
+		await updateMany({ [key]: value }, scope ?? defaultWriteScope(key, project));
 	};
 
 	const service: Host = {
@@ -105,7 +121,12 @@ export function host(ctx: Context, config: HostConfig): void {
 		workspace,
 		trusted,
 		config: () => ({ ...readConfig() }),
+		layers: () => {
+			const layers = readLayers();
+			return { user: { ...layers.user }, workspace: { ...layers.workspace } };
+		},
 		update,
+		updateMany,
 		settingsPath: fileOf,
 		secret: (id) => Promise.resolve(extension.secrets.get(id)),
 		setSecret: (id, value) => Promise.resolve(extension.secrets.store(id, value)),

@@ -276,15 +276,25 @@ suite('openai-chat conformance', () => {
 
 	test('the models path is the provider\'s own, and both shapes of listing parse', async () => {
 		const { runtime, transport } = setup([
-			{ name: 'wrapped listing', body: { data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] } },
+			{
+				name: 'wrapped listing',
+				body: {
+					data: [
+						{ id: 'deepseek-chat', name: 'DeepSeek Chat' },
+						{ id: 'deepseek-reasoner' },
+					],
+				},
+			},
 			{ name: 'bare listing', body: ['m1', 'm2'] },
 		]);
 		const ctx = ctxOf();
 		const first = await runtime.listModels('deepseek', ctx);
 		assert.deepStrictEqual(first.map((model) => model.id), ['deepseek-chat', 'deepseek-reasoner']);
+		assert.deepStrictEqual(first.map((model) => model.label), ['DeepSeek Chat', 'deepseek-reasoner']);
 		runtime.invalidateCatalog('deepseek');
 		const second = await runtime.listModels('deepseek', ctx);
 		assert.deepStrictEqual(second.map((model) => model.id), ['m1', 'm2']);
+		assert.deepStrictEqual(second.map((model) => model.label), ['m1', 'm2']);
 		assert.strictEqual(transport.requests[0]?.url, 'https://api.deepseek.com/models');
 		assert.strictEqual(transport.requests[0]?.method, 'GET');
 	});

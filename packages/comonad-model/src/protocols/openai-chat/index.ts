@@ -13,6 +13,7 @@ import type {
 	FinishReason,
 	InvocationContext,
 	Message,
+	ModelInfo,
 	ProviderStreamEvent,
 	ToolCall,
 	ToolDeclaration,
@@ -190,14 +191,16 @@ async function runChat(
 }
 
 /**
- * The model ids the endpoint offers (`GET modelsPath`). Providers disagree on the shape —
+ * The models the endpoint offers (`GET modelsPath`). Providers disagree on the shape —
  * OpenAI and Gemini wrap the list in `data`, some return a bare array — so both are read.
+ * A row's `name` (or `display_name`) is the human label the menu shows; the id stays the
+ * stable ref. Duplicate ids keep the first label the endpoint reported.
  */
 async function runListModels(
 	transport: Transport,
 	provider: ResolvedProvider,
 	ctx: InvocationContext,
-): Promise<string[]> {
+): Promise<ModelInfo[]> {
 	const response = await transport.send(modelsRequest(provider, ctx));
 	if (response.status < 200 || response.status >= 300) {
 		const detail = await response.text();
@@ -209,11 +212,16 @@ async function runListModels(
 	}
 	const body = (await response.json()) as unknown;
 	const rows = Array.isArray(body) ? body : ((body as { data?: unknown }).data ?? []);
-	const ids = (Array.isArray(rows) ? rows : [])
-		.map((row) => (typeof row === 'string' ? row : String((row as { id?: unknown })?.id ?? '')))
-		.map((id) => id.trim())
-		.filter(Boolean);
-	return [...new Set(ids)].sort();
+	const models = new Map<string, ModelInfo>();
+	for (const row of Array.isArray(rows) ? rows : []) {
+		const id = (typeof row === 'string' ? row : String((row as { id?: unknown })?.id ?? '')).trim();
+		if (!id || models.has(id)) {
+			continue;
+		}
+		const name = typeof row === 'string' ? '' : String((row as { name?: unknown }).name ?? (row as { display_name?: unknown }).display_name ?? '').trim();
+		models.set(id, name ? { id, label: name } : { id });
+	}
+	return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 function trim(text: string, limit: number): string {

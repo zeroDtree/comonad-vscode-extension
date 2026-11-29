@@ -577,12 +577,14 @@ export class Agent extends Service {
 				this.notice(ref, 'The stored summary no longer matches the chat; it was dropped from the model context.');
 			}
 			if (!this.ctx.model.known(session.policy.model) && !this.warned.has(session.id)) {
-				// The chat remembers a model that no longer exists; say which one runs instead, once.
+				// The chat remembers a model that no longer exists (or no provider exists at all).
+				// Nothing is substituted: the turn will fail with the same clear reason.
 				this.warned.add(session.id);
-				this.notice(
-					{ sessionId: session.id, surface: input.surface },
-					`model profile "${session.policy.model}" is gone — using ${this.ctx.model.describe('auto')}. Pick one from the model menu.`,
-				);
+				const message =
+					session.policy.model === 'auto'
+						? 'No provider is configured — add one in Settings → Models, then pick a model.'
+						: `Model profile "${session.policy.model}" is gone — pick another model in the model menu.`;
+				this.notice({ sessionId: session.id, surface: input.surface }, message);
 			}
 			if (session.title === 'New session' && (text || attachments?.length)) {
 				session.title = text ? threadTitle(text) : 'Attachment prompt';

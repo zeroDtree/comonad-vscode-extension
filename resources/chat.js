@@ -264,6 +264,9 @@
 	modelFlyout.hidden = true;
 	document.body.append(modelFlyout);
 	let flyoutPage = '';
+	let modelQuery = '';
+	let modelSearch = null;
+	let modelList = null;
 	let flyoutShowTimer = 0;
 	let flyoutHideTimer = 0;
 
@@ -332,72 +335,187 @@
 		modelFlyout.style.top = top + 'px';
 	}
 
-	/** The rows of one page. Kept apart from placement so a list that lands while the flyout is open can refill it. */
-	function fillFlyout(page) {
-		modelFlyout.innerHTML = '';
-		if (page === 'model') {
-			// Grouped by vendor: the user picks a provider's model, not an internal endpoint id.
-			const setupByDefinition = new Map();
-			for (const row of modelState.setup || []) {
-				const list = setupByDefinition.get(row.providerId) || [];
-				list.push(row);
-				setupByDefinition.set(row.providerId, list);
-			}
-			const groups = new Map();
-			for (const item of modelState.models) {
-				if (item.id === 'auto' || !item.definitionId) {
-					continue;
-				}
-				const list = groups.get(item.definitionId) || { label: item.providerLabel || item.definitionId, items: [] };
-				list.items.push(item);
-				groups.set(item.definitionId, list);
-			}
-			const groupHeader = (label) => {
-				const header = document.createElement('div');
-				header.className = 'pill-flyout-group';
-				header.textContent = label;
-				return header;
-			};
-			const emit = (item) => modelFlyout.append(choiceRow(item, pageCurrent(page), (id) => pagePick(page, id), modelPill));
-			for (const [definitionId, group] of groups) {
-				modelFlyout.append(groupHeader(group.label));
-				for (const item of group.items) {
-					emit(item);
-				}
-				for (const row of setupByDefinition.get(definitionId) || []) {
-					emit(row);
-				}
-				setupByDefinition.delete(definitionId);
-			}
-			// Vendors with no endpoint yet still deserve their group.
-			for (const [providerId, rows] of setupByDefinition) {
-				modelFlyout.append(groupHeader(rows[0].providerLabel || providerId));
-				for (const row of rows) {
-					emit(row);
-				}
-			}
-			for (const item of modelState.models) {
-				if (item.id === 'auto') {
-					emit(item);
-				}
-			}
-			// The way out when nothing is configured yet: the wizard writes the provider and its key.
-			modelFlyout.append(
-				choiceRow(
-					{ id: '__configure', label: '⚙ Configure a provider…', description: 'add an OpenAI-compatible endpoint' },
-					'',
-					() => modelPill.send({ type: 'configureModel' }),
-					modelPill,
-				),
-			);
+	/** Every whitespace token must appear in the label, id or hint: "deepseek flash" works. */
+	function modelMatches(item, query) {
+		if (!query) {
+			return true;
+		}
+		const haystack = [item.label, item.modelId, item.providerLabel, item.description, item.id]
+			.filter(Boolean)
+			.join(' ')
+			.toLowerCase();
+		return query
+			.toLowerCase()
+			.split(/\s+/)
+			.filter(Boolean)
+			.every((token) => haystack.includes(token));
+	}
+
+	function flyoutGroup(label) {
+		const header = document.createElement('div');
+		header.className = 'pill-flyout-group';
+		header.textContent = label;
+		return header;
+	}
+
+	function flyoutRows() {
+		return modelList ? Array.from(modelList.querySelectorAll('button.pill-choice:not([disabled])')) : [];
+	}
+
+	function focusModelRow(index) {
+		const rows = flyoutRows();
+		if (!rows.length) {
 			return;
 		}
+		const target = index < 0 ? rows[rows.length - 1] : rows[Math.min(index, rows.length - 1)];
+		target.focus();
+	}
+
+	function modelSearchKey(event) {
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			focusModelRow(event.key === 'ArrowDown' ? 0 : -1);
+		} else if (event.key === 'Enter') {
+			const rows = flyoutRows();
+			if (rows.length === 1 && !rows[0].dataset.configure) {
+				event.preventDefault();
+				rows[0].click();
+			}
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			if (modelQuery) {
+				modelQuery = '';
+				const input = modelSearch && modelSearch.querySelector('input');
+				if (input) {
+					input.value = '';
+				}
+				renderModelList();
+			} else {
+				hideFlyout(true);
+				modelPill.trigger.focus();
+			}
+		}
+	}
+
+	/** The searchable model page: a fixed input and a list that can be refilled without losing focus. */
+	function ensureModelFlyout() {
+		modelFlyout.innerHTML = '';
+		modelSearch = document.createElement('div');
+		modelSearch.className = 'pill-flyout-search';
+		const input = document.createElement('input');
+		input.type = 'search';
+		input.placeholder = 'Search models — name or id';
+		input.value = modelQuery;
+		input.setAttribute('aria-label', 'Search models');
+		input.addEventListener('input', () => {
+			modelQuery = input.value;
+			renderModelList();
+		});
+		input.addEventListener('keydown', modelSearchKey);
+		modelSearch.append(input);
+		modelList = document.createElement('div');
+		modelList.className = 'pill-flyout-list';
+		modelList.addEventListener('keydown', (event) => {
+			const rows = flyoutRows();
+			const at = rows.indexOf(document.activeElement);
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				const next = event.key === 'ArrowDown' ? at + 1 : at < 0 ? rows.length - 1 : at - 1;
+				if (rows.length) {
+					rows[Math.max(0, Math.min(next, rows.length - 1))].focus();
+				}
+			} else if (event.key === 'Escape') {
+				event.preventDefault();
+				hideFlyout(true);
+				modelPill.trigger.focus();
+			}
+		});
+		modelFlyout.append(modelSearch, modelList);
+	}
+
+	function renderModelList() {
+		if (!modelList) {
+			return;
+		}
+		modelList.innerHTML = '';
+		const query = modelQuery.trim();
+		const setupByDefinition = new Map();
+		for (const row of modelState.setup || []) {
+			if (!modelMatches(row, query)) {
+				continue;
+			}
+			const list = setupByDefinition.get(row.providerId) || [];
+			list.push(row);
+			setupByDefinition.set(row.providerId, list);
+		}
+		const groups = new Map();
+		for (const item of modelState.models) {
+			if (item.id === 'auto' || !item.definitionId || !modelMatches(item, query)) {
+				continue;
+			}
+			const list = groups.get(item.definitionId) || { label: item.providerLabel || item.definitionId, items: [] };
+			list.items.push(item);
+			groups.set(item.definitionId, list);
+		}
+		const emit = (item) => modelList.append(choiceRow(item, pageCurrent('model'), (id) => pagePick('model', id), modelPill));
+		for (const [definitionId, group] of groups) {
+			modelList.append(flyoutGroup(group.label));
+			for (const item of group.items) {
+				emit(item);
+			}
+			for (const row of setupByDefinition.get(definitionId) || []) {
+				emit(row);
+			}
+			setupByDefinition.delete(definitionId);
+		}
+		// Vendors with no endpoint yet still deserve their group.
+		for (const [providerId, rows] of setupByDefinition) {
+			modelList.append(flyoutGroup(rows[0].providerLabel || providerId));
+			for (const row of rows) {
+				emit(row);
+			}
+		}
+		for (const item of modelState.models) {
+			if (item.id === 'auto' && modelMatches(item, query)) {
+				emit(item);
+			}
+		}
+		if (!modelList.childElementCount) {
+			const empty = document.createElement('div');
+			empty.className = 'pill-flyout-empty';
+			empty.textContent = 'No models match';
+			modelList.append(empty);
+		}
+		// The way out when nothing is configured yet: the wizard writes the provider and its key.
+		modelList.append(
+			choiceRow(
+				{ id: '__configure', label: '⚙ Configure a provider…', description: 'add an OpenAI-compatible endpoint' },
+				'',
+				() => modelPill.send({ type: 'configureModel' }),
+				modelPill,
+			),
+		);
+	}
+
+	/** The rows of one page. Kept apart from placement so a list that lands while the flyout is open can refill it. */
+	function fillFlyout(page) {
+		if (page === 'model') {
+			if (!modelSearch || !modelList) {
+				ensureModelFlyout();
+			}
+			modelSearch.hidden = false;
+			renderModelList();
+			return;
+		}
+		modelSearch = null;
+		modelList = null;
+		modelFlyout.innerHTML = '';
 		for (const item of pageItems(page)) {
 			modelFlyout.append(choiceRow(item, pageCurrent(page), (id) => pagePick(page, id), modelPill));
 		}
 	}
 
-	function showFlyout(page, row) {
+	function showFlyout(page, row, focusSearch = false) {
 		clearTimeout(flyoutShowTimer);
 		clearTimeout(flyoutHideTimer);
 		hideTip();
@@ -405,6 +523,12 @@
 		fillFlyout(page);
 		modelFlyout.hidden = false;
 		placeFlyout(row);
+		if (page === 'model' && focusSearch) {
+			const input = modelSearch && modelSearch.querySelector('input');
+			if (input) {
+				input.focus();
+			}
+		}
 	}
 
 	function scheduleFlyout(page, row) {
@@ -419,10 +543,18 @@
 		flyoutHideTimer = setTimeout(hideFlyout, delay);
 	}
 
-	function hideFlyout() {
+	function hideFlyout(force = false) {
+		// Typing in the search field must survive a stray mouseleave; only a pick, Escape or an
+		// explicit close passes `force`.
+		if (!force && !modelFlyout.hidden && modelFlyout.contains(document.activeElement)) {
+			return;
+		}
 		clearTimeout(flyoutShowTimer);
 		clearTimeout(flyoutHideTimer);
 		flyoutPage = '';
+		modelQuery = '';
+		modelSearch = null;
+		modelList = null;
 		modelFlyout.hidden = true;
 		modelFlyout.innerHTML = '';
 	}
@@ -441,11 +573,24 @@
 			scheduleHideFlyout(120);
 		}
 	});
+	// A focused search field or row owns the flyout until it closes itself.
+	modelFlyout.addEventListener('focusin', () => {
+		clearTimeout(flyoutShowTimer);
+		clearTimeout(flyoutHideTimer);
+	});
+	modelFlyout.addEventListener('focusout', (event) => {
+		if (!modelFlyout.contains(event.relatedTarget) && !modelPill.menu.contains(event.relatedTarget)) {
+			scheduleHideFlyout(120);
+		}
+	});
 
 	function choiceRow(item, current, pick, entry) {
 		const row = document.createElement('button');
 		row.type = 'button';
 		row.className = 'pill-choice';
+		if (item.id === '__configure') {
+			row.dataset.configure = 'true';
+		}
 		row.dataset.tip = item.description ? item.label + ' — ' + item.description : item.label;
 		row.innerHTML =
 			'<span class="pill-choice-label">' +
@@ -456,6 +601,7 @@
 		row.addEventListener('click', () => {
 			// The menu the row belongs to is the one that has to close: a pick is an action, not a
 			// setting that stays open for the next one.
+			hideFlyout(true);
 			closeMenu(entry);
 			pick(item.id);
 		});
@@ -475,9 +621,9 @@
 		row.addEventListener('mouseenter', () => scheduleFlyout(page, row));
 		row.addEventListener('click', () => {
 			if (flyoutPage === page && !modelFlyout.hidden) {
-				hideFlyout();
+				hideFlyout(true);
 			} else {
-				showFlyout(page, row);
+				showFlyout(page, row, page === 'model');
 			}
 		});
 		return row;
@@ -4822,10 +4968,25 @@
 				// The list travels on its own message so a slow endpoint never delays the state above.
 				modelState.models = Array.isArray(message.models) ? message.models : [];
 				modelState.setup = Array.isArray(message.setup) ? message.setup : [];
+				// The state above only names the pick; the list carries the display name it now has.
+				{
+					const current = modelState.models.find((item) => item && item.id === modelState.model);
+					if (current) {
+						modelState.modelLabel = current.label || current.modelId || modelState.model;
+						updateModelPill();
+						if (!modelPill.menu.hidden) {
+							renderModelMenu();
+						}
+					}
+				}
 				// Open pickers read the list live: relabel the plan cards and refill a flyout on screen.
 				syncPlanCards();
 				if (flyoutPage === 'model' && !modelFlyout.hidden) {
-					fillFlyout('model');
+					if (modelSearch && modelSearch.contains(document.activeElement)) {
+						renderModelList();
+					} else {
+						fillFlyout('model');
+					}
 				}
 				break;
 			case 'toggleHistory':

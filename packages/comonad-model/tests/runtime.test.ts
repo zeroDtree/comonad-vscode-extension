@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
 import type { ProviderEntry, RetryPolicy, Transport } from '../src/index';
+import { modelsRequest } from '../src/index';
 import { ModelError } from '../src/errors';
 import { fallbackChain } from '../src/runtime/fallback';
 import { planRetry } from '../src/runtime/retry';
@@ -13,7 +14,7 @@ import {
 	type FakeCall,
 	type FakeOutcome,
 } from '../src/testing';
-import type { InvocationContext, Message, ProviderStreamEvent, RuntimeStreamEvent } from '../src/types';
+import type { InvocationContext, Message, ModelInfo, ProviderStreamEvent, RuntimeStreamEvent } from '../src/types';
 
 const noTransport: Transport = {
 	send: async () => {
@@ -37,7 +38,10 @@ function ctxOf(): InvocationContext {
 function runtimeOf(
 	handler: ((call: FakeCall, emit: (event: ProviderStreamEvent) => void) => Promise<FakeOutcome>) | undefined,
 	entries: ProviderEntry[] = [makeFakeEntry({ retry: { baseDelayMs: 0, maxDelayMs: 0 } })],
-	options: { listModels?: () => Promise<string[]>; definition?: Partial<import('../src/config/schema').ProviderDefinition> } = {},
+	options: {
+		listModels?: () => Promise<Array<string | ModelInfo>>;
+		definition?: Partial<import('../src/config/schema').ProviderDefinition>;
+	} = {},
 ) {
 	const fake = makeFakeProtocol({ handler, listModels: options.listModels });
 	const runtime = new ModelRuntime({
@@ -340,6 +344,43 @@ suite('model catalog', () => {
 		});
 		const models = await runtime.listModels('fake', ctxOf());
 		assert.deepStrictEqual(models, [{ id: 'fake-small', label: 'fake-small', contextWindow: 99, pricing: undefined }]);
+	});
+
+	test('an endpoint label survives shaping, and configured facts win', async () => {
+		const { runtime } = runtimeOf(undefined, [makeFakeEntry({ models: { 'fake-small': { contextWindow: 99 } } })], {
+			listModels: async () => [
+				{ id: 'models/fake-small', label: 'Fake Small' },
+				{ id: 'models/fake-large' },
+			],
+			definition: { modelRules: { prefix: 'models/' } },
+		});
+		const models = await runtime.listModels('fake', ctxOf());
+		assert.deepStrictEqual(
+			models.map((model) => [model.id, model.label]),
+			[
+				['fake-small', 'Fake Small'],
+				['fake-large', 'fake-large'],
+			],
+		);
+
+		const configured = runtimeOf(undefined, [makeFakeEntry({ models: { 'fake-small': { label: 'My Small', contextWindow: 99 } } })], {
+			listModels: async () => [{ id: 'fake-small', label: 'Endpoint Small' }],
+		});
+		const overridden = await configured.runtime.listModels('fake', ctxOf());
+		assert.strictEqual(overridden[0]?.label, 'My Small');
+	});
+
+	test('a keyless models request sends no Authorization header', () => {
+		const wire = {
+			modelsURL: 'https://example.test/models',
+			headers: {},
+			headerHooks: [],
+			auth: { kind: 'bearer' },
+			key: undefined,
+		} as unknown as import('../src/config/schema').ResolvedProvider;
+		assert.strictEqual(modelsRequest(wire, ctxOf()).headers.authorization, undefined);
+		wire.key = 'sk-test';
+		assert.strictEqual(modelsRequest(wire, ctxOf()).headers.authorization, 'Bearer sk-test');
 	});
 
 	test('shapeModelIds drops skipped ids and strips the prefix', () => {

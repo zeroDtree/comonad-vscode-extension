@@ -7,6 +7,7 @@ import {
 	makeFakeProtocol,
 	type Disposable,
 	type Message,
+	type ModelInfo,
 	type ToolCall,
 	type UsageRecord,
 } from '@comonad/model';
@@ -83,7 +84,7 @@ export interface FakeModel {
 	name?: string;
 	chat(request: FakeModelCall): Promise<{ message?: Message; toolCalls?: ToolCall[]; usage?: UsageRecord; finish?: 'stop' | 'tool_calls' | 'length' | 'aborted' }>;
 	/** Answer per endpoint: every instance's listing reaches here with its resolved base URL. */
-	listModels?(base: string): Promise<string[]>;
+	listModels?(base: string): Promise<Array<string | ModelInfo>>;
 }
 
 /**
@@ -149,10 +150,22 @@ export function fakeHost(root: string, values: Record<string, unknown>, workspac
 		workspace: () => workspace,
 		trusted: () => true,
 		config: () => ({ ...values, ...workspaceValues }),
+		layers: () => ({ user: { ...values }, workspace: { ...workspaceValues } }),
 		update: async (key, value, scope) => {
 			const target = scope ?? defaultWriteScope(key, workspaceValues);
 			store(target)[key] = value;
 			writes.push({ key, value, scope: target });
+		},
+		updateMany: async (entries, scope) => {
+			const target = store(scope);
+			for (const [key, value] of Object.entries(entries)) {
+				if (value === undefined) {
+					delete target[key];
+				} else {
+					target[key] = value;
+				}
+				writes.push({ key, value, scope });
+			}
 		},
 		settingsPath: (scope) =>
 			scope === 'workspace' ? (workspace ? join(workspace, '.comonad', 'settings.json') : '') : join(root, 'home', '.comonad', 'settings.json'),
@@ -198,7 +211,12 @@ export async function createTestKernel(
 		skills: true,
 		graph: '',
 		model: 'auto',
-		providers: {},
+		// The product has no built-in providers; the shared fixture still gives most tests the
+		// two endpoints they were written against. A test that wants the empty state passes `{}`.
+		providers: {
+			deepseek: { id: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-flash' },
+			google: { id: 'google', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-3.8-flash' },
+		},
 		mcpServers: {},
 		permissions: { allow: [], ask: [], deny: [] },
 		contextForm: 'rendered',

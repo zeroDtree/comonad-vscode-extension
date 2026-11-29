@@ -116,6 +116,7 @@ import {
 	DEFAULT_SUBAGENT_GRANTS,
 	normalizeAgentPatch,
 	providersOf,
+	sanitizeProviderLayer,
 	sanitizeSubagentGrants,
 	Settings,
 	subagentGrant,
@@ -2169,7 +2170,7 @@ suite('Comonad domain', () => {
 			});
 			// The caller resolves the level before the call, so no endpoint ever sees a value above its top.
 			await kernel.ctx.model.chat({
-				model: 'gemini',
+				model: 'google',
 				messages: [{ role: 'user', content: 'hi' }],
 				tools: [],
 				ctx: makeCtx('test', 0, 'chat', new AbortController().signal),
@@ -2663,8 +2664,60 @@ suite('Comonad domain', () => {
 		assert.ok(!(manifest.activationEvents ?? []).includes('onWebviewPanel:comonad.fileReview'), 'the panel view type is gone');
 	});
 
-	test('the code stands the shipped providers in for an empty map', () => {
-		assert.deepStrictEqual(providersOf({ providers: {} }).map((instance) => instance.id), ['deepseek', 'google']);
+	test('an empty provider map is an empty effective set with a setup path', async () => {
+		const kernel = await createTestKernel({ config: { providers: {} } });
+		try {
+			assert.deepStrictEqual(providersOf(kernel.ctx.settings.get()), []);
+			assert.deepStrictEqual(await kernel.ctx.model.availableModels(), []);
+			assert.ok(kernel.ctx.model.setupChoices().length > 0, 'definitions remain as setup rows');
+			assert.strictEqual(kernel.ctx.model.describe('auto'), 'no model — add a provider');
+			assert.throws(
+				() => kernel.ctx.model.chat({ model: 'auto', messages: [], tools: [], ctx: makeCtx('empty', 0, 'chat') }),
+				/No provider is configured/,
+			);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('workspace providers overlay user providers by id and null disables', async () => {
+		const kernel = await createTestKernel({
+			config: {
+				providers: {
+					a: { id: 'a', provider: 'custom', base: 'https://a.test', model: 'a-model' },
+					b: { id: 'b', provider: 'custom', base: 'https://b.test', model: 'b-model' },
+				},
+			},
+		});
+		try {
+			kernel.host.workspaceValues.providers = {
+				a: null,
+				c: { id: 'c', provider: 'custom', base: 'https://c.test', model: 'c-model' },
+			};
+			const effective = providersOf(kernel.ctx.settings.get());
+			assert.deepStrictEqual(effective.map((entry) => entry.id), ['b', 'c']);
+			assert.strictEqual(effective[0]?.origin, 'user');
+			assert.strictEqual(effective[1]?.origin, 'workspace');
+			assert.deepStrictEqual(Object.keys(kernel.ctx.settings.providerLayers().workspace), ['a', 'c']);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('provider JSON is strict about shape, keys and URLs', () => {
+		assert.deepStrictEqual(sanitizeProviderLayer({}).errors, [], 'an empty layer is valid');
+		assert.ok(sanitizeProviderLayer([], 'user.providers').errors.length > 0, 'an array is not a layer');
+		const unknown = sanitizeProviderLayer(
+			{ a: { id: 'a', base: 'https://a.test', model: 'm', typo: true } },
+			'user.providers',
+		);
+		assert.ok(unknown.errors.some((error) => error.includes('unknown field')), 'unknown fields are reported');
+		const badUrl = sanitizeProviderLayer(
+			{ a: { id: 'a', base: 'not a url', model: 'm' } },
+			'user.providers',
+		);
+		assert.ok(badUrl.errors.some((error) => error.includes('http(s)')));
+		assert.deepStrictEqual(Object.keys(badUrl.providers), [], 'invalid entries never reach runtime');
 	});
 
 	test('the settings panel injects every service it reads', () => {
@@ -4677,6 +4730,8 @@ suite('Cordis kernel', () => {
 		const chat = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		assert.ok(chat.includes('pill-flyout-group'), 'chat flyout groups by provider');
 		assert.ok(chat.includes('modelState.setup'), 'setup rows ride the models message');
+		assert.ok(chat.includes('pill-flyout-search'), 'the chat model flyout has a search field');
+		assert.ok(chat.includes('function modelMatches'), 'and filters by name or id');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.ok(panel.includes("startsWith('__setup:')"), 'setModel routes setup rows to the setup flow');
 		assert.ok(panel.includes("type: 'models', models: lastModels"), 'the models message keeps its shape');
@@ -4685,11 +4740,22 @@ suite('Cordis kernel', () => {
 		assert.ok(settings.includes("'-provider'"), 'routing rows pair provider and model selects');
 		assert.ok(!settings.includes('optgroup'), 'the flat grouped select is gone');
 		assert.ok(settings.includes('renderProviderList'), 'the Providers section renders endpoint rows');
-		assert.ok(settings.includes('shippedProvidersJson'), 'an empty config shows the shipped providers as the default JSON');
+		assert.ok(!settings.includes('shippedProvidersJson'), 'the provider JSON is a raw scope layer, not shipped defaults');
 		assert.ok(settings.includes("type: 'editKeyEnv'"), 'the key chip opens the environment variable name editor');
 		assert.ok(settings.includes('fillRoutes'), 'routing uses model selects');
+		assert.ok(settings.includes('function enhanceModelSelect'), 'model selects become searchable comboboxes');
+		assert.ok(settings.includes('function modelComboMatches'), 'the combobox filters by display name or id');
+		assert.ok(settings.includes('state.providerLayers'), 'the JSON editor reads the raw scope layer');
+		assert.ok(settings.includes('provider-origin'), 'provider rows show their layer');
+		assert.ok(settings.includes('disableProvider') && settings.includes('forgetKey'), 'provider actions carry their scope');
+		const settingsCss = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
+		assert.ok(settingsCss.includes('.model-combo-menu') && settingsCss.includes('.model-combo-native'), 'the combobox has its own layout');
+		const chatCss = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		assert.ok(chatCss.includes('.pill-flyout-search') && chatCss.includes('.pill-flyout-list'), 'the flyout search and list have their own layout');
 		const markup = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
 		assert.ok(markup.includes('id="provider-list"'), 'the Models pane has the Providers section');
+		assert.ok(markup.includes('providerLayers: ctx.settings.providerLayers()'), 'state carries both raw provider layers');
+		assert.ok(markup.includes('sanitizeProviderLayer(parsed'), 'the JSON save validates before writing');
 		assert.ok(markup.includes("case 'editKeyEnv'"), 'the host handles the environment variable name edit');
 		assert.ok(markup.includes('id="route-compaction"') && markup.includes('id="route-compaction-provider"'), 'routing rows pair provider and model selects');
 		assert.ok(!markup.includes('id="model-add"'), 'the moved Add button is gone from the Agent pane');
@@ -5962,7 +6028,7 @@ suite('Cordis kernel', () => {
 			assert.deepStrictEqual(shipped.map((choice) => choice.label), ['deepseek-flash', 'gemini-3.8-flash', 'Auto']);
 			assert.strictEqual(
 				shipped[0]!.description,
-				'https://api.deepseek.com · models not listed · no key — set DEEPSEEK_API_KEY',
+				'deepseek-flash · https://api.deepseek.com · models not listed · no key — set DEEPSEEK_API_KEY',
 			);
 			assert.strictEqual(shipped[0]!.id, 'deepseek:deepseek-flash', 'a choice names provider and model');
 			assert.match(shipped[2]!.description, /deepseek — the first provider, model deepseek-flash/);
@@ -6008,9 +6074,10 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(kernel.ctx.model.known('google:gemini-3.9-pro'), true);
 			assert.strictEqual(kernel.ctx.model.known('nope:any'), false);
 
-			// An explicitly empty map still means "nothing configured", so the shipped instances stand in.
+			// An explicitly empty map means no provider at all; nothing is implicit.
 			await kernel.ctx.settings.update('providers', {});
-			assert.deepStrictEqual(providersOf(kernel.ctx.settings.get()).map((instance) => instance.id), ['deepseek', 'google']);
+			assert.deepStrictEqual(providersOf(kernel.ctx.settings.get()), []);
+			assert.deepStrictEqual((await kernel.ctx.model.availableModels({ refresh: true })).map((choice) => choice.label), []);
 		} finally {
 			await kernel.dispose();
 		}
@@ -6020,9 +6087,11 @@ suite('Cordis kernel', () => {
 		const kernel = await createTestKernel();
 		try {
 			let seen: { model: string } | undefined;
+			let calls = 0;
 			useFakeModel(kernel, {
 				name: 'openai',
 				async chat(request) {
+					calls += 1;
 					seen = { model: request.model };
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [] };
 				},
@@ -6050,16 +6119,19 @@ suite('Cordis kernel', () => {
 			kernel.host.envValues.DEEPSEEK_API_KEY = 'sk-env';
 			assert.strictEqual(await kernel.ctx.model.resolveKey('auto'), 'sk-env', 'the environment variable is read when nothing is stored');
 
-			// A chat that still remembers a removed provider keeps working on the first instance,
-			// and the turn says so once instead of failing.
+			// A chat that remembers a removed provider says so once, then fails with a clear error
+			// instead of silently running a different model.
 			const notices: string[] = [];
 			kernel.ctx.on('agent/notice', (_ref, text) => notices.push(text));
 			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'legacy');
 			session.policy = { ...session.policy, model: 'copilot:deepseek-flash' };
 			kernel.ctx.sessions.save(session);
+			const beforeCalls = calls;
 			await kernel.ctx.agent.runTurn({ text: 'hello', sessionId: 'legacy', policy: { model: 'copilot:deepseek-flash' } });
-			assert.strictEqual(seen?.model, 'deepseek-flash', 'the stale id runs on the shipped default');
-			assert.deepStrictEqual(notices, ['model profile "copilot:deepseek-flash" is gone — using deepseek-flash. Pick one from the model menu.']);
+			assert.strictEqual(calls, beforeCalls, 'no fallback model ran');
+			assert.deepStrictEqual(notices, [
+				'Model profile "copilot:deepseek-flash" is gone — pick another model in the model menu.',
+			]);
 			assert.strictEqual(kernel.ctx.model.known('copilot:deepseek-flash'), false);
 			assert.strictEqual(kernel.ctx.model.known('auto'), true);
 
@@ -6109,10 +6181,27 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('a workspace key overrides and falls back to the user key', async () => {
+		const kernel = await createTestKernel();
+		try {
+			kernel.host.workspaceValues.providers = {
+				deepseek: { id: 'deepseek', provider: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-flash' },
+			};
+			await kernel.ctx.model.setSecret('deepseek', 'user-key', 'https://api.deepseek.com', 'user');
+			await kernel.ctx.model.setSecret('deepseek', 'workspace-key', 'https://api.deepseek.com', 'workspace');
+			assert.strictEqual(await kernel.ctx.model.resolveKey('deepseek'), 'workspace-key');
+			await kernel.ctx.model.forgetSecret('deepseek', 'workspace');
+			assert.strictEqual(await kernel.ctx.model.resolveKey('deepseek'), 'user-key', 'the user key is the fallback');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('a key is shared by every provider on the same endpoint', async () => {
 		const kernel = await createTestKernel({
 			config: {
 				providers: {
+					deepseek: { provider: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-flash' },
 					ds2: { provider: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-v4-pro' },
 				},
 			},
@@ -6180,6 +6269,78 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('an endpoint label becomes the menu label while the ref keeps the model id', async () => {
+		const kernel = await createTestKernel({
+			config: {
+				providers: {
+					p: { provider: 'custom', base: 'https://p.test', model: 'deepseek-v4.1-flash', keyEnv: 'P_KEY' },
+				},
+			},
+		});
+		try {
+			useFakeModel(kernel, {
+				name: 'openai',
+				async chat() {
+					return { message: { role: 'assistant', content: '' }, toolCalls: [] };
+				},
+				async listModels() {
+					return [
+						{ id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash 1017' },
+						{ id: 'deepseek-v4-pro' },
+					];
+				},
+			});
+			kernel.host.envValues.P_KEY = 'sk-p';
+			const choices = await kernel.ctx.model.availableModels({ refresh: true });
+			const flash = choices.find((choice) => choice.id === 'p:deepseek-v4.1-flash')!;
+			assert.strictEqual(flash.label, 'DeepSeek V4.1 Flash 1017');
+			assert.strictEqual(flash.modelId, 'deepseek-v4.1-flash');
+			assert.match(flash.description, /deepseek-v4\.1-flash · https:\/\/p\.test/);
+			assert.strictEqual(kernel.ctx.model.describe('p:deepseek-v4.1-flash'), 'DeepSeek V4.1 Flash 1017');
+			const probe = await kernel.ctx.model.probeProvider(kernel.ctx.model.providerFor('p:deepseek-v4.1-flash')!, 'sk-p');
+			assert.strictEqual(probe.models.find((model) => model.id === 'deepseek-v4.1-flash')?.label, 'DeepSeek V4.1 Flash 1017');
+			const unlabelled = choices.find((choice) => choice.id === 'p:deepseek-v4-pro')!;
+			assert.strictEqual(unlabelled.label, 'deepseek-v4-pro', 'a listing without a name falls back to the id');
+			assert.strictEqual(unlabelled.modelId, 'deepseek-v4-pro');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('same display name on two ids stays two rows', async () => {
+		const kernel = await createTestKernel({
+			config: {
+				providers: {
+					p: { provider: 'custom', base: 'https://p.test', model: 'a', keyEnv: 'P_KEY' },
+				},
+			},
+		});
+		try {
+			useFakeModel(kernel, {
+				name: 'openai',
+				async chat() {
+					return { message: { role: 'assistant', content: '' }, toolCalls: [] };
+				},
+				async listModels() {
+					return [
+						{ id: 'a', label: 'Same Name' },
+						{ id: 'b', label: 'Same Name' },
+					];
+				},
+			});
+			kernel.host.envValues.P_KEY = 'sk-p';
+			const choices = await kernel.ctx.model.availableModels({ refresh: true });
+			const same = choices.filter((choice) => choice.label === 'Same Name');
+			assert.deepStrictEqual(
+				same.map((choice) => choice.modelId),
+				['a', 'b'],
+				'display names may repeat; the model id is the identity',
+			);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('two endpoints on one base collapse to the row that can run it', async () => {
 		const kernel = await createTestKernel({
 			config: {
@@ -6238,8 +6399,10 @@ suite('Cordis kernel', () => {
 			const rows = kernel.ctx.model.setupChoices();
 			const ids = rows.map((row) => row.id);
 			assert.ok(ids.every((id) => id.startsWith('__setup:')), 'setup ids never look like refs');
-			// deepseek already has an endpoint; custom and opencode-go have no default base.
-			assert.ok(!ids.some((id) => id.includes('deepseek') || id.includes('custom') || id.includes('opencode-go')));
+			// deepseek already has an endpoint; custom has no default base.
+			assert.ok(!ids.some((id) => id.includes('deepseek') || id.includes('custom')));
+			// opencode-go now ships its console origin, so it is a whole-provider setup row.
+			assert.ok(ids.includes('__setup:opencode-go'), 'opencode-go is a setup row');
 			// openai ships no catalog: one whole-vendor row. google/anthropic ship catalogs: model rows.
 			assert.ok(ids.includes('__setup:openai'), 'openai is a single setup row');
 			assert.ok(ids.includes('__setup:google:gemini-3.8-flash'), 'google lists its catalog model');
@@ -7154,7 +7317,9 @@ async function harness(): Promise<Harness> {
 		workspace: () => work,
 		trusted: () => true,
 		config: () => values,
+		layers: () => ({ user: values, workspace: {} }),
 		update: async () => undefined,
+		updateMany: async () => undefined,
 		secret: async () => undefined,
 		setSecret: async () => undefined,
 		env: () => undefined,

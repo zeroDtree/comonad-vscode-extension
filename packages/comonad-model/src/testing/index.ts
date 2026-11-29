@@ -18,6 +18,7 @@ import type {
 	FinishReason,
 	InvocationContext,
 	Message,
+	ModelInfo,
 	ProviderStreamEvent,
 	ToolCall,
 	ToolDeclaration,
@@ -52,7 +53,7 @@ export interface FakeProtocolOptions {
 	 */
 	handler?(call: FakeCall, emit: (event: ProviderStreamEvent) => void): Promise<FakeOutcome>;
 	/** Receives the invocation context and the resolved provider, so a test can answer per endpoint. */
-	listModels?(ctx: InvocationContext, provider: ResolvedProvider): Promise<string[]>;
+	listModels?(ctx: InvocationContext, provider: ResolvedProvider): Promise<readonly (string | ModelInfo)[]>;
 }
 
 export interface FakeProtocol {
@@ -107,7 +108,8 @@ export function makeFakeProtocol(options: FakeProtocolOptions = {}): FakeProtoco
 					return { message, toolCalls: [], finish: 'stop' };
 				},
 				async listModels(ctx) {
-					return options.listModels ? options.listModels(ctx, provider) : ['fake-small', 'fake-large'];
+					const rows = options.listModels ? await options.listModels(ctx, provider) : ['fake-small', 'fake-large'];
+					return rows.map((row) => (typeof row === 'string' ? { id: row } : row));
 				},
 			};
 		},

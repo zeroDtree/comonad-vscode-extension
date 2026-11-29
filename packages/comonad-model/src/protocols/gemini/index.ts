@@ -15,6 +15,7 @@ import type {
 	FinishReason,
 	InvocationContext,
 	Message,
+	ModelInfo,
 	ProviderStreamEvent,
 	ToolCall,
 	ToolDeclaration,
@@ -162,12 +163,12 @@ async function runChat(
 	return { message, toolCalls: calls, usage, finish };
 }
 
-/** The model ids the endpoint offers (`GET modelsPath`): `{models:[{name:'models/…'}]}`. */
+/** The models the endpoint offers (`GET modelsPath`): `{models:[{name:'models/…', displayName}]}`. */
 async function runListModels(
 	transport: Transport,
 	provider: ResolvedProvider,
 	ctx: InvocationContext,
-): Promise<string[]> {
+): Promise<ModelInfo[]> {
 	const response = await transport.send(modelsRequest(provider, ctx));
 	if (response.status < 200 || response.status >= 300) {
 		const detail = await response.text();
@@ -178,12 +179,19 @@ async function runListModels(
 	}
 	const body = (await response.json()) as unknown;
 	const rows = Array.isArray(body) ? body : ((body as { models?: unknown }).models ?? []);
-	const ids = (Array.isArray(rows) ? rows : [])
-		.map((row) => String((row as { name?: unknown })?.name ?? ''))
-		.map((id) => id.trim())
-		.filter(Boolean);
+	const models: ModelInfo[] = [];
+	const seen = new Set<string>();
+	for (const row of Array.isArray(rows) ? rows : []) {
+		const id = String((row as { name?: unknown })?.name ?? '').trim();
+		if (!id || seen.has(id)) {
+			continue;
+		}
+		seen.add(id);
+		const name = String((row as { displayName?: unknown }).displayName ?? '').trim();
+		models.push(name ? { id, label: name } : { id });
+	}
 	// Reported ids keep their native `models/` prefix; the catalog's modelRules shape them.
-	return [...new Set(ids)];
+	return models;
 }
 
 function retryAfterMsOf(headers: Record<string, string>): number | undefined {

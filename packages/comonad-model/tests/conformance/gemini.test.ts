@@ -116,11 +116,20 @@ suite('gemini conformance', () => {
 
 	test('the models listing keeps native ids for the catalog rules to shape', async () => {
 		const { runtime } = setup([
-			{ name: 'listing', body: { models: [{ name: 'models/gemini-3.8-flash' }, { name: 'models/gemini-3.9-pro' }] } },
+			{
+				name: 'listing',
+				body: {
+					models: [
+						{ name: 'models/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
+						{ name: 'models/gemini-3.9-pro' },
+					],
+				},
+			},
 		]);
 		const models = await runtime.listModels('gemini', ctxOf());
 		// The google vendor strips the `models/` prefix and drops non-chat listings.
 		assert.deepStrictEqual(models.map((model) => model.id), ['gemini-3.8-flash', 'gemini-3.9-pro']);
+		assert.deepStrictEqual(models.map((model) => model.label), ['Gemini 3.8 Flash', 'gemini-3.9-pro']);
 	});
 
 	test('a tool message answers the call by name, found through the id', () => {

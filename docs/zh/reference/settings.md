@@ -5,19 +5,24 @@
 | 作用域 | 文件 | 含义 |
 | --- | --- | --- |
 | **User** | `~/.comonad/settings.json` | 所有工作区的默认值 |
-| **Workspace** | `<workspace>/.comonad/settings.json` | 仅当前工作区；这里的键覆盖用户层的同名键 |
+| **Workspace** | `<workspace>/.comonad/settings.json` | 仅当前工作区；provider 条目按 id 覆盖用户层 |
 
 Settings 面板顶部的 Scope 选择器决定保存写入哪个文件；打开面板时，若有已打开且受信任的工作区文件夹，
-默认选中 **Workspace**，否则选中 **User**。面板始终显示合并后的生效值，选择器只改变写入目标。
+默认选中 **Workspace**，否则选中 **User**。标量键在 workspace 有值时覆盖用户层。
 键在文件中不带前缀（用 `model`，而不是 `comonad.model`）。
 
-聊天输入区里的选择——**Model**、**Reasoning**、**Context window**，以及 **Mode**、**Tool approval**、
-**Sandbox** 三个策略胶囊（包括计划卡片的 **Build**）——遵循同一条规则：有受信任的工作区时写入当前
-工作区的文件，否则写入用户文件。因此不同项目的两个窗口各自保留自己的选择。多根工作区使用第一个文件夹。
+Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user 层，再取 workspace 层；workspace 的同 id
+条目原地覆盖，新 id 追加。`null` 表示在该 scope 禁用这个 provider。**没有内置 provider**：两层都为空时
+就没有可运行的模型，必须先添加一个。Advanced JSON 编辑的是当前 scope 的原始层，不是生效列表；`{}`
+表示该层没有 override。
 
-工作区文件只在受信任的工作区中读取、导入和写入。已有的 VS Code `comonad.*` 值会在激活时一次性导入，之后
-不再读取；请直接编辑这些文件。Model、显示与策略标签页的控件即时保存；运行中的回合保持它开始时的策略，
-所以改动从下一条消息开始生效。
+聊天输入区里的选择——**Model**、**Reasoning**、**Context window**，以及 **Mode**、**Tool approval**、
+**Sandbox** 三个策略胶囊（包括计划卡片的 **Build**）——有受信任的工作区时写入当前工作区，否则写入
+用户文件。Add Provider、key/env 控件写当前 Settings 选中的 scope。因此不同项目的两个窗口各自保留
+自己的选择。多根工作区使用第一个文件夹。
+
+工作区文件只在受信任的工作区中读取和写入。Model、显示与策略标签页的控件即时保存；运行中的回合保持
+它开始时的策略，所以改动从下一条消息开始生效。
 
 本页列出你最可能修改的键。Settings 面板为每个控件提供说明；JSON 文件使用相同的键名。
 
@@ -25,10 +30,12 @@ Settings 面板顶部的 Scope 选择器决定保存写入哪个文件；打开�
 
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
-| `model` | `auto` | `auto` 取第一个提供商；提供商 id 取其默认模型；或 `provider:model` 指定该提供商列出的模型 |
-| `providers` | 内置 DeepSeek 与 Google | 每个提供商一条：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。key 即提供商名，除非 `"provider"` 另指（`{ "my-proxy": { "provider": "custom", … } }`）；`keyEnv`、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上并覆盖其定义。空 map 使用内置提供商。见[聊天](/zh/guide/chat) |
+| `model` | `auto` | `auto` 取第一个生效提供商；提供商 id 取其默认模型；或 `provider:model` 指定该提供商列出的模型。没有 provider 时 `auto` 不可运行 |
+| `providers` | `{}` | 每个 provider 一条完整 entry：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。见[聊天](/zh/guide/chat) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook}`，每项为 `provider[:model]` id）。缺省使用聊天自己的模型 |
 | `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off）、`low`、`medium`、`high`、`max`；受提供商的 `topEffort` 封顶 |
+
+旧版 `profiles` 数组和旧 per-profile key id 不会被读取或迁移；provider 条目只来自 `providers`，key 按 endpoint 存储。
 | `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商 |
 
 ## 上下文压缩

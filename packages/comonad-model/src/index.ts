@@ -70,7 +70,8 @@ export {
 } from './config/merge';
 export type { MergeRule, MergeRuleRow } from './config/merge';
 export { keyEnvNames, resolveProvider } from './config/resolve';
-export { SHIPPED_PROVIDERS } from './config/shipped-instances';
+export { resolveProviderLayers } from './config/provider-layers';
+export type { ResolvedProviderLayers } from './config/provider-layers';
 export { definitionIdOf, DEFAULT_RETRY_POLICY } from './config/schema';
 export type {
 	ProviderDefaults,
@@ -82,6 +83,9 @@ export type {
 	ProtocolDefinition,
 	ProtocolImpl,
 	ProviderEntry,
+	ProviderLayer,
+	ProviderMap,
+	ProviderOrigin,
 	RequestHook,
 	ResolvedProvider,
 	ResolvedWire,
