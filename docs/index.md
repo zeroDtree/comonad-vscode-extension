@@ -26,11 +26,17 @@ flowchart LR
 
 ## Install
 
-**From a packaged VSIX**
+**From the Marketplace**
 
 ```sh
-npm run package
-code --install-extension comonad-0.2.0.vsix
+code --install-extension zeroDtree.comonad
+```
+
+**From a local VSIX**
+
+```sh
+./scripts/reinstall.sh --build-only
+code --install-extension comonad-0.3.0.vsix
 ```
 
 **From source**

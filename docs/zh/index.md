@@ -22,11 +22,17 @@ flowchart LR
 
 ## 安装
 
-**从打包好的 VSIX 安装**
+**从 Marketplace 安装**
 
 ```sh
-npm run package
-code --install-extension comonad-0.2.0.vsix
+code --install-extension zeroDtree.comonad
+```
+
+**从本地 VSIX 安装**
+
+```sh
+./scripts/reinstall.sh --build-only
+code --install-extension comonad-0.3.0.vsix
 ```
 
 **从源码运行**

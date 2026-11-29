@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Automate a Comonad release: bump version, update CHANGELOG, build, commit,
-# tag, push, and optionally watch the GitHub Actions publish workflow.
+# Automate a Comonad release: bump version, sync the versioned install snippets,
+# update CHANGELOG, build, commit, tag, push, and optionally watch the publish workflow.
 #
 # Run `scripts/auto_publish.sh --help` for options.
 
@@ -29,10 +29,11 @@ Usage:
 What it does:
   1. checks the branch is clean and up to date with origin
   2. bumps package.json and package-lock.json
-  3. prepends a CHANGELOG.md section
-  4. runs the production build (typecheck + lint + esbuild)
-  5. commits "release: x.y.z", tags vx.y.z, pushes main and the tag
-  6. the tag push triggers .github/workflows/publish.yml
+  3. syncs the versioned VSIX name in README.md and the docs landing pages
+  4. prepends a CHANGELOG.md section
+  5. runs the production build (typecheck + lint + esbuild)
+  6. commits "release: x.y.z", tags vx.y.z, pushes main and the tag
+  7. the tag push triggers .github/workflows/publish.yml
 
 Options:
   -y, --yes          do not ask for confirmation
@@ -192,6 +193,7 @@ Release plan
   branch:      $BRANCH
   version:     $OLD_VERSION -> $NEW_VERSION
   tag:         $TAG
+  snippets:    README.md, docs/index.md, docs/zh/index.md
   changelog:   $([ "$NO_CHANGELOG" = 1 ] && echo "skipped" || echo "CHANGELOG.md")
   marketplace: ${MARKETPLACE_LATEST:-unknown}
   changes:
@@ -262,6 +264,9 @@ if (
 }
 NODE
 
+info "Syncing versioned install snippets"
+node scripts/sync-vsix-version.mjs
+
 if [ "$NO_CHANGELOG" != 1 ]; then
 	[ -f CHANGELOG.md ] || die "CHANGELOG.md not found"
 	info "Updating CHANGELOG.md"
@@ -293,10 +298,11 @@ NODE
 fi
 
 git --no-pager diff --stat
+node scripts/sync-vsix-version.mjs --check
 git --no-pager diff --check || die "diff has whitespace errors"
 
 info "Committing and tagging"
-git add package.json package-lock.json
+git add package.json package-lock.json README.md docs/index.md docs/zh/index.md
 [ "$NO_CHANGELOG" = 1 ] || git add CHANGELOG.md
 git commit -m "release: $NEW_VERSION" || die "git commit failed; inspect git status"
 git tag -a "$TAG" -m "$TAG" || die "git tag failed; inspect git status"

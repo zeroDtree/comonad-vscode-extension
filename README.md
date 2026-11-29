@@ -1,8 +1,15 @@
 # Comonad Agent for VS Code
 
+[![Marketplace version](https://img.shields.io/visual-studio-marketplace/v/zeroDtree.comonad?label=marketplace)](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.137-007ACC)](https://code.visualstudio.com/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE)
+[![Docs](https://img.shields.io/badge/docs-blog.zerodtree.com-4B32C3)](https://blog.zerodtree.com/comonad-vscode-extension/)
+
 **A local-first, auditable coding agent inside VS Code.** It runs a graph-orchestrated tool loop
 against the model you choose — DeepSeek by default, or any OpenAI-compatible endpoint — journals every
 file it writes, and asks before anything leaves the sandbox.
+
+## Why Comonad
 
 - **Local-first.** Keys live in `SecretStorage`; sessions, checkpoints and logs stay on the machine
   that runs the agent.
@@ -18,23 +25,58 @@ file it writes, and asks before anything leaves the sandbox.
 
 ## Install
 
-**From a packaged VSIX**
+**From the Marketplace (recommended).** Search for **Comonad Agent** in the Extensions view
+(`Cmd+Shift+X` / `Ctrl+Shift+X`), or run:
 
-`npm run package` writes `comonad-0.2.0.vsix`. Install it with `code --install-extension
-comonad-0.2.0.vsix`, or use **Extensions → … → Install from VSIX…**.
+```sh
+code --install-extension zeroDtree.comonad
+```
 
-**From source**
+**From a VSIX.** Download `comonad.vsix` from the [latest
+release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest), then:
+
+```sh
+code --install-extension comonad.vsix
+```
+
+**From source.** Node.js 22 or newer and VS Code 1.137 or newer are required.
 
 ```sh
 npm install
 npm run compile
 ```
 
-Press `F5` in VS Code to launch the Extension Development Host.
+Press `F5` to launch the Extension Development Host. To build an installable VSIX locally:
 
-Set a model key — `DEEPSEEK_API_KEY` is enough for the default DeepSeek provider — or add any
-OpenAI-compatible endpoint with **Comonad: Configure Model Provider**. Open the chat with
-**Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+```sh
+./scripts/reinstall.sh --build-only   # writes comonad-0.3.0.vsix
+code --install-extension comonad-0.3.0.vsix
+```
+
+## Set up a model
+
+Comonad ships with presets for the major API endpoints:
+
+| Preset | Default base URL | Key |
+| --- | --- | --- |
+| **DeepSeek** (default) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+| OpenAI | `https://api.openai.com/v1` | saved in the setup flow |
+| Anthropic | `https://api.anthropic.com` | saved in the setup flow |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| GLM (Zhipu) | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY` / `ZHIPUAI_API_KEY` / `GLM_API_KEY` |
+| Kimi (Moonshot) | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` / `KIMI_API_KEY` |
+| MiMo (Xiaomi) | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` |
+| Qwen (DashScope) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
+| OpenCode Go | `https://opencode.ai` | `OPENCODE_API_KEY` |
+| Custom | any OpenAI-compatible base URL | saved in the setup flow |
+
+Run **Comonad: Configure Model Provider** to pick a preset, override its base URL, or point the
+custom preset at a local OpenAI-compatible server. Keys are stored in VS Code `SecretStorage`; the
+environment variables above are fallbacks when no stored key exists. `DEEPSEEK_API_KEY` alone is
+enough for the default provider.
+
+Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
 
 ## First five minutes
 
@@ -46,19 +88,21 @@ OpenAI-compatible endpoint with **Comonad: Configure Model Provider**. Open the 
 
 ## Documentation
 
-The full guide is at **<https://zeroDtree.github.io/comonad-vscode-extension/>** (also available in
+The full guide is at **<https://blog.zerodtree.com/comonad-vscode-extension/>** (also available in
 中文 at `/zh/`). The source lives in
 [`docs/`](https://github.com/zeroDtree/comonad-vscode-extension/tree/main/docs).
 
 | Start | What it covers |
 | --- | --- |
-| [Chat](https://zeroDtree.github.io/comonad-vscode-extension/guide/chat.html) | Sessions, composer, transcript, tool cards, `@` references |
-| [Safety](https://zeroDtree.github.io/comonad-vscode-extension/guide/safety.html) | Modes, approval policies, rules, sandboxing, secrets |
-| [Context](https://zeroDtree.github.io/comonad-vscode-extension/guide/context.html) | Window budget and compaction |
-| [Checkpoints and review](https://zeroDtree.github.io/comonad-vscode-extension/guide/checkpoints.html) | Journal, Keep/Undo, restore points |
-| [Orchestration](https://zeroDtree.github.io/comonad-vscode-extension/guide/orchestration.html) | Orchestrator, 14 roles, task DAG, acceptance, parallel writes |
-| [Extending](https://zeroDtree.github.io/comonad-vscode-extension/guide/extend.html) | Plugins, hooks, skills, subagent roles, MCP |
-| [Reference](https://zeroDtree.github.io/comonad-vscode-extension/reference/commands.html) | Commands, tools and settings |
+| [Chat](https://blog.zerodtree.com/comonad-vscode-extension/guide/chat.html) | Sessions, composer, transcript, tool cards, `@` references |
+| [Safety](https://blog.zerodtree.com/comonad-vscode-extension/guide/safety.html) | Modes, approval policies, rules, sandboxing, secrets |
+| [Decision trace](https://blog.zerodtree.com/comonad-vscode-extension/guide/audit.html) | `/audit <call_id>` and the record behind each tool call |
+| [Context](https://blog.zerodtree.com/comonad-vscode-extension/guide/context.html) | Window budget and proactive compaction |
+| [Graphs and orchestration](https://blog.zerodtree.com/comonad-vscode-extension/guide/orchestration.html) | Graph routes, the Orchestrator, 14 roles, task DAG, acceptance |
+| [Checkpoints and review](https://blog.zerodtree.com/comonad-vscode-extension/guide/checkpoints.html) | Journal, Keep/Undo, restore points |
+| [Extending](https://blog.zerodtree.com/comonad-vscode-extension/guide/extend.html) | Plugins, hooks, skills, subagent roles, MCP |
+| [Remote and containers](https://blog.zerodtree.com/comonad-vscode-extension/guide/remote.html) | Remote SSH, WSL and Dev Containers |
+| [Reference](https://blog.zerodtree.com/comonad-vscode-extension/reference/commands.html) | Commands, tools and settings |
 
 ## Development
 
@@ -67,10 +111,11 @@ npm run watch        # typecheck + bundle in watch mode
 npm run check-types
 npm run lint
 npm test             # full VS Code test host
-npm run package      # production bundle
+npm run package      # production bundle (typecheck + lint + esbuild)
 ```
 
-To rebuild the extension and install it into VS Code:
+`npm run package` builds the production bundle. To package and install the extension, use
+`./scripts/reinstall.sh`:
 
 ```sh
 ./scripts/reinstall.sh            # build, package and install
@@ -86,7 +131,7 @@ npm run dev
 ```
 
 See [CONTRIBUTING.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/CONTRIBUTING.md)
-for the development setup and documentation style.
+for the development setup, checks and documentation style.
 
 ## License
 
