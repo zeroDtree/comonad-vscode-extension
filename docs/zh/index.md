@@ -32,7 +32,7 @@ code --install-extension zeroDtree.comonad
 
 ```sh
 ./scripts/reinstall.sh --build-only
-code --install-extension comonad-0.3.0.vsix
+code --install-extension comonad-0.3.1.vsix
 ```
 
 **从源码运行**

@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.3.1] — 2026-11-29
+
+add model support
+
 ## [0.3.0] — 2026-11-28
 
 model adapter
