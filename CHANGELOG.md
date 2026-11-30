@@ -39,6 +39,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 
+- Two **Context search** settings control `@` discovery. `excludeGitignoredFromReferences` (on by
+  default) hides `.gitignore`-matched files and folders from the `@` picker and folder overview;
+  `excludeComonadFromReferences` (on by default) hides the workspace's `.comonad` and wins over
+  `.gitignore`. Explicit `@path`, Current selection and file tools are unchanged.
+
 - The composer's caret follows the editor cursor colour again, and an inline pill is exactly one
   line tall, so the prose, a Chinese character and a pill share one baseline.
 

@@ -1274,7 +1274,10 @@ export function chatPanel(ctx: Context): void {
 		}, 50);
 	};
 	ctx.on('sessions/changed', refresh);
-	ctx.on('settings/changed', refreshSoon);
+	ctx.on('settings/changed', () => {
+		mentionFiles.clear();
+		refreshSoon();
+	});
 	// Storing or clearing a key changes which rows the model menu can actually run.
 	ctx.on('llm/keys-changed', refreshSoon);
 	ctx.on('checkpoints/changed', () => void refreshChanges());
@@ -2440,7 +2443,19 @@ export function chatPanel(ctx: Context): void {
 							: 'file';
 					const query = String(message.query ?? '').slice(0, REFERENCE_LIMITS.queryChars);
 					const policy = ctx.sessions.active()?.policy ?? ctx.agent.policyFor();
-					const result = await mentionResults(kind, query, scopeOf(policy), mentionFiles);
+					const settings = ctx.settings.get();
+					const result = await mentionResults(
+						kind,
+						query,
+						{
+							...scopeOf(policy),
+							ignore: {
+								excludeGitignored: settings.excludeGitignoredFromReferences,
+								excludeComonad: settings.excludeComonadFromReferences,
+							},
+						},
+						mentionFiles,
+					);
 					if (kind === 'file' && !ctx.references.supports('pdf')) {
 						result.items = result.items.map((item) =>
 							item.badge === 'pdf' ? { ...item, description: `${item.description} · PDF plugin not installed` } : item,

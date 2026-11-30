@@ -162,6 +162,14 @@ email address, or a `@` inside a pasted log is prose too: a terminal paste that 
 `@cordisjs/plugin-timer` adds no reference and no error note. A message may be references only, with
 an empty input.
 
+Two settings under **Settings → UI → Context search** decide what the `@` picker and a folder
+overview leave out. **Skip `.gitignore` files in `@` search** (on by default) hides paths matched by
+the workspace's `.gitignore`; **Skip `.comonad` in `@` search** (on by default) hides the workspace's
+`.comonad` even when it is gitignored. Both affect automatic discovery only: an explicit `@path`,
+Current selection and the agent's file tools still work, and fixed build/VCS folders
+(`node_modules`, `.git`, `dist`, …) are always hidden. An editor you already have open stays
+referenceable even when its path would be ignored.
+
 Matching ignores case and full-width/half-width differences. A Chinese name also matches by pinyin —
 the full reading (`guangyi`) or its initials (`gy`) — always after literal matches. A full-width `＠`,
 `／` or Chinese punctuation typed by an IME is treated like its ASCII form.

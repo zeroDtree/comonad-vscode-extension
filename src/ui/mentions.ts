@@ -5,6 +5,7 @@ import { formatReference, pathEntry, rankEntries, referenceKey, type PathEntry }
 import { isDeniedRead, isInside } from '../lib/sandbox';
 import type { ReferenceRequest } from '../lib/types';
 import { REFERENCE_LIMITS, type ReferenceScope } from '../services/references';
+import { DEFAULT_IGNORE_OPTIONS, WorkspaceIgnore, type IgnoreOptions } from '../lib/workspace-ignore';
 
 /**
  * The composer's mention picker: file and folder ranking, VS Code symbol search, and the current
@@ -168,6 +169,8 @@ export async function mentionResults(
 			}
 			const items: MentionItem[] = [];
 			const seen = new Set<string>();
+			const ignoreOptions = scope.ignore ?? DEFAULT_IGNORE_OPTIONS;
+			const ignores = new WorkspaceIgnore(scope.workingDirectory);
 			for (const info of infos) {
 				if (info.location.uri.scheme !== 'file') {
 					continue;
@@ -179,6 +182,9 @@ export async function mentionResults(
 				const path = relativePath(scope.workingDirectory, absolute);
 				const name = info.containerName ? `${info.containerName}.${info.name}` : info.name;
 				if (!path || /\s|"/.test(name)) {
+					continue;
+				}
+				if (await ignores.ignored(path, false, ignoreOptions)) {
 					continue;
 				}
 				const reference: ReferenceRequest = { kind: 'symbol', path, symbol: name };
@@ -223,8 +229,8 @@ export async function mentionResults(
  * entries and pinyin, so a keystroke only ranks.
  */
 export class WorkspaceFileCache implements vscode.Disposable {
-	private cached: { root: string; at: number; index: MentionIndex } | undefined;
-	private loading: { root: string; generation: number; promise: Promise<MentionIndex> } | undefined;
+	private cached: { key: string; at: number; index: MentionIndex } | undefined;
+	private loading: { key: string; generation: number; promise: Promise<MentionIndex> } | undefined;
 	/** Bumped by `clear()`; a load that started under an older value never writes the cache. */
 	private generation = 0;
 	private watcher: vscode.FileSystemWatcher | undefined;
@@ -237,17 +243,19 @@ export class WorkspaceFileCache implements vscode.Disposable {
 		if (!root || this.disposed) {
 			return EMPTY_INDEX;
 		}
+		const options = scope.ignore ?? DEFAULT_IGNORE_OPTIONS;
+		const key = `${root}\u0000${options.excludeGitignored ? 1 : 0}${options.excludeComonad ? 1 : 0}`;
 		const now = Date.now();
-		if (this.cached?.root === root && now - this.cached.at < 30_000) {
+		if (this.cached?.key === key && now - this.cached.at < 30_000) {
 			return this.cached.index;
 		}
 		const generation = this.generation;
-		if (this.loading?.root === root && this.loading.generation === generation) {
+		if (this.loading?.key === key && this.loading.generation === generation) {
 			return this.loading.promise;
 		}
-		const promise = this.load(root, scope).then((index) => {
+		const promise = this.load(root, scope, options).then((index) => {
 			if (!this.disposed && this.generation === generation) {
-				this.cached = { root, at: Date.now(), index };
+				this.cached = { key, at: Date.now(), index };
 				try {
 					this.watch(root);
 				} catch {
@@ -256,7 +264,7 @@ export class WorkspaceFileCache implements vscode.Disposable {
 			}
 			return index;
 		});
-		this.loading = { root, generation, promise };
+		this.loading = { key, generation, promise };
 		void promise
 			.finally(() => {
 				if (this.loading?.promise === promise) {
@@ -287,7 +295,7 @@ export class WorkspaceFileCache implements vscode.Disposable {
 		this.watcherRoot = undefined;
 	}
 
-	private async load(root: string, scope: ReferenceScope): Promise<MentionIndex> {
+	private async load(root: string, scope: ReferenceScope, options: IgnoreOptions): Promise<MentionIndex> {
 		const cap = REFERENCE_LIMITS.indexFiles;
 		const pattern = new vscode.RelativePattern(vscode.Uri.file(root), '**/*');
 		// One past the cap tells a full list from a truncated one without counting twice.
@@ -295,28 +303,38 @@ export class WorkspaceFileCache implements vscode.Disposable {
 		const truncated = uris.length > cap;
 		const seen = new Set<string>();
 		const files: string[] = [];
-		const add = (uri: vscode.Uri): void => {
+		const ignores = new WorkspaceIgnore(root);
+		const add = async (uri: vscode.Uri, explicit = false): Promise<void> => {
 			if (uri.scheme !== 'file' || !isInside(root, uri.fsPath) || isDeniedRead(root, uri.fsPath, scope.denyReadPaths)) {
 				return;
 			}
 			const path = relativePath(root, uri.fsPath);
-			if (path && !seen.has(path)) {
-				seen.add(path);
-				files.push(path);
+			if (!path || seen.has(path)) {
+				return;
 			}
+			// An explicitly opened editor stays referenceable; automatic discovery obeys the switches.
+			if (!explicit && (await ignores.ignored(path, false, options))) {
+				return;
+			}
+			seen.add(path);
+			files.push(path);
 		};
-		// An open editor is always referenceable, even when the index hit its cap or the file is
-		// younger than the next watcher event.
 		for (const document of vscode.workspace.textDocuments) {
-			add(document.uri);
+			await add(document.uri, true);
 		}
 		for (const uri of truncated ? uris.slice(0, cap) : uris) {
-			add(uri);
+			await add(uri);
 		}
 		files.sort((left, right) => left.localeCompare(right));
+		const folders: string[] = [];
+		for (const path of foldersOf(files)) {
+			if (!(await ignores.ignored(path, true, options))) {
+				folders.push(path);
+			}
+		}
 		return {
 			files: files.map((path) => pathEntry(path)),
-			folders: foldersOf(files).map((path) => pathEntry(path)),
+			folders: folders.map((path) => pathEntry(path)),
 			truncated,
 		};
 	}

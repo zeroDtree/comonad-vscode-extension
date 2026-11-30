@@ -819,6 +819,8 @@
 		checked('timeout-override', config.commandTimeoutOverride);
 		checked('question-notification', config.questionNotification);
 		checked('exclude-comonad', config.excludeComonadFromReview);
+		checked('exclude-gitignored', config.excludeGitignoredFromReferences);
+		checked('exclude-comonad-refs', config.excludeComonadFromReferences);
 		put($('plans'), config.planDirectory);
 		renderBudget('', config.budget);
 		put($('deny'), (config.denyReadPaths || []).join('\n'));

@@ -537,6 +537,10 @@ export interface Config {
 	checkpoints: boolean;
 	/** Leave files under the workspace's `.comonad` folder out of the review listings. */
 	excludeComonadFromReview: boolean;
+	/** Leave `.gitignore`-matched paths out of the `@` picker and folder overview. */
+	excludeGitignoredFromReferences: boolean;
+	/** Leave the workspace's `.comonad` out of the `@` picker and folder overview. */
+	excludeComonadFromReferences: boolean;
 	chatWindow: boolean;
 	/** Show a VS Code notification when a question waits and no chat webview is attached. */
 	questionNotification: boolean;
@@ -593,6 +597,8 @@ export const CONFIG_KEYS = [
 	'memory',
 	'checkpoints',
 	'excludeComonadFromReview',
+	'excludeGitignoredFromReferences',
+	'excludeComonadFromReferences',
 	'chatWindow',
 	'questionNotification',
 	'contextForm',
@@ -623,6 +629,8 @@ export const AGENT_KEYS = [
 	'compactionRetainPercent',
 	'questionNotification',
 	'excludeComonadFromReview',
+	'excludeGitignoredFromReferences',
+	'excludeComonadFromReferences',
 	'network',
 	'sandboxMode',
 	'workingDirectory',
@@ -711,6 +719,14 @@ export function normalizeAgentPatch(
 	}
 	if (has('excludeComonadFromReview')) {
 		next.excludeComonadFromReview = Boolean(patch.excludeComonadFromReview);
+	}
+	if (has('excludeGitignoredFromReferences')) {
+		const value = patch.excludeGitignoredFromReferences;
+		next.excludeGitignoredFromReferences = typeof value === 'boolean' ? value : current.excludeGitignoredFromReferences;
+	}
+	if (has('excludeComonadFromReferences')) {
+		const value = patch.excludeComonadFromReferences;
+		next.excludeComonadFromReferences = typeof value === 'boolean' ? value : current.excludeComonadFromReferences;
 	}
 	if (has('network')) {
 		next.network = Boolean(patch.network);
@@ -855,6 +871,8 @@ export class Settings extends Service {
 			memory: flag('memory', true),
 			checkpoints: flag('checkpoints', true),
 			excludeComonadFromReview: flag('excludeComonadFromReview', true),
+			excludeGitignoredFromReferences: flag('excludeGitignoredFromReferences', true),
+			excludeComonadFromReferences: flag('excludeComonadFromReferences', true),
 			chatWindow: flag('chatWindow', false),
 			questionNotification: flag('questionNotification', true),
 			contextForm: oneOf('contextForm', CONTEXT_FORMS, 'rendered'),

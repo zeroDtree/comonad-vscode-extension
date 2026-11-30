@@ -80,7 +80,9 @@ import { objectSchema } from '../lib/types';
 import { turnsOf } from '../lib/turns';
 import { MAX_REFERENCES, asReferenceRequests, findSymbolRange, formatReference, normalizeQuery, pathEntry, rankEntries, rankPaths, referenceKey, referenceOfAttachment } from '../lib/references';
 import { pinyinOfPath, pinyinSupported } from '../lib/pinyin';
-import { mentionItems, WorkspaceFileCache } from '../ui/mentions';
+import { mentionItems, mentionResults, WorkspaceFileCache } from '../ui/mentions';
+import { scopeOf } from '../services/references';
+import { clearWorkspaceIgnoreCache, WorkspaceIgnore } from '../lib/workspace-ignore';
 import { pdfResolver } from 'comonad-plugin-pdf/extract';
 import { ChangedOutsideError, DirtyEditorError } from '../lib/journal';
 import { Checkpoints, checkpointsPlugin } from '../services/checkpoints';
@@ -1094,6 +1096,8 @@ suite('Comonad domain', () => {
 			compactionRetainPercent: 20,
 			questionNotification: true,
 			excludeComonadFromReview: true,
+			excludeGitignoredFromReferences: true,
+			excludeComonadFromReferences: true,
 			network: false,
 			sandboxMode: 'workspace-write' as const,
 			workingDirectory: '/ws',
@@ -1119,6 +1123,9 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(normalizeAgentPatch({ excludeComonadFromReview: 'nonsense' }, current), {
 			excludeComonadFromReview: true,
 		});
+		assert.deepStrictEqual(normalizeAgentPatch({ excludeGitignoredFromReferences: false }, current), { excludeGitignoredFromReferences: false });
+		assert.deepStrictEqual(normalizeAgentPatch({ excludeComonadFromReferences: false }, current), { excludeComonadFromReferences: false });
+		assert.deepStrictEqual(normalizeAgentPatch({ excludeGitignoredFromReferences: 'nonsense' }, current), { excludeGitignoredFromReferences: true });
 		assert.deepStrictEqual(normalizeAgentPatch({ compactionHeadroom: -5 }, current), { compactionHeadroom: 0 });
 		assert.deepStrictEqual(normalizeAgentPatch({ compactionHeadroom: '45000' }, current), { compactionHeadroom: 45_000 });
 		assert.deepStrictEqual(normalizeAgentPatch({ compactionHeadroom: 9_000_000 }, current), { compactionHeadroom: 2_000_000 });
@@ -1158,6 +1165,8 @@ suite('Comonad domain', () => {
 				'compactionRetainPercent',
 				'questionNotification',
 				'excludeComonadFromReview',
+				'excludeGitignoredFromReferences',
+				'excludeComonadFromReferences',
 				'network',
 				'sandboxMode',
 				'workingDirectory',
@@ -2550,6 +2559,10 @@ suite('Comonad domain', () => {
 		assert.match(panel, /<h2 class="group-title">Review<\/h2>/, 'it has its own review group');
 		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
 		assert.match(guest, /checked\('exclude-comonad', config\.excludeComonadFromReview\)/, 'the guest renders it');
+		assert.match(panel, /id="exclude-gitignored"[^>]*data-key="excludeGitignoredFromReferences"/);
+		assert.match(panel, /id="exclude-comonad-refs"[^>]*data-key="excludeComonadFromReferences"/);
+		assert.match(guest, /checked\('exclude-gitignored', config\.excludeGitignoredFromReferences\)/);
+		assert.match(guest, /checked\('exclude-comonad-refs', config\.excludeComonadFromReferences\)/);
 		assert.match(
 			readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'file-review-editor.ts'), 'utf8'),
 			/includeExcluded: true/,
@@ -4462,6 +4475,22 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(kernel.ctx.settings.get().excludeComonadFromReview, true);
 			await kernel.ctx.settings.update('excludeComonadFromReview', false);
 			assert.strictEqual(kernel.ctx.settings.get().excludeComonadFromReview, false);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('the reference ignore switches default on and round-trip', async () => {
+		const kernel = await createTestKernel();
+		try {
+			assert.strictEqual(kernel.ctx.settings.get().excludeGitignoredFromReferences, true);
+			assert.strictEqual(kernel.ctx.settings.get().excludeComonadFromReferences, true);
+			await kernel.ctx.settings.updateMany(
+				{ excludeGitignoredFromReferences: false, excludeComonadFromReferences: false },
+				'workspace',
+			);
+			assert.strictEqual(kernel.ctx.settings.get().excludeGitignoredFromReferences, false);
+			assert.strictEqual(kernel.ctx.settings.get().excludeComonadFromReferences, false);
 		} finally {
 			await kernel.dispose();
 		}
@@ -8960,6 +8989,115 @@ suite('Explicit references', () => {
 			// The cache owns a file watcher now; release it before the directory goes away.
 			cache.dispose();
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('the ignore engine follows gitignore, negations, nested files and the .comonad switch', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'comonad-ignore-'));
+		try {
+			writeFileSync(join(root, '.gitignore'), 'dist/\n*.log\n!keep.log\n*.tmp\n/root-only\nsecret.txt\n.comonad/\n');
+			mkdirSync(join(root, 'dist'));
+			mkdirSync(join(root, 'packages', 'a'), { recursive: true });
+			mkdirSync(join(root, '.comonad', 'plans'), { recursive: true });
+			writeFileSync(join(root, 'packages', 'a', '.gitignore'), 'generated/\nlocal.txt\n!secret.txt\n!keep.tmp\n');
+			const ignore = new WorkspaceIgnore(root);
+			const on = { excludeGitignored: true, excludeComonad: true };
+			assert.strictEqual(await ignore.ignored('dist', true, on), true);
+			assert.strictEqual(await ignore.ignored('a.log', false, on), true);
+			assert.strictEqual(await ignore.ignored('keep.log', false, on), false, 'a negation wins');
+			assert.strictEqual(await ignore.ignored('root-only', false, on), true);
+			assert.strictEqual(await ignore.ignored('sub/root-only', false, on), false, 'a leading slash anchors');
+			assert.strictEqual(await ignore.ignored('packages/a/generated/x.ts', false, on), true, 'nested .gitignore');
+			assert.strictEqual(await ignore.ignored('packages/a/local.txt', false, on), true);
+			assert.strictEqual(await ignore.ignored('packages/a/other.txt', false, on), false);
+			assert.strictEqual(await ignore.ignored('local.txt', false, on), false, 'a nested bare name does not leak to the root');
+			assert.strictEqual(await ignore.ignored('packages/b/local.txt', false, on), false, 'nor to a sibling');
+			assert.strictEqual(await ignore.ignored('packages/a/secret.txt', false, on), false, 'a nested negation is scoped');
+			assert.strictEqual(await ignore.ignored('packages/b/secret.txt', false, on), true, 'a nested negation does not leak to a sibling');
+			assert.strictEqual(await ignore.ignored('packages/a/keep.tmp', false, on), false, 'a nested negation re-includes only below its folder');
+			assert.strictEqual(await ignore.ignored('packages/b/keep.tmp', false, on), true, 'and not in a sibling');
+			assert.strictEqual(await ignore.ignored('keep.tmp', false, on), true, 'nor at the root');
+			assert.strictEqual(await ignore.ignored('.comonad/plans/x.md', false, on), true);
+			assert.strictEqual(await ignore.ignored('.comonad/plans/x.md', false, { ...on, excludeComonad: false }), false, 'the switch wins over gitignore');
+			assert.strictEqual(await ignore.ignored('a.log', false, { ...on, excludeGitignored: false }), false);
+		} finally {
+			clearWorkspaceIgnoreCache();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('the picker hides gitignored and .comonad paths unless the switches say otherwise', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'comonad-picker-ignore-'));
+		const cache = new WorkspaceFileCache();
+		try {
+			writeFileSync(join(root, '.gitignore'), 'ignored/\n*.log\n!keep.log\n.comonad/\n');
+			writeFileSync(join(root, 'visible.ts'), 'x');
+			writeFileSync(join(root, 'debug.log'), 'x');
+			writeFileSync(join(root, 'keep.log'), 'x');
+			mkdirSync(join(root, 'ignored'));
+			writeFileSync(join(root, 'ignored', 'a.ts'), 'x');
+			mkdirSync(join(root, '.comonad', 'plans'), { recursive: true });
+			writeFileSync(join(root, '.comonad', 'plans', 'x.md'), 'x');
+			const scope = (ignore: { excludeGitignored: boolean; excludeComonad: boolean }) => ({
+				workingDirectory: root,
+				sandboxMode: 'danger-full-access' as const,
+				denyReadPaths: [] as string[],
+				ignore,
+			});
+			const paths = async (options: { excludeGitignored: boolean; excludeComonad: boolean }) =>
+				(await mentionResults('file', '', scope(options), cache)).items.map((item) => item.reference.path);
+			const on = await paths({ excludeGitignored: true, excludeComonad: true });
+			assert.ok(on.includes('visible.ts') && on.includes('keep.log'));
+			assert.ok(!on.includes('ignored/a.ts') && !on.includes('debug.log') && !on.includes('.comonad/plans/x.md'));
+			const gitOff = await paths({ excludeGitignored: false, excludeComonad: true });
+			assert.ok(gitOff.includes('ignored/a.ts') && gitOff.includes('debug.log'));
+			assert.ok(!gitOff.includes('.comonad/plans/x.md'));
+			const comonadOff = await paths({ excludeGitignored: true, excludeComonad: false });
+			assert.ok(comonadOff.includes('.comonad/plans/x.md'));
+			assert.ok(!comonadOff.includes('ignored/a.ts'));
+			const folders = async (options: { excludeGitignored: boolean; excludeComonad: boolean }) =>
+				(await mentionResults('folder', '', scope(options), cache)).items.map((item) => item.reference.path);
+			assert.ok(!(await folders({ excludeGitignored: true, excludeComonad: true })).includes('ignored'));
+			assert.ok((await folders({ excludeGitignored: false, excludeComonad: true })).includes('ignored'));
+		} finally {
+			cache.dispose();
+			clearWorkspaceIgnoreCache();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('a folder overview omits ignored children while explicit files still resolve', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const root = kernel.host.workspace();
+			writeFileSync(join(root, '.gitignore'), 'ignored/\n*.log\n.comonad/\n');
+			writeFileSync(join(root, 'visible.ts'), 'visible\n');
+			writeFileSync(join(root, 'debug.log'), 'log\n');
+			mkdirSync(join(root, 'ignored'));
+			writeFileSync(join(root, 'ignored', 'a.ts'), 'ignored body\n');
+			mkdirSync(join(root, '.comonad', 'plans'), { recursive: true });
+			writeFileSync(join(root, '.comonad', 'plans', 'x.md'), 'plan\n');
+			const scope = scopeOf(kernel.ctx.agent.policyFor());
+			const listing = async () => {
+				const result = await kernel.ctx.references.resolveAll([{ kind: 'folder', path: '.' }], scope, new AbortController().signal);
+				const folder = result.attachments.find((part) => part.kind === 'text' && part.form === 'folder');
+				return folder?.kind === 'text' ? folder.text : '';
+			};
+			const on = await listing();
+			assert.ok(on.includes('visible.ts'));
+			assert.ok(!on.includes('ignored/a.ts') && !on.includes('debug.log') && !on.includes('.comonad/plans/x.md'));
+			await kernel.ctx.settings.update('excludeGitignoredFromReferences', false, 'workspace');
+			const gitOff = await listing();
+			assert.ok(gitOff.includes('ignored/a.ts') && gitOff.includes('debug.log'));
+			assert.ok(!gitOff.includes('.comonad/plans/x.md'));
+			await kernel.ctx.settings.update('excludeComonadFromReferences', false, 'workspace');
+			const comonadOff = await listing();
+			assert.ok(comonadOff.includes('.comonad/plans/x.md'));
+			const explicit = await kernel.ctx.references.resolveAll([{ kind: 'file', path: 'ignored/a.ts' }], scope, new AbortController().signal);
+			assert.strictEqual(explicit.attachments.length, 1, 'an explicit path still resolves');
+		} finally {
+			clearWorkspaceIgnoreCache();
+			await kernel.dispose();
 		}
 	});
 

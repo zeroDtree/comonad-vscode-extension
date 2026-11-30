@@ -7,6 +7,7 @@ import { MAX_DOCUMENT_BYTES, sniffDocument } from '../lib/attachments';
 import { MAX_IMAGE_BYTES, sniffImage } from '../lib/images';
 import { formatReference, referenceKey } from '../lib/references';
 import { guardPath, isDeniedRead, PathEscapeError } from '../lib/sandbox';
+import { WorkspaceIgnore, type IgnoreOptions } from '../lib/workspace-ignore';
 import type {
 	AttachmentPart,
 	AttachmentSource,
@@ -44,6 +45,8 @@ export interface ReferenceScope {
 	workingDirectory: string;
 	sandboxMode: SandboxMode;
 	denyReadPaths: readonly string[];
+	/** Discovery-only switches for the  picker; resolution itself does not read them. */
+	ignore?: IgnoreOptions;
 }
 
 export function scopeOf(policy: Pick<SessionPolicy, 'workingDirectory' | 'sandboxMode' | 'denyReadPaths'>): ReferenceScope {
@@ -168,7 +171,7 @@ interface OneResult {
 const IGNORED = new Set(['node_modules', '.git', 'bower_components', '.next', 'dist', 'out', 'build', 'vendor']);
 
 export class References extends Service {
-	static inject = ['attachments'];
+	static inject = ['attachments', 'settings'];
 
 	private readonly resolvers: ReferenceResolver[] = [];
 	private textReader: TextReader | undefined;
@@ -659,6 +662,12 @@ export class References extends Service {
 		displayPath: string,
 		scope: ReferenceScope,
 	): Promise<TextAttachment> {
+		const config = this.ctx.settings.get();
+		const ignoreOptions: IgnoreOptions = {
+			excludeGitignored: config.excludeGitignoredFromReferences,
+			excludeComonad: config.excludeComonadFromReferences,
+		};
+		const ignores = new WorkspaceIgnore(scope.workingDirectory);
 		const entries: string[] = [];
 		let omitted = 0;
 		const walk = async (directory: string, prefix: string): Promise<void> => {
@@ -671,6 +680,10 @@ export class References extends Service {
 				const path = prefix ? `${prefix}/${child.name}` : child.name;
 				const absoluteChild = `${directory}${sep}${child.name}`;
 				if (isDeniedRead(scope.workingDirectory, absoluteChild, scope.denyReadPaths)) {
+					continue;
+				}
+				const relativeChild = relativePath(scope.workingDirectory, absoluteChild) ?? path;
+				if (await ignores.ignored(relativeChild, child.isDirectory(), ignoreOptions)) {
 					continue;
 				}
 				if (entries.length >= REFERENCE_LIMITS.folderEntries) {

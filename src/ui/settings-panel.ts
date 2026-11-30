@@ -313,6 +313,8 @@ export function settingsPanel(ctx: Context): void {
 				compactionRetainPercent: config.compactionRetainPercent,
 				questionNotification: config.questionNotification,
 				excludeComonadFromReview: config.excludeComonadFromReview,
+				excludeGitignoredFromReferences: config.excludeGitignoredFromReferences,
+				excludeComonadFromReferences: config.excludeComonadFromReferences,
 				model: config.model,
 				providers: config.providers,
 				modelRoutes: config.modelRoutes,
@@ -1548,6 +1550,19 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="toolCard">Tool cards</label>
         <p class="hint">How a tool call starts out: folded to the header alone (the default), folded with a preview of its output, or open with the command and output.</p>
         <select id="toolCard" class="control" data-key="toolCard"></select>
+      </div>
+    </div>
+    <h2 class="group-title">Context search</h2>
+    <div class="group">
+      <div class="field">
+        <label for="exclude-gitignored">Skip files ignored by <code>.gitignore</code> in <code>@</code> search</label>
+        <p class="hint">Leave files and folders matched by the workspace's <code>.gitignore</code> out of the <code>@</code> picker and folder overview. An explicit <code>@path</code> still resolves.</p>
+        <label class="check"><input type="checkbox" id="exclude-gitignored" data-key="excludeGitignoredFromReferences" /></label>
+      </div>
+      <div class="field">
+        <label for="exclude-comonad-refs">Skip <code>.comonad</code> in <code>@</code> search</label>
+        <p class="hint">Leave the workspace's <code>.comonad</code> folder — plans, scratch and Comonad's own bookkeeping — out of the <code>@</code> picker and folder overview. This wins over <code>.gitignore</code>.</p>
+        <label class="check"><input type="checkbox" id="exclude-comonad-refs" data-key="excludeComonadFromReferences" /></label>
       </div>
     </div>
     <h2 class="group-title">Notifications</h2>
