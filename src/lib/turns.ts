@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { imageParts } from './attachments';
-import type { AttachmentPart, ImagePart, Message, TurnNote } from './types';
+import type { AttachmentPart, ImagePart, Message, ReferenceRequest, ReferenceSpan, TurnNote } from './types';
 
 /**
  * The transcript is a wire format (one message per model step); the UI's unit is a **turn**: one
@@ -41,6 +41,16 @@ export interface Turn {
 	promptAt?: number;
 	/** Typed context the prompt carried: references, images, documents. */
 	promptAttachments?: AttachmentPart[];
+	/**
+	 * The pills in `prompt`: each inline reference notation with the pick it stands for. This is what
+	 * a redrawn prompt paints as chips, and what tells prose from a pick after a reload.
+	 */
+	promptSpans?: ReferenceSpan[];
+	/**
+	 * Picks the surface sent with a prompt that has not been resolved into attachments yet (a live
+	 * turn being redrawn). Persisted turns derive their chips from `promptAttachments`.
+	 */
+	references?: ReferenceRequest[];
 	/** Transcript length once this turn is complete: the only safe place to fork or truncate. */
 	at: number;
 	startedAt?: number;
@@ -117,6 +127,7 @@ export function turnsOf(transcript: Message[], first = 0, notes: readonly TurnNo
 				prompt: message.content,
 				promptAt: index,
 				promptAttachments: message.attachments,
+				promptSpans: message.referenceSpans,
 				steps: [],
 				at: index + 1,
 				startedAt: message.at,

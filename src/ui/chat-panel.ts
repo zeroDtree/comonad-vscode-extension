@@ -24,7 +24,7 @@ import { APPROVAL_LABELS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
 import { reviewedPaths } from '../lib/review-model';
 import { turnsOf, type Step, type Turn } from '../lib/turns';
 import { clip, describe, preview } from '../lib/util';
-import type { Approval, ApprovalDecision, AttachmentPart, Message, SandboxMode, TextAttachment, WorkMode } from '../lib/types';
+import type { Approval, ApprovalDecision, AttachmentPart, Message, ReferenceRequest, ReferenceSpan, SandboxMode, TextAttachment, WorkMode } from '../lib/types';
 import { GENERATION_LABELS, GENERATION_TRIGGERS, generationTrigger, type GenerationTrigger } from '../lib/generations';
 import { DirtyEditorError, type JournalApi } from '../lib/journal';
 import {
@@ -38,7 +38,8 @@ import {
 	planTargetFor,
 	type PlanTarget,
 } from '../lib/plan-files';
-import { formatReference, looksLikePath, parseReferences } from '../lib/references';
+import { asReferenceSpans, trimWithSpans } from '../lib/reference-spans';
+import { asReferenceRequests, formatReference, referenceKey } from '../lib/references';
 import { PathEscapeError, guardPath, isInside, sandboxAllowsWrites } from '../lib/sandbox';
 import {
 	taskChildrenOf,
@@ -158,41 +159,7 @@ export function rightmostEditorColumn(columns: readonly vscode.ViewColumn[]): vs
 	return columns.length ? (Math.max(...columns) as vscode.ViewColumn) : vscode.ViewColumn.Active;
 }
 
-const REFERENCE_TOKEN_MAX = 2_048;
 const REFERENCE_PATH_MAX = 4_096;
-
-/** What a clicked transcript chip or inline token opens. */
-export interface ReferenceTarget {
-	path: string;
-	start?: number;
-	end?: number;
-	/** Whether a missing file is worth a notice: a prose-shaped token is not. */
-	reportMissing: boolean;
-}
-
-/** One inline token must be exactly one whole reference; prose, several refs and folders are not. */
-export function referenceFromToken(token: unknown): ReferenceTarget | undefined {
-	if (typeof token !== 'string') {
-		return undefined;
-	}
-	const text = token.trim();
-	if (!text || text.length > REFERENCE_TOKEN_MAX) {
-		return undefined;
-	}
-	const refs = parseReferences(text);
-	if (refs.length !== 1) {
-		return undefined;
-	}
-	const ref = refs[0]!;
-	if (ref.start !== 0 || ref.end !== text.length || ref.kind === 'folder') {
-		return undefined;
-	}
-	return {
-		path: ref.path,
-		...(ref.range ? { start: ref.range.start, end: ref.range.end } : {}),
-		reportMissing: looksLikePath(ref),
-	};
-}
 
 /** 1-based inclusive lines to 0-based document lines; an invalid or empty range opens at the top. */
 export function clampLineRange(start: number, end: number, lineCount: number): { start: number; end: number } | undefined {
@@ -251,11 +218,15 @@ export function chatPanel(ctx: Context): void {
 		sessionId: string;
 		text: string;
 		attachments?: AttachmentPart[];
+		/** The explicit references sent with the prompt, kept so a redraw draws the same turn. */
+		references: ReferenceRequest[];
+		/** Where each pick sits in `text`: the live bubble paints pills, not a chip row. */
+		referenceSpans: ReferenceSpan[];
 		at: number;
 		fromLength: number;
 	} | null = null;
-	/** References picked in the editor before the chat webview finished loading. */
-	let pendingReferences: string[] = [];
+	/** References picked in the editor before the chat webview finished loading, with their display text. */
+	let pendingReferences: { reference: ReferenceRequest; notation: string }[] = [];
 	/** The picker's file list, shared by every client and invalidated by a short TTL. */
 	const mentionFiles = new WorkspaceFileCache();
 	let seq = 0;
@@ -656,10 +627,16 @@ export function chatPanel(ctx: Context): void {
 						role: 'user',
 						content: pendingPrompt.text,
 						attachments: pendingPrompt.attachments,
+						referenceSpans: pendingPrompt.referenceSpans,
 						at: pendingPrompt.at,
 					} as Message)
 				: undefined;
 		const all = turnsOf(pending ? [...session.transcript, pending] : session.transcript, 0, session.notes ?? []);
+		// A prompt made only of picks has no text and no attachments yet; its picks are what the
+		// redrawn live bubble has to show, or the turn would look empty until the first attachment.
+		if (pending && all.length) {
+			all[all.length - 1]!.references = pendingPrompt!.references;
+		}
 		const found = before === undefined ? all.length : all.findIndex((turn) => turn.index >= before);
 		const end = found < 0 ? all.length : found;
 		const page = Math.max(1, Math.min(limit, 200));
@@ -681,6 +658,9 @@ export function chatPanel(ctx: Context): void {
 				sessionId: session.id,
 				prompt: turn.prompt,
 				promptAttachments: ctx.attachments.publicAttachments(turn.promptAttachments),
+				references: turn.references,
+				// The pills of the stored prompt, so a redrawn turn paints what the composer wrote.
+				referenceSpans: turn.promptSpans,
 				// The reply variants and which one is showing: the webview draws `‹ n/m ›` from these.
 				swipes: turn.swipes,
 				swipeId: turn.swipeId,
@@ -1529,7 +1509,18 @@ export function chatPanel(ctx: Context): void {
 		return { attachments, problem: problems.length ? `Attachment(s) skipped: ${problems.join('; ')}.` : undefined };
 	};
 
-	const send = async (text: string, incoming?: unknown, source?: vscode.Webview): Promise<void> => {
+	/**
+	 * Runs one composer prompt. `references` is what the resolver reads and `spans` is where those
+	 * picks sit in `text`: both are the composer's, so a command that takes the turn over drops them
+	 * together rather than resolving a pick into a turn that will not present it.
+	 */
+	const send = async (
+		text: string,
+		incoming: unknown,
+		references: ReferenceRequest[],
+		spans: ReferenceSpan[],
+		source?: vscode.Webview,
+	): Promise<void> => {
 		if (running) {
 			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' }, source);
 			post({ type: 'send-refused' }, source);
@@ -1559,7 +1550,7 @@ export function chatPanel(ctx: Context): void {
 			if (problem) {
 				post({ type: 'notice', text: problem }, source);
 			}
-			if (!input && !attachments.length) {
+			if (!input && !attachments.length && !references.length) {
 				return;
 			}
 			// The turn needs a real chat before the panel draws it. A first prompt in a workspace with
@@ -1581,7 +1572,14 @@ export function chatPanel(ctx: Context): void {
 			turnSession = session.id;
 			runningSessionId = session.id;
 			started = true;
-			post({ type: 'turn-start', text: input, sessionId: turnSession, attachments: ctx.attachments.publicAttachments(attachments) });
+			post({
+				type: 'turn-start',
+				text: input,
+				sessionId: turnSession,
+				attachments: ctx.attachments.publicAttachments(attachments),
+				references,
+				referenceSpans: spans,
+			});
 			// A command answers through the surface, and a redraw — `/compact` replaces the transcript —
 			// would wipe an answer that was already on screen. The answers are held back until the
 			// command is through; its progress is shown as it goes.
@@ -1623,17 +1621,37 @@ export function chatPanel(ctx: Context): void {
 				if (attachments.length) {
 					post({ type: 'notice', text: 'Commands do not use attachments; the attachment(s) were not sent.' }, source);
 				}
+				// A command answers the prompt itself: the picks it cannot read are dropped here — with
+				// the pills that place them — not resolved against a turn the command already took over.
+				if (references.length || spans.length) {
+					post({ type: 'notice', text: 'Commands do not use references; the reference(s) were not sent.' }, source);
+				}
 				return;
 			}
 			// A command that hands the turn over (`/review`) says what it printed first, and then
 			// the turn's own streaming takes over.
 			flush();
 			const turnText = handled.text ?? input;
-			if ((handled.trigger ?? 'normal') === 'normal' && turnText.trim()) {
+			// A command that rewrote the prompt (`/review`) names text the composer never measured:
+			// the offsets point into the old body, so the stored prompt carries no pills. A refusal
+			// still hands the composer back its own text, so the spans survive for that draft.
+			let storedSpans = turnText === input ? spans : [];
+			// Only a normal prompt carries picks. A generation trigger (`/quiet`, `/swipe`,
+			// `/regenerate`, `/impersonate`, `/continue`) answers from the transcript, so its references
+			// are dropped with a notice rather than resolved into a turn that will not present them.
+			if ((references.length || spans.length) && (handled.trigger ?? 'normal') !== 'normal') {
+				post({ type: 'notice', text: 'This generation type does not use references; the reference(s) were not sent.' }, source);
+				references = [];
+				spans = [];
+				storedSpans = [];
+			}
+			if ((handled.trigger ?? 'normal') === 'normal' && (turnText.trim() || references.length)) {
 				pendingPrompt = {
 					sessionId: session.id,
 					text: turnText,
 					attachments,
+					references,
+					referenceSpans: storedSpans,
 					at: Date.now(),
 					fromLength: session.transcript.length,
 				};
@@ -1641,6 +1659,8 @@ export function chatPanel(ctx: Context): void {
 			const result = await ctx.agent.runTurn({
 				text: turnText,
 				attachments,
+				references,
+				referenceSpans: storedSpans,
 				sessionId: session.id,
 				policy: handled.policy,
 				trigger: handled.trigger,
@@ -1702,8 +1722,11 @@ export function chatPanel(ctx: Context): void {
 					post(settled);
 				}
 			}
-			if (refused && restoreText) {
-				post({ type: 'draft', text: restoreText });
+			if (refused && (restoreText || references.length)) {
+				// A refused prompt keeps the text it was typed with, the picks it carries and the pills
+				// that place them, so sending again is one keystroke and not a second trip through the
+				// picker.
+				post({ type: 'draft', text: restoreText, references, referenceSpans: spans });
 			}
 			quietTrace = null;
 			refresh();
@@ -1892,11 +1915,20 @@ export function chatPanel(ctx: Context): void {
 	 * discarded. The restore choice is the user's: when checked, files the agent wrote since the
 	 * prompt go back before `runTurn` cuts the transcript, so a cancelled question or a blocking hook
 	 * leaves both sides as they were.
+	 *
+	 * `references` and `spans` are three-state together: `undefined` is a locked (pre-upgrade) list
+	 * the editor could not rebuild, and the agent then keeps the stored parts and their pills.
 	 */
-	const editPrompt = async (turnIndex: number, text: string, restoreFiles: boolean): Promise<void> => {
+	const editPrompt = async (
+		turnIndex: number,
+		text: string,
+		restoreFiles: boolean,
+		references: ReferenceRequest[] | undefined,
+		spans: ReferenceSpan[] | undefined,
+	): Promise<void> => {
 		const input = text.trim();
 		const session = ctx.sessions.active();
-		if (!session || running || !input) {
+		if (!session || running) {
 			return;
 		}
 		if (session.cursor) {
@@ -1906,6 +1938,12 @@ export function chatPanel(ctx: Context): void {
 		const turn = turnsOf(session.transcript).find((item) => item.index === turnIndex);
 		if (!turn || turn.promptAt === undefined) {
 			post({ type: 'notice', text: 'That message is not a prompt that can be edited.' });
+			return;
+		}
+		// A prompt may be nothing but picks, and a locked (pre-upgrade) reference list keeps the
+		// stored parts: an empty box with either is still a prompt.
+		const locked = references === undefined && (turn.promptAttachments ?? []).some((part) => part.origin === 'reference');
+		if (!input && !references?.length && !locked) {
 			return;
 		}
 		const promptAt = turn.promptAt;
@@ -1922,6 +1960,8 @@ export function chatPanel(ctx: Context): void {
 			// A resend is a prompt, not a new command: text that starts with `/` is sent literally.
 			const result = await ctx.agent.runTurn({
 				text: input,
+				references,
+				referenceSpans: spans,
 				sessionId: session.id,
 				surface: SURFACE,
 				signal: turnController.signal,
@@ -1952,12 +1992,23 @@ export function chatPanel(ctx: Context): void {
 							modelContextVersion: live.modelContext?.version,
 						});
 					}
+					// An edit redraws the cut before the new turn resolves. Attachments whose pill was
+					// removed must not linger as chips; the kept pills show pending until their parts
+					// arrive. A locked edit (no spans) keeps the stored attachments as they were.
+					const kept = spans ? new Set(spans.map((span) => referenceKey(span.request))) : undefined;
+					const visible = kept
+						? (turn.promptAttachments ?? []).filter(
+								(part) => !part.source?.request || kept.has(referenceKey(part.source.request)),
+							)
+						: turn.promptAttachments;
 					post({
 						type: 'turn-start',
 						text: input,
 						sessionId: session.id,
 						replacesFrom: turnIndex,
-						attachments: ctx.attachments.publicAttachments(turn.promptAttachments),
+						attachments: ctx.attachments.publicAttachments(visible),
+						references,
+						referenceSpans: spans,
 					});
 					started = true;
 					return true;
@@ -1969,6 +2020,15 @@ export function chatPanel(ctx: Context): void {
 			} else if (result.text) {
 				// A hook or a stale index stopped the edit before anything was cut or redrawn.
 				post({ type: 'notice', text: result.text });
+				// The refused prompt goes back to the composer with the picks it was edited with.
+				if (input || references?.length) {
+					post({
+						type: 'draft',
+						text: input,
+						...(references ? { references } : {}),
+						...(spans ? { referenceSpans: spans } : {}),
+					});
+				}
 			}
 		} finally {
 			running = false;
@@ -2180,7 +2240,7 @@ export function chatPanel(ctx: Context): void {
 		}
 		// The plan file is the handoff: the research graph is history, and the build turn starts fresh.
 		ctx.orchestrator.archiveTaskGraph(session);
-		await send(buildPlanPrompt(target.relative, content, buildMode), undefined, source);
+		await send(buildPlanPrompt(target.relative, content, buildMode), undefined, [], [], source);
 	};
 
 	const handle = async (message: Record<string, unknown>, source: vscode.Webview): Promise<void> => {
@@ -2195,8 +2255,8 @@ export function chatPanel(ctx: Context): void {
 					postPendingApprovals();
 					postPendingQuestions();
 					// References picked before the composer loaded are finally in place to receive them.
-					for (const token of pendingReferences.splice(0)) {
-						post({ type: 'insertReference', token }, source);
+					for (const pending of pendingReferences.splice(0)) {
+						post({ type: 'addReference', reference: pending.reference, notation: pending.notation }, source);
 					}
 					// A reloaded guest forgot its overlay: hand it back, marked as an unsolicited open.
 					{
@@ -2241,9 +2301,16 @@ export function chatPanel(ctx: Context): void {
 					}
 					syncFocus();
 					break;
-				case 'send':
-					await send(String(message.text ?? ''), message.attachments, source);
+				case 'send': {
+					// The composer writes a pick as its notation and measures where; the host trims with
+					// the same function, then keeps only pills the prompt really carries.
+					const references = asReferenceRequests(message.references);
+					const raw = message.referenceSpans;
+					const trimmed = trimWithSpans(String(message.text ?? ''), Array.isArray(raw) ? raw : undefined);
+					const spans = asReferenceSpans(trimmed.spans, trimmed.text, references, 'ingest');
+					await send(trimmed.text, message.attachments, references, spans, source);
 					break;
+				}
 				case 'attachment': {
 					const id = String(message.id ?? '');
 					post({ type: 'attachment', id, url: ctx.attachments.dataUrlById(id) ?? null }, source);
@@ -2423,9 +2490,20 @@ export function chatPanel(ctx: Context): void {
 				case 'regenerate':
 					await regenerate(Number.isFinite(Number(message.turn)) ? Number(message.turn) : undefined);
 					break;
-				case 'editPrompt':
-					await editPrompt(Number(message.turn), String(message.text ?? ''), message.restoreFiles === true);
+				case 'editPrompt': {
+					// A missing set is not the same as an empty one: the editor sends nothing when it
+					// could not rebuild a pre-upgrade list, and the agent must keep the stored parts and
+					// their pills. A locked list therefore carries no spans to validate either.
+					const references = message.references === undefined ? undefined : asReferenceRequests(message.references);
+					const raw = message.referenceSpans;
+					const trimmed = trimWithSpans(String(message.text ?? ''), Array.isArray(raw) ? raw : undefined);
+					const spans =
+						references === undefined
+							? undefined
+							: asReferenceSpans(trimmed.spans, trimmed.text, references, 'ingest');
+					await editPrompt(Number(message.turn), trimmed.text, message.restoreFiles === true, references, spans);
 					break;
+				}
 				case 'generate': {
 					const trigger = generationTrigger(message.trigger);
 					// The Generate menu's Regenerate is the same action as the footer button: it must
@@ -2576,7 +2654,7 @@ export function chatPanel(ctx: Context): void {
 			? vscode.ViewColumn.Beside
 			: rightmostEditorColumn(vscode.window.tabGroups.all.map((group) => group.viewColumn));
 
-	/** Open the file a transcript chip or token names. The webview is never trusted. */
+	/** Open the file a transcript chip names. The webview is never trusted. */
 	const openReference = async (message: Record<string, unknown>, source: vscode.Webview): Promise<void> => {
 		const session = ctx.sessions.active();
 		if (!session) {
@@ -2587,35 +2665,28 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'notice', text: 'This chat changed — click the reference again.' }, source);
 			return;
 		}
-		const start = typeof message.start === 'number' && Number.isSafeInteger(message.start) ? message.start : undefined;
-		const end = typeof message.end === 'number' && Number.isSafeInteger(message.end) ? message.end : start;
-		const target: ReferenceTarget | undefined =
-			typeof message.token === 'string'
-				? referenceFromToken(message.token)
-				: typeof message.path === 'string' && message.path && message.path.length <= REFERENCE_PATH_MAX
-					? { path: message.path, ...(start !== undefined ? { start, end } : {}), reportMissing: true }
-					: undefined;
-		if (!target) {
+		const path = typeof message.path === 'string' ? message.path : '';
+		if (!path || path.length > REFERENCE_PATH_MAX) {
 			return;
 		}
+		const start = typeof message.start === 'number' && Number.isSafeInteger(message.start) ? message.start : undefined;
+		const end = typeof message.end === 'number' && Number.isSafeInteger(message.end) ? message.end : start;
 		const workspace = session.policy.workingDirectory;
 		if (!workspace.trim()) {
 			post({ type: 'notice', text: 'This chat has no working directory.' }, source);
 			return;
 		}
 		try {
-			const absolute = await guardPath(workspace, target.path, {
+			const absolute = await guardPath(workspace, path, {
 				access: 'read',
 				sandboxMode: session.policy.sandboxMode,
 				denyReadPaths: session.policy.denyReadPaths,
 			});
 			if (!existsSync(absolute)) {
-				if (target.reportMissing) {
-					post({ type: 'notice', text: `${target.path} is no longer on disk.` }, source);
-				}
+				post({ type: 'notice', text: `${path} is no longer on disk.` }, source);
 				return;
 			}
-			// Folders and PDFs are not click targets; an inline token can still name one.
+			// Folders and PDFs are not click targets.
 			if (statSync(absolute).isDirectory() || /\.pdf$/i.test(absolute)) {
 				return;
 			}
@@ -2625,9 +2696,7 @@ export function chatPanel(ctx: Context): void {
 				viewColumn: referenceColumn(source),
 			});
 			const lines =
-				target.start !== undefined && target.end !== undefined
-					? clampLineRange(target.start, target.end, document.lineCount)
-					: undefined;
+				start !== undefined && end !== undefined ? clampLineRange(start, end, document.lineCount) : undefined;
 			if (lines) {
 				const range = new vscode.Range(lines.start, 0, lines.end, document.lineAt(lines.end).text.length);
 				editor.selection = new vscode.Selection(range.start, range.end);
@@ -2645,7 +2714,7 @@ export function chatPanel(ctx: Context): void {
 					text:
 						error instanceof PathEscapeError
 							? 'That reference is outside what this chat may read.'
-							: `Could not open ${target.path}.`,
+							: `Could not open ${path}.`,
 				},
 				source,
 			);
@@ -2857,23 +2926,26 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
-	/** Put a reference token in the composer of the chat the command just revealed. */
-	const insertReference = (token: string): void => {
+	/**
+	 * Put a structured reference in the composer of the chat the command just revealed. `notation`
+	 * is the display text; a caller without one gets it derived from the request.
+	 */
+	const insertReference = (reference: ReferenceRequest, notation = formatReference(reference)): void => {
 		const target = panel?.webview ?? view?.webview;
 		if (target && readyClients.has(target)) {
-			post({ type: 'insertReference', token }, target);
+			post({ type: 'addReference', reference, notation }, target);
 			return;
 		}
-		// The composer has not loaded yet: the next ready message puts the token in.
-		pendingReferences.push(token);
+		// The composer has not loaded yet: the next ready message puts it in.
+		pendingReferences.push({ reference, notation });
 	};
 
 	// The focus handoff in openChat is async: `editorTextFocus` stays true for a few frames after
 	// the first press, so a fast double-press (or the macOS expandLineSelection dance) can fire
-	// this twice and drop the token twice, racing the visibility-triggered full refresh. One
-	// gesture, one token — the command sees no key events, so the window is time-based.
+	// this twice and drop the reference twice, racing the visibility-triggered full refresh. One
+	// gesture, one reference — the command sees no key events, so the window is time-based.
 	let referenceCooldownUntil = 0;
-	/** Cmd+L on a selection: the editor's lines as the `@path:lines` token in the composer. */
+	/** Cmd+L on a selection: the editor's lines as a structured file reference in the composer. */
 	const referenceSelection = async (): Promise<void> => {
 		const now = Date.now();
 		if (now < referenceCooldownUntil) {
@@ -2899,9 +2971,9 @@ export function chatPanel(ctx: Context): void {
 		if (editor.selection.end.character === 0 && editor.selection.end.line > editor.selection.start.line) {
 			end -= 1;
 		}
-		const token = formatReference({ kind: 'file', path, range: { start, end: Math.max(start, end) } });
+		const reference: ReferenceRequest = { kind: 'file', path, range: { start, end: Math.max(start, end) } };
 		await openChat();
-		insertReference(token);
+		insertReference(reference);
 	};
 
 	ctx.effect(() => () => {
@@ -2939,6 +3011,9 @@ export function chatDocument(webview: vscode.Webview, extensionUri: vscode.Uri, 
 	const uri = (file: string): string => String(webview.asWebviewUri(vscode.Uri.file(file)));
 	const script = String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'chat.js')));
 	const markdown = String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'markdown.js')));
+	// The composer's editor bundle: it owns `#input`, and chat.js only calls its facade, so it has to
+	// be there before the chat script runs.
+	const composer = String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'composer.js')));
 	const style = String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'chat.css')));
 	const assetStyles = assets.flatMap((asset) => asset.styles ?? []).map(uri);
 	const assetScripts = assets.flatMap((asset) => asset.scripts ?? []).map(uri);
@@ -3014,7 +3089,9 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 	<div id="editor">
 		<div id="composer-pastes" class="composer-pastes" hidden></div>
 		<div id="composer-images" class="composer-images" hidden></div>
-		<textarea id="input" rows="1" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="Ask Comonad…  @ to reference code · / for commands"></textarea>
+		<!-- The editor is the composer bundle's mount: it draws CodeMirror inside this div, so a pick
+		     is an inline pill in the prompt rather than a chip in a row of its own. -->
+		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference code · / for commands"></div>
 		<div id="mention" class="mention-menu" role="listbox" aria-label="Composer suggestions" hidden>
 			<div id="mention-head" class="mention-head" hidden></div>
 			<div id="mention-list"></div>
@@ -3062,6 +3139,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 </footer>
 <div id="tip" hidden></div>
 ${assetScripts.map((src) => `<script nonce="${nonce}" src="${escapeAttribute(src)}"></script>`).join('\n')}
+<script nonce="${nonce}" src="${escapeAttribute(composer)}"></script>
 <script nonce="${nonce}" src="${escapeAttribute(markdown)}"></script>
 <script nonce="${nonce}" src="${escapeAttribute(script)}"></script>
 </body>

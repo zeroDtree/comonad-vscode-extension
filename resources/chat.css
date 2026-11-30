@@ -801,6 +801,11 @@ button.chat.is-active {
 	white-space: nowrap;
 }
 
+/* A pick whose attachment has not arrived yet: the pill already occupies its place in the text. */
+.msg.user .ref.pending {
+	opacity: 0.55;
+}
+
 .msg.user .ref.error {
 	background: color-mix(in srgb, var(--vscode-errorForeground, #f44336) 22%, transparent);
 }
@@ -822,6 +827,63 @@ button.chat.is-active {
 	outline-offset: 1px;
 }
 
+/* A pick inside the prompt text: the notation the composer wrote, painted where it sits. The same
+   pill is drawn in the composer itself (`in-composer`), so a sent prompt and the box read alike. */
+.ref-inline,
+.ref-inline.in-composer {
+	display: inline-block;
+	max-width: 100%;
+	padding: 0 5px;
+	margin: 0 1px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--vscode-button-foreground) 18%, transparent);
+	color: inherit;
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 0.92em;
+	line-height: 1.55;
+	vertical-align: baseline;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ref-inline.in-composer {
+	background: var(--vscode-editor-selectionBackground, rgba(127, 127, 127, 0.24));
+}
+
+/* The attachment behind a pick decides how its pill reads: still being read, failed, or left out. */
+.ref-inline.pending {
+	opacity: 0.6;
+}
+
+.ref-inline.error {
+	background: color-mix(in srgb, var(--vscode-errorForeground, #f44336) 30%, transparent);
+}
+
+.ref-inline.omitted {
+	opacity: 0.45;
+	text-decoration: line-through;
+	text-decoration-thickness: 1px;
+}
+
+.msg.user .ref-inline[data-ref-path] {
+	cursor: pointer;
+}
+
+.msg.user .ref-inline[data-ref-path]:hover {
+	background: color-mix(in srgb, var(--vscode-button-foreground) 32%, transparent);
+}
+
+.msg.user .ref-inline[data-ref-path]:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: 1px;
+}
+
+/* A chip the editor could not rebuild (a prompt stored before picks were pills): shown, not editable. */
+.msg.user .ref.locked {
+	opacity: 0.7;
+}
+
 /* Editing a prompt in place: the bubble becomes the composer for one message. */
 .msg.user .bubble.editing {
 	max-width: 100%;
@@ -833,14 +895,14 @@ button.chat.is-active {
 	white-space: normal;
 }
 
+/* The editor is the composer again: the same DOM, inside the bubble it replaces. */
 .bubble.editing .edit-input {
 	display: block;
 	box-sizing: border-box;
 	width: 100%;
-	min-height: 2.6em;
-	max-height: 40vh;
-	padding: 6px 8px;
-	resize: vertical;
+	min-height: 1.45em;
+	max-height: 200px;
+	padding: 4px 6px;
 	background: transparent;
 	color: inherit;
 	border: 1px solid var(--vscode-focusBorder, rgba(128, 128, 128, 0.5));
@@ -849,6 +911,11 @@ button.chat.is-active {
 	font-size: inherit;
 	line-height: 1.45;
 	outline: none;
+}
+
+/* The locked chip row an older prompt keeps: read only, no × per chip. */
+.bubble.editing .edit-refs {
+	padding: 6px 0 0;
 }
 
 .edit-bar {
@@ -2421,7 +2488,7 @@ footer {
 	border-color: var(--vscode-focusBorder, #007fd4);
 }
 
-/* The @ picker floats above the composer; focus stays in the textarea. */
+/* The @ picker floats above the composer; focus stays in the editor. */
 .mention-menu {
 	position: absolute;
 	left: 6px;
@@ -2495,29 +2562,79 @@ footer {
 	opacity: 0.6;
 }
 
-/* A reference token in a user bubble: the input keeps the raw text, the transcript reads it as a chip. */
-.ref-token {
-	display: inline;
-	padding: 0 3px;
+/* The inline composer: CodeMirror's own DOM inside the same box the textarea used to fill. One line
+   high while empty, growing with the text and scrolling at 200px; the ambient font and line height
+   are the page's, so a pill sits on the same baseline as the prose around it. */
+.composer-input .cm-editor {
+	max-height: 200px;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: inherit;
+	line-height: 1.45;
+}
+
+.composer-input .cm-editor.cm-focused {
+	outline: none;
+}
+
+.composer-input .cm-editor .cm-scroller {
+	min-height: 1.45em;
+	max-height: 200px;
+	overflow-y: auto;
+	font-family: inherit;
+	line-height: 1.45;
+}
+
+.composer-input .cm-editor .cm-content {
+	padding: 0;
+	font-family: inherit;
+	line-height: 1.45;
+	/* The native caret is visible only when CodeMirror is not drawing its own; the colour follows
+	   the editor cursor, not the text colour, so a dark theme cannot hide it. */
+	caret-color: var(--vscode-editorCursor-foreground, var(--vscode-editor-foreground, #fff));
+}
+
+.composer-input .cm-editor .cm-selectionBackground,
+.composer-input .cm-editor.cm-focused .cm-selectionBackground {
+	background: var(--vscode-editor-selectionBackground, rgba(38, 79, 120, 0.65));
+}
+
+.composer-input .cm-editor .cm-line {
+	padding: 0;
+	line-height: 1.45;
+}
+
+.composer-input .cm-editor .cm-placeholder {
+	color: var(--vscode-input-placeholderForeground, #8b8b8b);
+}
+
+/* A pick inside the composer: the same pill the transcript paints, sized for the input. The box
+   is exactly one line tall; inline-flex centers its text without changing the body's baseline,
+   and overflow only clips the label for the ellipsis. Three classes beat the editor bundle's own
+   fallback theme, which is injected after this sheet. */
+.composer-input .cm-editor .cm-ref-pill {
+	display: inline-flex;
+	align-items: center;
+	height: 1.45em;
+	box-sizing: border-box;
+	max-width: 100%;
+	padding: 0 6px;
+	margin: 0 1px;
 	border-radius: 4px;
-	background: rgba(127, 127, 127, 0.28);
-	font-family: var(--vscode-editor-font-family, monospace);
-	font-size: 0.92em;
+	background: var(--vscode-editor-selectionBackground, rgba(127, 127, 127, 0.24));
+	color: inherit;
+	font: inherit;
+	line-height: 1.45;
+	vertical-align: baseline;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-/* The painter marks every token as a link; the host decides whether its target can open. */
-.ref-token[role="link"] {
-	cursor: pointer;
-}
-
-.ref-token[role="link"]:hover {
-	background: rgba(127, 127, 127, 0.42);
-	text-decoration: underline;
-}
-
-.ref-token[role="link"]:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder, #007fd4);
-	outline-offset: 1px;
+.bubble.editing .edit-input .cm-scroller {
+	max-height: 192px;
+	overflow-y: auto;
 }
 
 /* Images the composer is holding, before they are sent. */
@@ -2647,9 +2764,9 @@ footer {
 	border-style: dashed;
 }
 
+/* The mount is the box the editor fills: the height cap lives on `.cm-scroller` above, so the
+   empty box is one line and a long prompt scrolls instead of growing the footer. */
 #input {
-	resize: none;
-	max-height: 200px;
 	background: transparent;
 	color: var(--vscode-input-foreground);
 	border: none;

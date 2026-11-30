@@ -5,7 +5,7 @@
  * parts. A thinking model's call carries its signature on the part itself — kept in
  * `extraContent.google.thought_signature` and handed back verbatim.
  */
-import { isImageAttachment, renderAttachments } from '../../messages/render';
+import { isImageAttachment, userText } from '../../messages/render';
 import type { Message, ToolCall, ToolDeclaration } from '../../types';
 
 export interface GeminiPart {
@@ -75,8 +75,7 @@ export function toGeminiContents(messages: readonly Message[]): {
 			continue;
 		}
 		const parts: GeminiPart[] = [];
-		const references = renderAttachments(message.attachments);
-		const text = [references, message.content].filter(Boolean).join('\n\n');
+		const text = userText(message);
 		if (text) {
 			parts.push({ text });
 		}

@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { relative, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { formatReference, pathEntry, rankEntries, type PathEntry } from '../lib/references';
+import { formatReference, pathEntry, rankEntries, referenceKey, type PathEntry } from '../lib/references';
 import { isDeniedRead, isInside } from '../lib/sandbox';
+import type { ReferenceRequest } from '../lib/types';
 import { REFERENCE_LIMITS, type ReferenceScope } from '../services/references';
 
 /**
  * The composer's mention picker: file and folder ranking, VS Code symbol search, and the current
- * editor selection. Resolution itself lives in `ctx.references`; this module only builds tokens.
+ * editor selection. Resolution itself lives in `ctx.references`; this module only builds picks.
  */
 
 export interface MentionItem {
 	kind: 'file' | 'folder' | 'symbol' | 'selection';
 	label: string;
 	description: string;
-	/** The exact text inserted into the composer. */
-	token: string;
+	/** The explicit reference the pick adds to the composer. */
+	reference: ReferenceRequest;
+	/** The text the composer shows for the pick; display only, never parsed back. */
+	notation: string;
 	/** What the UI may show beside the label; the file picker already lists every type. */
 	badge?: 'image' | 'pdf' | 'text';
 }
@@ -77,21 +80,26 @@ export function foldersOf(paths: readonly string[]): string[] {
 }
 
 function fileItem(path: string): MentionItem {
+	const reference: ReferenceRequest = { kind: 'file', path };
 	return {
 		kind: 'file',
 		label: path.split('/').pop() ?? path,
 		description: parentOf(path),
-		token: formatReference({ kind: 'file', path }),
+		reference,
+		notation: formatReference(reference),
 		badge: badgeOf(path),
 	};
 }
 
 function folderItem(path: string): MentionItem {
+	// A folder is named without its trailing slash; the notation adds it back for display.
+	const reference: ReferenceRequest = { kind: 'folder', path: path.replace(/\/+$/, '') };
 	return {
 		kind: 'folder',
-		label: path.split('/').pop() ?? path,
-		description: parentOf(path),
-		token: formatReference({ kind: 'folder', path }),
+		label: reference.path.split('/').pop() ?? reference.path,
+		description: parentOf(reference.path),
+		reference,
+		notation: formatReference(reference),
 	};
 }
 
@@ -120,11 +128,13 @@ export function selectionItem(editor: vscode.TextEditor | undefined, scope: Refe
 	if (end < start) {
 		return undefined;
 	}
+	const reference: ReferenceRequest = { kind: 'file', path, range: { start, end } };
 	return {
 		kind: 'selection',
 		label: path.split('/').pop() ?? path,
 		description: `${path}:${start}${end === start ? '' : `-${end}`}`,
-		token: formatReference({ kind: 'file', path, range: { start, end } }),
+		reference,
+		notation: formatReference(reference),
 		badge: badgeOf(path),
 	};
 }
@@ -171,16 +181,18 @@ export async function mentionResults(
 				if (!path || /\s|"/.test(name)) {
 					continue;
 				}
-				const token = formatReference({ kind: 'symbol', path, name });
-				if (seen.has(token)) {
+				const reference: ReferenceRequest = { kind: 'symbol', path, symbol: name };
+				const key = referenceKey(reference);
+				if (seen.has(key)) {
 					continue;
 				}
-				seen.add(token);
+				seen.add(key);
 				items.push({
 					kind: 'symbol',
 					label: info.name,
 					description: `${vscode.SymbolKind[info.kind] || 'Symbol'} · ${path}:${info.location.range.start.line + 1}`,
-					token,
+					reference,
+					notation: formatReference(reference),
 					badge: badgeOf(path),
 				});
 				if (items.length >= REFERENCE_LIMITS.mentionItems) {

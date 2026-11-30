@@ -4,6 +4,55 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [Unreleased]
+
+### Breaking changes
+
+- **A pick is an inline pill in the prompt, not a chip above the input.** The composer writes a
+  pick's notation where you typed the `@query` — `@src/auth.ts:9-13`, `@src/lib/`,
+  `@symbol:src/auth.ts:AuthService` — and keeps the structured request beside it; a pill is one
+  unit of the text: Backspace or Delete removes it whole, the caret never lands inside it, copying
+  it gives the notation, and undo restores it with the text around it. Picking the same item
+  twice makes two pills and one reference; a message carries at most 20 references, and may be
+  picks only, with no text.
+- **A prompt's text `@` is no longer parsed.** The composer sends the picks as a structured
+  `references` list, and the agent no longer scans prose for `@`. A hand-typed `@src/auth.ts`, an
+  npm scope such as `@scope/pkg`, an email address and every `@` inside a pasted log are ordinary
+  text: nothing is read and no error note is added. A reference exists only when it comes from the
+  `@` picker, from **Current selection**, or from the `Cmd+L` / `Ctrl+L` chord. There is no
+  compatibility mode: old chats load, but their body text is not re-parsed, and the `@` tokens in
+  a sent message's text are not clickable — only that message's pills or stored chips open a file
+  or symbol at its line range.
+- **`Message.referenceSpans` records where each pick sits in a prompt.** An entry is
+  `{start, end, request}` over the message's `content`, checked against the text both when the
+  prompt is sent and when a session is loaded, so a reload, fork, swipe or regenerate paints the
+  same pills in the same places. A message without spans — one sent before this release, or by a
+  surface that does not measure them — has none to paint and falls back to its chip row under the
+  body, which is unchanged. `Turn.promptSpans` is filled from the user message.
+- **A bare `@file` attaches source information, not the file body.** The prompt receives the path
+  and a line/size count only; select a line range, use **Current selection**, or reference a symbol
+  when you want the contents, or let the agent read the file with its tool. Tools that read a path
+  directly (`read_file`) are unchanged and still receive the full text.
+- **The model reads the prompt body before its references.** `userText` sends the prompt text — the
+  notation inline, exactly where it was written — first, then the framed reference blocks; the
+  order was the reverse. A file's contents are still an attachment, never spliced into the sentence.
+
+### Changed
+
+- The composer's caret follows the editor cursor colour again, and an inline pill is exactly one
+  line tall, so the prose, a Chinese character and a pill share one baseline.
+
+- A missing or denied reference turns its pill red and adds one short line to the prompt naming it
+  and the reason, without an absolute path; a reference dropped by the context budget keeps its
+  pill, struck through, and is not sent at all.
+- Editing a prompt restores its pills in place: unchanged picks reuse the stored snapshot and are
+  not read again, and only a reference that was added or changed is resolved. A message can
+  consist only of references, with no text, and is then titled `Reference prompt`.
+- A text paste of 20,000 characters or more still becomes a **Pasted text** chip above the input
+  rather than a pill, and its `@` signs stay text.
+- The one-time wire reorder changes the first prompt after upgrading, so that request misses the
+  provider's prompt cache once; later requests are stable again.
+
 ## [0.3.1] — 2026-11-29
 
 add model support

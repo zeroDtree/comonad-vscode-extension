@@ -113,7 +113,7 @@ export function participant(ctx: Context): void {
 					surface,
 					signal: controller.signal,
 					resolveAttachments: uris.length
-						? (live, signal) => ctx.references.resolveUris(uris, scopeOf(live.policy), signal)
+						? (live, signal, budget) => ctx.references.resolveUris(uris, scopeOf(live.policy), signal, budget)
 						: undefined,
 				});
 				if (result.text.startsWith('Error:') || result.text.startsWith('Blocked by hook')) {

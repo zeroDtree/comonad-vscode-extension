@@ -7,11 +7,12 @@ import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/atta
 import { RunBudget } from '../lib/budget';
 import { asReasoningEffort } from '../lib/effort';
 import { asApproval, asApprovalResponse, asCapabilities, asRuleSet, asWorkMode } from '../lib/policy';
+import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { sanitizeTaskGraph, type TaskGraph } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
-import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
+import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, ReferenceRequest, ReferenceSpan, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
 
 /** Session persistence and the active-session pointer. One JSON document per chat. */
 
@@ -642,10 +643,25 @@ function sanitizeMessages(messages: unknown): Message[] {
 		if (!value || typeof value !== 'object') {
 			return value as Message;
 		}
-		const message = value as Message & { greeting?: unknown };
+		const message = value as Message & { greeting?: unknown; referenceSpans?: unknown };
 		const attachments = asAttachments((value as { attachments?: unknown }).attachments);
-		const { greeting: _greeting, ...clean } = message;
-		return { ...clean, attachments };
+		// Pills are checked against the text they point into and the picks the message carries. This is
+		// a load, not an ingest: a formatter change must not invalidate a prompt written by an older
+		// build, so only the shape is read here.
+		const requests: ReferenceRequest[] = [];
+		for (const part of attachments ?? []) {
+			if (part.source?.request) {
+				requests.push(part.source.request);
+			}
+		}
+		const referenceSpans = asReferenceSpans(
+			message.referenceSpans,
+			typeof message.content === 'string' ? message.content : '',
+			requests,
+			'load',
+		);
+		const { greeting: _greeting, referenceSpans: _spans, ...clean } = message;
+		return { ...clean, attachments, ...(referenceSpans.length ? { referenceSpans } : {}) };
 	});
 }
 
@@ -1275,11 +1291,11 @@ export class Sessions extends Service {
 
 	/**
 	 * Drops the last user turn (its message and everything the model answered with) and returns the
-	 * prompt, images included, so the surface can run it again. An empty text is not an empty prompt:
-	 * an image-only message is still something to replay. The transcript it replaced travels with the
-	 * prompt, so a stopped generation can put the turn back instead of losing it.
+	 * prompt, images and pills included, so the surface can run it again. An empty text is not an empty
+	 * prompt: an image-only message is still something to replay. The transcript it replaced travels
+	 * with the prompt, so a stopped generation can put the turn back instead of losing it.
 	 */
-	replayLast(id: string): { text: string; attachments?: AttachmentPart[]; replaced: Message[]; notes: TurnNote[] } {
+	replayLast(id: string): { text: string; attachments?: AttachmentPart[]; referenceSpans?: ReferenceSpan[]; replaced: Message[]; notes: TurnNote[] } {
 		const session = this.require(id);
 		if (session.cursor) {
 			return { text: '', replaced: [], notes: [] };
@@ -1292,7 +1308,13 @@ export class Sessions extends Service {
 			return { text: '', replaced: [], notes: [] };
 		}
 		const message = session.transcript[at]!;
-		const replay = { text: message.content, attachments: message.attachments, replaced: [...session.transcript], notes: [...(session.notes ?? [])] };
+		const replay = {
+			text: message.content,
+			attachments: message.attachments,
+			referenceSpans: message.referenceSpans,
+			replaced: [...session.transcript],
+			notes: [...(session.notes ?? [])],
+		};
 		session.transcript = session.transcript.slice(0, at);
 		session.marks = session.marks.filter((mark) => mark.length <= session.transcript.length);
 		trimNotes(session, session.transcript.length);

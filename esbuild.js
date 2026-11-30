@@ -171,6 +171,9 @@ async function main() {
 	// The File Review tab's guest: CodeMirror plus the unified merge view, which draws removed lines
 	// as real rows. Bundled the same way — no runtime dependency outside the resource directory.
 	await buildWebview('src/webview/file-review.ts', 'resources/file-review.js');
+	// The composer's guest: the CodeMirror editor chat.js sends prompts through, exposing the
+	// `window.__comonadComposer` facade. A browser bundle beside the other resources, like the rest.
+	await buildWebview('src/webview/composer.ts', 'resources/composer.js');
 
 	const ctx = await esbuild.context(
 		tests
@@ -185,6 +188,7 @@ async function main() {
 						'agent-output.test': 'src/test/agent-output.test.ts',
 						'authorization.test': 'src/test/authorization.test.ts',
 						'cancellation.test': 'src/test/cancellation.test.ts',
+						'composer.test': 'src/test/composer.test.ts',
 						'graph.test': 'src/test/graph.test.ts',
 						'policy.test': 'src/test/policy.test.ts',
 						'settings-file.test': 'src/test/settings-file.test.ts',

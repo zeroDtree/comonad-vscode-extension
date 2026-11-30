@@ -25,6 +25,7 @@ export type { SandboxMode } from './sandbox';
 // and this module re-exports it for the kernel and the plugins that import `@comonad/lib/types`.
 export type {
 	AttachmentPart,
+	AttachmentSource,
 	DocumentAttachment,
 	ImageAttachment,
 	ImageMime,
@@ -32,6 +33,8 @@ export type {
 	JsonSchema,
 	Message,
 	ReasoningEffort,
+	ReferenceRequest,
+	ReferenceSpan,
 	SourceRange,
 	SwipeInfo,
 	TextAttachment,

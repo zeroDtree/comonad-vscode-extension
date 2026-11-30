@@ -5,7 +5,7 @@
  * provider policies — Google's thought-signature fallback, for one — live in the vendor's
  * request hooks, not here.
  */
-import { isImageAttachment, renderAttachments } from '../../messages/render';
+import { isImageAttachment, userText } from '../../messages/render';
 import type { ImagePart, Message, ToolCall } from '../../types';
 
 /** Tool output is not a new instruction, and the model should not read it as one. */
@@ -56,8 +56,7 @@ export function toOpenAiMessages(messages: readonly Message[]): Record<string, u
  * message with neither returns its prose unchanged, which is the common case.
  */
 function wireContent(message: Message): string | unknown[] {
-	const references = renderAttachments(message.attachments);
-	const text = [references, message.content].filter(Boolean).join('\n\n');
+	const text = userText(message);
 	const images = (message.attachments ?? []).filter(isImageAttachment).filter((part) => part.dataUrl);
 	if (!images.length) {
 		return text || message.content;

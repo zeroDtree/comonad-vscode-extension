@@ -48,7 +48,7 @@ import {
 	resolveCompactionLimits,
 	stripImageAttachments,
 } from '../lib/prompt';
-import { ModelError, isContextOverflow, isImageUnsupported, isTransportFailure, modelHttpError, toOpenAiMessages } from '@comonad/model';
+import { ModelError, isContextOverflow, isImageUnsupported, isTransportFailure, modelHttpError, renderAttachments, toOpenAiMessages, userText } from '@comonad/model';
 import { MAX_IMAGE_BYTES, estimateImageTokens, sniffImage } from '../lib/images';
 import {
 	MAX_PASTED_TEXTS,
@@ -56,7 +56,6 @@ import {
 	asImageAttachment,
 	asPastedTextAttachment,
 	asTextAttachment,
-	renderAttachments,
 } from '../lib/attachments';
 import {
 	bwrapArguments,
@@ -76,10 +75,10 @@ import {
 } from '../lib/sandbox';
 import { parseFrontmatter } from '../lib/frontmatter';
 import { applyHunk, diffLines, editForHunk, hunkKey, revertHunk } from '../lib/line-diff';
-import type { ApprovalDecision, ApprovalRequest, ImageAttachment, ImagePart, Message, ModelContext, NoticeDetail, QuestionRequest, SessionPolicy, ToolCall, ToolSpec, TurnNote, WorkMode } from '../lib/types';
+import type { ApprovalDecision, ApprovalRequest, AttachmentPart, ImageAttachment, ImagePart, Message, ModelContext, NoticeDetail, QuestionRequest, ReferenceRequest, SessionPolicy, TextAttachment, ToolCall, ToolSpec, TurnNote, WorkMode } from '../lib/types';
 import { objectSchema } from '../lib/types';
 import { turnsOf } from '../lib/turns';
-import { findSymbolRange, formatReference, looksLikePath, normalizeQuery, parseReferences, pathEntry, rankEntries, rankPaths } from '../lib/references';
+import { MAX_REFERENCES, asReferenceRequests, findSymbolRange, formatReference, normalizeQuery, pathEntry, rankEntries, rankPaths, referenceKey, referenceOfAttachment } from '../lib/references';
 import { pinyinOfPath, pinyinSupported } from '../lib/pinyin';
 import { mentionItems, WorkspaceFileCache } from '../ui/mentions';
 import { pdfResolver } from 'comonad-plugin-pdf/extract';
@@ -143,7 +142,6 @@ import {
 	MAX_ANSWER_CHARS,
 	chatDocument,
 	clampLineRange,
-	referenceFromToken,
 	sanitizeQuestionAnswers,
 	statusDetail,
 } from '../ui/chat-panel';
@@ -4692,7 +4690,7 @@ suite('Cordis kernel', () => {
 		}
 	});
 
-	test('the webview carries the thought, history and composer controls', () => {
+	test('the webview carries the thought, history and the inline composer controls', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		for (const needle of [
@@ -4703,10 +4701,23 @@ suite('Cordis kernel', () => {
 			"'chats-scope'",
 			'paintJump',
 			"'jump-latest'",
-			'resizeInput',
+			'window.__comonadComposer',
+			'promptSpansOf(',
 			'welcome-workspace',
 			"label: 'Max'",
 			'reasoningEffortResolved',
+		]) {
+			assert.ok(js.includes(needle), needle);
+		}
+		// The composer is CodeMirror behind the facade: the chat reads the document from it instead of
+		// a textarea, and a pick is a pill in that document, not a chip in a row.
+		for (const needle of [
+			'composer.getText()',
+			'composer.getSpans()',
+			'composer.getReferences()',
+			'composer.insertReference(',
+			'onPasteText(text)',
+			'onPasteFiles(files)',
 		]) {
 			assert.ok(js.includes(needle), needle);
 		}
@@ -4716,13 +4727,26 @@ suite('Cordis kernel', () => {
 			"case 'setHistoryScope'",
 			'id="chats-scope"',
 			'id="jump-latest"',
-			'id="input" rows="1"',
+			'<div id="input" class="composer-input" role="textbox" aria-multiline="true"',
+			'data-placeholder="Ask Comonad…  @ to reference code · / for commands"',
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(panel.includes(needle), needle);
 		}
+		assert.ok(!panel.includes('<textarea id="input"'), 'the input is the composer bundle mount, not a textarea');
+		assert.ok(!panel.includes('composer-refs'), 'the chip row beside the input is gone');
+		// The composer bundle has to be on the page before the chat script calls its facade.
+		const tags = panel.slice(
+			panel.indexOf('<script nonce="${nonce}" src="${escapeAttribute(composer)}"'),
+			panel.indexOf('<script nonce="${nonce}" src="${escapeAttribute(script)}"'),
+		);
+		assert.ok(tags.includes('escapeAttribute(composer)') && tags.includes('escapeAttribute(markdown)'), 'composer.js loads before markdown.js and chat.js');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.ok(css.includes('.thought-tokens') && css.includes('#chats-scope') && css.includes('#jump-latest'));
+		assert.ok(css.includes('.composer-input') && css.includes('.cm-ref-pill'), 'the composer and its pills are styled');
+		assert.ok(css.includes('.ref-inline'), 'a transcript pill is styled too');
+		const editor = css.slice(css.indexOf('.composer-input .cm-editor {'), css.indexOf('.composer-input .cm-editor.cm-focused'));
+		assert.match(editor, /max-height: 200px/, 'a long prompt caps and scrolls at 200px');
 	});
 
 	test('the provider-first model wiring reaches every surface', () => {
@@ -8587,73 +8611,214 @@ suite('Plan tools', () => {
 	});
 });
 
-suite('Explicit references', () => {
-	test('the token grammar covers files, ranges, folders, symbols and quoted paths', () => {
-		const refs = parseReferences(
-			'see @src/a.ts, @content/计算机/AI提示词.md:9-13 and @src/lib/ and @symbol:src/auth.ts:AuthService, @"a b.ts":2-3 and @symbol:"a:b.ts":Foo',
-		);
-		assert.deepStrictEqual(
-			refs.map(({ kind, path, range, name }) => ({ kind, path, range, name })),
-			[
-				{ kind: 'file', path: 'src/a.ts', range: undefined, name: undefined },
-				{ kind: 'file', path: 'content/计算机/AI提示词.md', range: { start: 9, end: 13 }, name: undefined },
-				{ kind: 'folder', path: 'src/lib', range: undefined, name: undefined },
-				{ kind: 'symbol', path: 'src/auth.ts', range: undefined, name: 'AuthService' },
-				{ kind: 'file', path: 'a b.ts', range: { start: 2, end: 3 }, name: undefined },
-				{ kind: 'symbol', path: 'a:b.ts', range: undefined, name: 'Foo' },
-			],
-		);
-	});
-
-	test('a reference starts at a word boundary, and emails, URLs and escapes stay literal', () => {
-		assert.deepStrictEqual(parseReferences('mail a@b.com https://x/@y \\@z'), []);
-		const adjacent = parseReferences('请看@src/a.ts');
-		assert.strictEqual(adjacent.length, 1);
-		assert.strictEqual(adjacent[0]!.path, 'src/a.ts');
-	});
-
-	test('only a numeric suffix is a range, so colon paths and drive letters survive', () => {
-		const refs = parseReferences('@a:b.ts @a:b.ts:9 @C:\\ws\\a.ts:9-13 @symbol:C:\\ws\\a.ts:Name');
-		assert.deepStrictEqual(
-			refs.map((ref) => [ref.kind, ref.path, ref.range?.start, ref.range?.end, ref.name]),
-			[
-				['file', 'a:b.ts', undefined, undefined, undefined],
-				['file', 'a:b.ts', 9, 9, undefined],
-				['file', 'C:\\ws\\a.ts', 9, 13, undefined],
-				['symbol', 'C:\\ws\\a.ts', undefined, undefined, 'Name'],
-			],
-		);
-	});
-
-	test('malformed tokens are ignored', () => {
-		for (const text of ['@', '@ x', '@symbol:x', '@symbol:x:', '@:9', '@a:0', '@a:13-9']) {
-			assert.deepStrictEqual(parseReferences(text), [], text);
+/**
+ * The guest's prompt renderer, evaluated on its own so a test drives the real function with a span
+ * list instead of matching its source. Only the declarations it closes over travel with it — the
+ * guest is one script and cannot be required — and they are cut out of `resources/chat.js` itself.
+ */
+function promptRenderer(js: string): (text: string, spans?: readonly unknown[]) => string {
+	const declared = (name: string): string => {
+		const at = js.indexOf(`function ${name}(`);
+		assert.ok(at >= 0, `chat.js declares ${name}()`);
+		const open = js.indexOf('{', js.indexOf(')', at));
+		let depth = 0;
+		for (let index = open; index < js.length; index++) {
+			const char = js[index];
+			if (char === '{') {
+				depth += 1;
+			} else if (char === '}' && --depth === 0) {
+				return js.slice(at, index + 1);
+			}
 		}
+		throw new Error(`${name}() is not closed`);
+	};
+	const constant = (name: string): string => {
+		const at = js.indexOf(`const ${name} = `);
+		assert.ok(at >= 0, `chat.js declares ${name}`);
+		let depth = 0;
+		for (let index = at; index < js.length; index++) {
+			const char = js[index];
+			if (char === '{') {
+				depth += 1;
+			} else if (char === '}') {
+				depth -= 1;
+			} else if (char === ';' && depth === 0) {
+				return js.slice(at, index + 1);
+			}
+		}
+		throw new Error(`${name} is not closed`);
+	};
+	const body = [
+		constant('esc'),
+		constant('MAX_COMPOSER_REFS'),
+		declared('referenceKey'),
+		declared('referenceIsValid'),
+		declared('validPromptSpans'),
+		declared('promptPillHtml'),
+		declared('renderPromptHtml'),
+	].join('\n');
+	return new Function(`${body}\nreturn renderPromptHtml;`)() as (text: string, spans?: readonly unknown[]) => string;
+}
+
+suite('Explicit references', () => {
+	test('asReferenceRequests keeps well-formed picks, collapses repeats and bounds the list', () => {
+		// The webview is not trusted: anything that is not one of the three kinds is dropped, not repaired.
+		assert.deepStrictEqual(asReferenceRequests(undefined), []);
+		assert.deepStrictEqual(asReferenceRequests('@src/a.ts'), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'selection', path: 'src/a.ts' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'categories' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([null, 3, { path: 'src/a.ts' }]), []);
+		assert.deepStrictEqual(
+			asReferenceRequests([
+				{ kind: 'file', path: ' src/a.ts ', range: { start: 2, end: 3 } },
+				{ kind: 'folder', path: ' src/lib ' },
+				{ kind: 'symbol', path: ' src/auth.ts ', symbol: ' Auth.login ' },
+			]),
+			[
+				{ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 3 } },
+				{ kind: 'folder', path: 'src/lib' },
+				{ kind: 'symbol', path: 'src/auth.ts', symbol: 'Auth.login' },
+			],
+		);
+		// A path must be usable: non-empty, bounded, and free of control characters.
+		for (const path of ['', '   ', 'x'.repeat(1_025), 'a\u0000b', 'a\nb', 42]) {
+			assert.deepStrictEqual(asReferenceRequests([{ kind: 'file', path }]), [], String(path));
+		}
+		// A range is 1-based integer lines, forward, and bounded.
+		for (const range of [
+			{ start: 0, end: 3 },
+			{ start: -1, end: 3 },
+			{ start: 3, end: 2 },
+			{ start: 1, end: 1_000_001 },
+			{ start: 1.5, end: 3 },
+			{ start: '1', end: 3 },
+		]) {
+			assert.deepStrictEqual(asReferenceRequests([{ kind: 'file', path: 'src/a.ts', range }]), [], JSON.stringify(range));
+		}
+		// A range belongs to a file: a folder or a symbol that carries one is malformed, not trimmed.
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'folder', path: 'src', range: { start: 1, end: 2 } }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts', symbol: 'A', range: { start: 1, end: 2 } }]), []);
+		// A symbol needs a name without whitespace or quotes; a file does not carry one.
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts', symbol: '  ' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts', symbol: 'A B' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts', symbol: 'A"B' }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'symbol', path: 'src/a.ts', symbol: 'x'.repeat(257) }]), []);
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'file', path: 'src/a.ts', symbol: 'ignored' }]), [{ kind: 'file', path: 'src/a.ts' }]);
+		// One pick is one request: a repeat collapses on its key, a different range does not.
+		assert.deepStrictEqual(
+			asReferenceRequests([
+				{ kind: 'file', path: 'src/a.ts' },
+				{ kind: 'file', path: 'src/a.ts' },
+				{ kind: 'file', path: 'src/a.ts', range: { start: 1, end: 1 } },
+			]),
+			[
+				{ kind: 'file', path: 'src/a.ts' },
+				{ kind: 'file', path: 'src/a.ts', range: { start: 1, end: 1 } },
+			],
+		);
+		// The turn carries at most `MAX_REFERENCES` picks: the 21st is truncated, not queued.
+		const many = Array.from({ length: MAX_REFERENCES + 1 }, (_unused, index) => ({ kind: 'file', path: `src/${index}.ts` }));
+		assert.strictEqual(asReferenceRequests(many).length, MAX_REFERENCES);
+		assert.strictEqual(asReferenceRequests(many).at(-1)?.path, `src/${MAX_REFERENCES - 1}.ts`);
 	});
 
-	test('a clicked token must be exactly one whole reference', () => {
-		assert.deepStrictEqual(referenceFromToken('@src/a.ts:2-3'), {
-			path: 'src/a.ts',
-			start: 2,
-			end: 3,
-			reportMissing: true,
+	test('referenceOfAttachment restores the pick a stored attachment came from', () => {
+		// The stored request is the pick: it wins over what the resolver wrote beside it.
+		const request: ReferenceRequest = { kind: 'file', path: 'src/a.ts', range: { start: 2, end: 3 } };
+		const stamped: AttachmentPart = {
+			kind: 'text',
+			origin: 'reference',
+			form: 'file',
+			source: { path: 'src/a.ts', range: { start: 2, end: 9, unit: 'line' }, request },
+			text: 'a',
+		};
+		assert.deepStrictEqual(referenceOfAttachment(stamped), request);
+		assert.deepStrictEqual(referenceOfAttachment(stamped)?.range, { start: 2, end: 3 }, 'the clamped read is not the pick');
+		// A part stored before picks were kept is restored from its form and path.
+		const file: AttachmentPart = {
+			kind: 'text',
+			origin: 'reference',
+			form: 'file',
+			source: { path: 'src/a.ts', range: { start: 5, end: 6, unit: 'line' } },
+			text: '',
+		};
+		assert.deepStrictEqual(referenceOfAttachment(file), { kind: 'file', path: 'src/a.ts', range: { start: 5, end: 6 } });
+		const plain: AttachmentPart = { kind: 'text', origin: 'reference', form: 'file', source: { path: 'src/a.ts' }, text: '' };
+		assert.deepStrictEqual(referenceOfAttachment(plain), { kind: 'file', path: 'src/a.ts' });
+		const folder: AttachmentPart = { kind: 'text', origin: 'reference', form: 'folder', source: { path: 'src/lib/' }, text: '' };
+		assert.deepStrictEqual(referenceOfAttachment(folder), { kind: 'folder', path: 'src/lib' });
+		const symbol: AttachmentPart = {
+			kind: 'text',
+			origin: 'reference',
+			form: 'symbol',
+			source: { path: 'src/auth.ts', symbol: 'Auth.login', range: { start: 2, end: 5, unit: 'line' } },
+			text: '',
+		};
+		assert.deepStrictEqual(referenceOfAttachment(symbol), { kind: 'symbol', path: 'src/auth.ts', symbol: 'Auth.login' });
+		const image: AttachmentPart = {
+			kind: 'image',
+			origin: 'reference',
+			id: `${'a'.repeat(64)}.png`,
+			mime: 'image/png',
+			source: { path: 'docs/shot.png' },
+		};
+		assert.deepStrictEqual(referenceOfAttachment(image), { kind: 'file', path: 'docs/shot.png' });
+		const document: AttachmentPart = {
+			kind: 'document',
+			origin: 'reference',
+			id: `${'b'.repeat(64)}.pdf`,
+			mime: 'application/pdf',
+			pages: { start: 2, end: 2, unit: 'page' },
+			source: { path: 'doc.pdf', request: { kind: 'file', path: 'doc.pdf', range: { start: 2, end: 2 } } },
+		};
+		assert.deepStrictEqual(referenceOfAttachment(document), { kind: 'file', path: 'doc.pdf', range: { start: 2, end: 2 } });
+		// Nothing to restore: a note or an error is not a pick of its own.
+		assert.strictEqual(referenceOfAttachment({ kind: 'text', origin: 'reference', form: 'note', source: {}, text: '' }), undefined);
+	});
+
+	test('renderAttachments skips a budget note, keeps an error, and userText always says something', () => {
+		const note = (text: string): TextAttachment => ({ kind: 'text', origin: 'reference', form: 'note', source: {}, text });
+		const error = (text: string): TextAttachment => ({ kind: 'text', origin: 'reference', form: 'error', source: {}, text });
+		assert.strictEqual(renderAttachments([note('[reference @a.ts omitted: reference budget reached]')]), '', 'a budget note is UI state');
+		assert.strictEqual(renderAttachments([error('[reference @a.ts could not be read: ENOENT]')]), 'Reference error: [reference @a.ts could not be read: ENOENT]');
+		// A user's own paste is prose, not data: it is sent as it was typed.
+		assert.strictEqual(renderAttachments([{ kind: 'text', origin: 'user', form: 'note', source: {}, text: 'pasted log' }]), 'pasted log');
+		// A note and a real reference together: only the reference is framed.
+		const framed = renderAttachments([
+			note('omitted'),
+			{ kind: 'text', origin: 'reference', form: 'file', source: { path: 'a.ts' }, text: 'body' },
+		]);
+		assert.ok(framed.startsWith('Reference ') && framed.includes('path=a.ts') && framed.includes('body'), framed);
+		assert.ok(!framed.includes('omitted'), 'the omitted note is not context');
+		// The wire body: the prompt text first, then the framed references; an unreadable pick still
+		// reaches the model.
+		assert.strictEqual(userText({ content: 'look', attachments: [note('omitted')] }), 'look');
+		const ordered = userText({
+			content: 'look',
+			attachments: [{ kind: 'text', origin: 'reference', form: 'file', source: { path: 'a.ts' }, text: 'body' }],
 		});
-		assert.deepStrictEqual(referenceFromToken('@"content/机器学习/a b.md":9'), {
-			path: 'content/机器学习/a b.md',
-			start: 9,
-			end: 9,
-			reportMissing: true,
-		});
-		assert.deepStrictEqual(referenceFromToken('@symbol:src/auth.ts:Auth.signIn'), {
-			path: 'src/auth.ts',
-			reportMissing: true,
-		});
-		assert.strictEqual(referenceFromToken('see @src/a.ts'), undefined, 'a token is the whole text, not prose around one');
-		assert.strictEqual(referenceFromToken('@a.ts then @b.ts'), undefined, 'one click opens one reference');
-		assert.strictEqual(referenceFromToken('@src/lib/'), undefined, 'folders are not click targets');
-		assert.strictEqual(referenceFromToken('@'), undefined);
-		assert.strictEqual(referenceFromToken('@' + 'x'.repeat(4_096)), undefined, 'the token length is bounded');
-		assert.strictEqual(referenceFromToken('@foo')?.reportMissing, false, 'a prose fragment fails quietly');
+		assert.ok(ordered.startsWith('look\n\nReference ') && ordered.includes('path=a.ts'), 'the body precedes the reference block');
+		assert.strictEqual(userText({ content: '', attachments: [error('EACCES')] }), 'Reference error: EACCES');
+		assert.strictEqual(
+			userText({ content: '', attachments: [note('omitted')] }),
+			'[the attached references could not be read]',
+			'a prompt whose only context is unreadable still has a body',
+		);
+		// An image-only message stays text-free; with nothing at all there is nothing to say.
+		const image: AttachmentPart = { kind: 'image', origin: 'user', id: `${'c'.repeat(64)}.png`, mime: 'image/png' };
+		assert.strictEqual(userText({ content: '', attachments: [image] }), '');
+		assert.strictEqual(userText({ content: '' }), '');
+	});
+
+	test('formatReference writes a display notation that is never parsed back', () => {
+		// Display only: picker rows and chips show this; the composer keeps the structured request.
+		assert.strictEqual(formatReference({ kind: 'file', path: 'src/a.ts' }), '@src/a.ts');
+		assert.strictEqual(formatReference({ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 2 } }), '@src/a.ts:2');
+		assert.strictEqual(formatReference({ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 3 } }), '@src/a.ts:2-3');
+		assert.strictEqual(formatReference({ kind: 'folder', path: 'src/lib' }), '@src/lib/');
+		assert.strictEqual(formatReference({ kind: 'symbol', path: 'src/auth.ts', symbol: 'Auth.login' }), '@symbol:src/auth.ts:Auth.login');
+		assert.strictEqual(formatReference({ kind: 'file', path: 'a b.ts' }), '@"a b.ts"', 'a path with a space is quoted for display');
 	});
 
 	test('a clicked line range is clamped to the document', () => {
@@ -8666,55 +8831,51 @@ suite('Explicit references', () => {
 		assert.strictEqual(clampLineRange(1, 2, 0), undefined);
 	});
 
-	test('a reference inside inline code or a fence stays literal', () => {
-		// The real bug: a plan body says ``不写 `[@...]` 引用`` and the placeholder was stat'ed.
-		assert.deepStrictEqual(parseReferences('write `[@...]` here'), []);
-		const after = parseReferences('`@x` then @src/a.ts');
-		assert.deepStrictEqual(
-			after.map(({ path, start, end }) => ({ path, start, end })),
-			[{ path: 'src/a.ts', start: 10, end: 19 }],
-			'references outside code keep their offsets',
-		);
-		assert.deepStrictEqual(parseReferences('``a ` @x`` @real.ts').map((ref) => ref.path), ['real.ts']);
-		assert.deepStrictEqual(parseReferences('`@a.ts').map((ref) => ref.path), ['a.ts'], 'an unmatched backtick is literal');
-		assert.strictEqual(parseReferences('\\`@a.ts\\`').length, 1, 'escaped backticks are literal, not a span');
-		for (const text of ['```\n@a.ts\n```', '~~~\n@a.ts\n~~~', 'text\n```\n@a.ts']) {
-			assert.deepStrictEqual(parseReferences(text), [], text);
+	test('one pick can resolve to several parts, and all of them carry the same request', async () => {
+		const kernel = await createTestKernel();
+		const root = mkdtempSync(join(tmpdir(), 'comonad-multi-ref-'));
+		try {
+			writeFileSync(join(root, 'multi.txt'), 'one\ntwo\n');
+			kernel.ctx.references.register({
+				id: 'split',
+				priority: 1,
+				claim: (input) => input.displayPath.endsWith('.txt'),
+				resolve: async (input) => [
+					{ kind: 'text', form: 'file', source: { path: input.displayPath }, text: 'first half' },
+					{ kind: 'text', form: 'file', source: { path: input.displayPath }, text: 'second half' },
+				],
+			});
+			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const request: ReferenceRequest = { kind: 'file', path: 'multi.txt', range: { start: 1, end: 2 } };
+			const result = await kernel.ctx.references.resolveAll([request], scope, new AbortController().signal);
+			assert.strictEqual(result.attachments.length, 2, 'one pick produced two parts');
+			for (const part of result.attachments) {
+				assert.ok(part.kind === 'text');
+				assert.deepStrictEqual(part.source.request, request, 'every part keeps the pick');
+				assert.strictEqual(referenceKey(referenceOfAttachment(part)!), referenceKey(request), 'the UI groups them under one key');
+			}
+			assert.deepStrictEqual(
+				result.attachments.map((part) => (part.kind === 'text' ? part.text : '')),
+				['first half', 'second half'],
+				'both halves reach the prompt, in order',
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			await kernel.dispose();
 		}
-		assert.deepStrictEqual(parseReferences('```\n@a.ts\n```\n@b.ts').map((ref) => ref.path), ['b.ts']);
-		assert.deepStrictEqual(parseReferences('````\n```\n@a.ts\n````\n@b.ts').map((ref) => ref.path), ['b.ts']);
-		assert.deepStrictEqual(parseReferences('```\r\n@a.ts\r\n```\r\n@b.ts').map((ref) => ref.path), ['b.ts']);
 	});
 
-	test('a punctuation-only token is not a missing path', () => {
-		const ref = (path: string) => ({ kind: 'file' as const, path, start: 0, end: 0 });
-		assert.strictEqual(looksLikePath(ref('...]`')), false, 'the exact screenshot shape');
-		assert.strictEqual(looksLikePath(ref('...')), false);
-		assert.strictEqual(looksLikePath(ref('..')), false);
-		assert.strictEqual(looksLikePath(ref('.:')), false);
-		assert.strictEqual(looksLikePath(ref('a.ts')), true);
-		assert.strictEqual(looksLikePath(ref('src/a.ts')), true);
-		const one = (text: string) => parseReferences(text)[0]!;
-		assert.strictEqual(looksLikePath(one('@./')), true, 'a relative folder still resolves');
-		assert.strictEqual(looksLikePath(one('@../')), true);
-	});
-
-	test('the formatter writes tokens the parser reads back', () => {
-		const refs = [
-			{ kind: 'file' as const, path: 'src/a.ts' },
-			{ kind: 'file' as const, path: 'a b.ts', range: { start: 2, end: 3 } },
-			{ kind: 'folder' as const, path: 'src/lib' },
-			{ kind: 'symbol' as const, path: 'src/a.ts', name: 'A.b' },
-			{ kind: 'symbol' as const, path: 'a:b.ts', name: 'Foo' },
-		];
-		for (const ref of refs) {
-			const token = formatReference(ref);
-			const parsed = parseReferences(token);
-			assert.strictEqual(parsed.length, 1, token);
-			assert.strictEqual(parsed[0]!.kind, ref.kind);
-			assert.strictEqual(parsed[0]!.path, ref.path);
-			assert.deepStrictEqual(parsed[0]!.range, ref.range);
-			assert.strictEqual(parsed[0]!.name, ref.name);
+	test('resolveAll without requests or without a workspace resolves nothing', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const empty = { workingDirectory: '', sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const picked = await kernel.ctx.references.resolveAll([{ kind: 'file', path: 'src/a.ts' }], empty, new AbortController().signal);
+			assert.deepStrictEqual(picked.attachments, []);
+			assert.strictEqual(picked.errors, undefined);
+			const workspace = { ...empty, workingDirectory: tmpdir() };
+			assert.deepStrictEqual((await kernel.ctx.references.resolveAll([], workspace, new AbortController().signal)).attachments, []);
+		} finally {
+			await kernel.dispose();
 		}
 	});
 
@@ -8723,18 +8884,6 @@ suite('Explicit references', () => {
 		assert.strictEqual(rankPaths('auth', paths)[0], 'src/auth.ts');
 		assert.deepStrictEqual(rankPaths('计算机', paths), ['content/计算机/AI提示词.md']);
 		assert.deepStrictEqual(rankPaths('nothing', paths), []);
-	});
-
-	test('a full-width at sign and Chinese prose punctuation parse the same as ASCII', () => {
-		const refs = parseReferences('请看＠src/a.ts 和 ＠广义特征值，然后 @文件、接下来');
-		assert.deepStrictEqual(
-			refs.map(({ kind, path }) => ({ kind, path })),
-			[
-				{ kind: 'file', path: 'src/a.ts' },
-				{ kind: 'file', path: '广义特征值' },
-				{ kind: 'file', path: '文件' },
-			],
-		);
 	});
 
 	test('the picker query folds full-width input and stops at prose punctuation', () => {
@@ -8785,8 +8934,12 @@ suite('Explicit references', () => {
 
 	test('the mention picker derives folders and ranks files by name', () => {
 		const paths = ['src/a.ts', 'src/lib/b.ts', 'docs/readme.md'];
-		assert.strictEqual(mentionItems('file', 'b', paths)[0]!.token, '@src/lib/b.ts');
-		assert.strictEqual(mentionItems('folder', 'lib', paths)[0]!.token, '@src/lib/');
+		const file = mentionItems('file', 'b', paths)[0]!;
+		assert.strictEqual(file.notation, '@src/lib/b.ts', 'the notation is display text');
+		assert.deepStrictEqual(file.reference, { kind: 'file', path: 'src/lib/b.ts' }, 'the pick is structured');
+		const folder = mentionItems('folder', 'lib', paths)[0]!;
+		assert.strictEqual(folder.notation, '@src/lib/', 'a folder shows its trailing slash');
+		assert.deepStrictEqual(folder.reference, { kind: 'folder', path: 'src/lib' }, 'the request carries no slash');
 	});
 
 	test('the picker cache lists files and folders under the session root', async () => {
@@ -8810,66 +8963,153 @@ suite('Explicit references', () => {
 		}
 	});
 
-	test('references resolve files, ranges and folders into typed attachments', async () => {
+	test('explicit picks resolve files, clamped ranges and folders into typed attachments', async () => {
 		const kernel = await createTestKernel();
 		const root = mkdtempSync(join(tmpdir(), 'comonad-references-'));
 		try {
 			mkdirSync(join(root, 'src'));
-			writeFileSync(join(root, 'src', 'a.ts'), 'line one\nline two\nline three\n');
+			writeFileSync(join(root, 'src', 'a.ts'), 'line one\nline two\nline three');
 			writeFileSync(join(root, 'src', 'b.ts'), 'b\n');
 			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
-			const result = await kernel.ctx.references.resolve('see @src/a.ts:2-3 and @src/ and @missing.ts', scope, new AbortController().signal);
-			const file = result.attachments.find((part) => part.kind === 'text' && part.source.path === 'src/a.ts');
+			const requests: ReferenceRequest[] = [
+				{ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 99 } },
+				{ kind: 'folder', path: 'src' },
+				{ kind: 'file', path: 'missing.ts' },
+			];
+			const result = await kernel.ctx.references.resolveAll(requests, scope, new AbortController().signal);
+			const file = result.attachments.find((part) => part.kind === 'text' && part.form === 'file' && part.source.path === 'src/a.ts');
 			assert.ok(file?.kind === 'text', 'the file is a text attachment');
-			assert.deepStrictEqual(file.source.range, { start: 2, end: 3, unit: 'line' });
+			assert.deepStrictEqual(file.source.range, { start: 2, end: 3, unit: 'line' }, 'the lines actually read');
+			assert.deepStrictEqual(
+				file.source.request,
+				{ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 99 } },
+				'the pick stays separate from the result',
+			);
 			assert.ok(file.text.includes('2\tline two\n3\tline three'), file.text);
 			const folder = result.attachments.find((part) => part.kind === 'text' && part.form === 'folder');
 			assert.ok(folder?.kind === 'text' && folder.text.includes('a.ts') && folder.text.includes('b.ts'));
+			assert.deepStrictEqual(folder.source.request, { kind: 'folder', path: 'src' });
+			assert.strictEqual(folder.source.path, 'src/', 'a folder result names the folder by its slash');
 			const error = result.attachments.find((part) => part.kind === 'text' && part.form === 'error');
-			assert.ok(error, 'the missing file is reported, not thrown');
-			assert.strictEqual(result.errors?.length, 1);
+			assert.ok(error?.kind === 'text', 'the missing file is reported, not thrown');
+			assert.match(error.text, /missing\.ts/, 'the note names the pick');
+			assert.ok(!error.text.includes(root), 'the note never carries the absolute path');
+			assert.deepStrictEqual(result.errors, [{ token: '@missing.ts', message: 'ENOENT' }]);
+			assert.strictEqual(result.notices, undefined);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 			await kernel.dispose();
 		}
 	});
 
-	test('a plan placeholder inside code resolves nothing, while a real reference still does', async () => {
+	test('a pasted log with @ names in it resolves nothing and says nothing', async () => {
 		const kernel = await createTestKernel();
-		const root = mkdtempSync(join(tmpdir(), 'comonad-code-ref-'));
 		try {
-			writeFileSync(join(root, 'note.md'), 'note\n');
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
-			const citation = await kernel.ctx.references.resolve(
-				'不新增 `bibliography.bib` 条目，不写 `[@...]` 引用。',
-				scope,
-				new AbortController().signal,
-			);
-			assert.strictEqual(citation.errors, undefined);
-			assert.deepStrictEqual(citation.attachments, []);
-			const mixed = await kernel.ctx.references.resolve('`[@...]` and @note.md', scope, new AbortController().signal);
-			assert.strictEqual(mixed.errors, undefined);
+			// The original bug: a plain npm log was scanned for `@tokens`, so every package name in it
+			// was read, reported as missing and noted. Prose is prose: only a picked item is a reference.
+			const log = Array.from(
+				{ length: 48 },
+				(_unused, index) => `npm error ${index}: node_modules/@cordisjs/plugin-timer @types/node@24.0.0 @comonad/model — install failed`,
+			).join('\n');
+			assert.ok(log.length > 3_000, 'the shape of the reported paste');
+			const notices: string[] = [];
+			kernel.ctx.on('agent/notice', (_ref, text) => notices.push(text));
+			let seen: Message[] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					seen = request.messages;
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const result = await kernel.ctx.agent.runTurn({ text: log, references: [], surface: 'test' });
+			assert.strictEqual(result.text, 'ok');
+			const transcript = kernel.ctx.sessions.require(result.sessionId).transcript;
+			const prompt = transcript.find((message) => message.role === 'user');
+			assert.strictEqual(prompt?.content, log, 'the log is the prompt, verbatim');
+			assert.strictEqual(prompt?.attachments, undefined, 'nothing was attached');
 			assert.ok(
-				mixed.attachments.some((part) => part.kind === 'text' && part.source.path === 'note.md'),
-				'a reference outside the code span still resolves',
+				!transcript.some((message) => message.attachments?.some((part) => part.origin === 'reference')),
+				'not one package name became a reference',
 			);
+			assert.deepStrictEqual(notices, [], 'no pick, no notice');
+			const wire = seen.find((message) => message.role === 'user');
+			assert.ok(wire);
+			assert.strictEqual(userText(wire), log, 'the wire body is the log alone');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a failed absolute pick reports its name, never the absolute path', async () => {
+		const kernel = await createTestKernel();
+		const root = mkdtempSync(join(tmpdir(), 'comonad-abs-ref-'));
+		try {
+			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const absolute = join(root, 'ghost.ts');
+			const result = await kernel.ctx.references.resolveAll([{ kind: 'file', path: absolute }], scope, new AbortController().signal);
+			const error = result.attachments.find((part) => part.kind === 'text' && part.form === 'error');
+			assert.ok(error?.kind === 'text');
+			assert.ok(!error.text.includes(root), 'the prompt line never carries an absolute path');
+			assert.match(error.text, /ghost\.ts/);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 			await kernel.dispose();
 		}
 	});
 
-	test('an image reference becomes an image attachment, not text', async () => {
+	test('a denied pick names the sandbox reason and never its path', async () => {
+		const kernel = await createTestKernel();
+		const root = mkdtempSync(join(tmpdir(), 'comonad-denied-ref-'));
+		const outside = mkdtempSync(join(tmpdir(), 'comonad-denied-outside-'));
+		try {
+			const secret = join(outside, 'secret.txt');
+			writeFileSync(secret, 'secret\n');
+			const scope = { workingDirectory: root, sandboxMode: 'workspace-read' as const, denyReadPaths: [] };
+			const result = await kernel.ctx.references.resolveAll([{ kind: 'file', path: secret }], scope, new AbortController().signal);
+			assert.deepStrictEqual(result.errors, [{ token: '@secret.txt', message: 'outside the workspace' }]);
+			const error = result.attachments.find((part) => part.kind === 'text' && part.form === 'error');
+			assert.ok(error?.kind === 'text');
+			assert.ok(!error.text.includes(outside), 'neither the reason nor the note carries the denied path');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+			await kernel.dispose();
+		}
+	});
+
+	test('a tool reading a whole path still receives the body', async () => {
+		const kernel = await createTestKernel();
+		const root = mkdtempSync(join(tmpdir(), 'comonad-tool-read-'));
+		try {
+			writeFileSync(join(root, 'note.txt'), 'body line\n');
+			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const result = await kernel.ctx.references.resolvePath('note.txt', scope, new AbortController().signal);
+			const part = result.attachments[0];
+			assert.ok(part?.kind === 'text');
+			assert.strictEqual(part.form, 'file', 'a tool read is content, not a source reference');
+			assert.ok(part.text.includes('body line'));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			await kernel.dispose();
+		}
+	});
+
+	test('an image pick becomes an image attachment, not text', async () => {
 		const kernel = await createTestKernel();
 		const root = mkdtempSync(join(tmpdir(), 'comonad-image-ref-'));
 		try {
 			writeFileSync(join(root, 'pic.png'), pngOf(3, 2));
 			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
-			const result = await kernel.ctx.references.resolve('@pic.png', scope, new AbortController().signal);
+			const request: ReferenceRequest = { kind: 'file', path: 'pic.png' };
+			const result = await kernel.ctx.references.resolveAll([request], scope, new AbortController().signal);
 			const image = result.attachments[0];
 			assert.ok(image?.kind === 'image', 'the image is not decoded as text');
 			assert.strictEqual(image.mime, 'image/png');
 			assert.deepStrictEqual([image.width, image.height], [3, 2]);
+			assert.deepStrictEqual(image.source?.request, request, 'the pick outlives the read');
+			assert.strictEqual(image.source?.path, 'pic.png', 'a stored image keeps its workspace path');
+			assert.deepStrictEqual(referenceOfAttachment(image), { kind: 'file', path: 'pic.png' });
 			assert.ok(kernel.ctx.attachments.read(image.id)?.data.equals(pngOf(3, 2)));
 		} finally {
 			rmSync(root, { recursive: true, force: true });
@@ -8896,7 +9136,7 @@ suite('Explicit references', () => {
 		assert.ok(framed.startsWith('Reference '), 'the frame is not an XML tag the body can close');
 	});
 
-	test('native references use the same workspace guard as @ tokens', async () => {
+	test('native references use the same workspace guard as explicit picks', async () => {
 		const kernel = await createTestKernel();
 		const root = mkdtempSync(join(tmpdir(), 'comonad-native-refs-'));
 		const outside = mkdtempSync(join(tmpdir(), 'comonad-outside-'));
@@ -8905,7 +9145,7 @@ suite('Explicit references', () => {
 			writeFileSync(join(outside, 'outside.txt'), 'SECRET CONTENT');
 			const scope = { workingDirectory: root, sandboxMode: 'workspace-read' as const, denyReadPaths: [] };
 			const inside = await kernel.ctx.references.resolveUris([{ scheme: 'file', fsPath: join(root, 'inside.txt') }], scope, new AbortController().signal);
-			assert.ok(inside.attachments[0]?.kind === 'text' && inside.attachments[0].text.includes('inside'));
+			assert.ok(inside.attachments[0]?.kind === 'text' && inside.attachments[0].form === 'source' && inside.attachments[0].text.includes('inside.txt'));
 			const denied = await kernel.ctx.references.resolveUris([{ scheme: 'file', fsPath: join(outside, 'outside.txt') }], scope, new AbortController().signal);
 			assert.strictEqual(denied.errors?.length, 1);
 			assert.ok(!denied.attachments.some((part) => part.kind === 'text' && part.text.includes('SECRET CONTENT')));
@@ -8916,19 +9156,7 @@ suite('Explicit references', () => {
 		}
 	});
 
-	test('a prompt without references or without a workspace resolves to nothing', async () => {
-		const kernel = await createTestKernel();
-		try {
-			const empty = { workingDirectory: '', sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
-			assert.deepStrictEqual((await kernel.ctx.references.resolve('see @src/a.ts', empty, new AbortController().signal)).attachments, []);
-			const workspace = { ...empty, workingDirectory: tmpdir() };
-			assert.deepStrictEqual((await kernel.ctx.references.resolve('no references here', workspace, new AbortController().signal)).attachments, []);
-		} finally {
-			await kernel.dispose();
-		}
-	});
-
-	test('the agent seeds references into the user message, not the system prompt', async () => {
+	test('a prompt that is only a file pick carries its source, not its body', async () => {
 		const kernel = await createTestKernel();
 		try {
 			writeFileSync(join(kernel.host.workspace(), 'note.txt'), 'note body\n');
@@ -8940,47 +9168,206 @@ suite('Explicit references', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			await kernel.ctx.agent.runTurn({ text: 'read @note.txt', surface: 'test' });
-			const user = seen.find((message) => message.role === 'user');
-			const reference = user?.attachments?.find((part) => part.kind === 'text');
-			assert.ok(reference?.kind === 'text' && reference.text.includes('note body'));
+			const result = await kernel.ctx.agent.runTurn({ text: '', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
+			assert.strictEqual(result.text, 'ok');
+			const session = kernel.ctx.sessions.require(result.sessionId);
+			assert.strictEqual(session.title, 'Reference prompt', 'an empty prompt with a pick still gets a title');
+			const prompt = session.transcript.find((message) => message.role === 'user');
+			assert.strictEqual(prompt?.content, '', 'the text stays empty; the pick is the message');
+			const reference = prompt?.attachments?.[0];
+			assert.ok(reference?.kind === 'text' && reference.origin === 'reference');
+			assert.strictEqual(reference.form, 'source', 'a bare @file is a source reference');
+			assert.deepStrictEqual(reference.source.request, { kind: 'file', path: 'note.txt' });
+			assert.strictEqual(reference.source.range, undefined, 'a whole-file pick reads no lines');
+			assert.match(reference.text, /note\.txt · 1 line — contents not attached/);
+			assert.ok(!reference.text.includes('note body'), 'the body is not attached');
+			// The model gets one metadata line, and the body is never empty.
+			const wire = seen.find((message) => message.role === 'user');
+			assert.ok(wire);
+			const body = userText(wire);
+			assert.strictEqual(body, 'Reference source: note.txt · 1 line — contents not attached');
+			// A real reply is recorded, so the guest never has to draw "(no reply)".
+			assert.ok(session.transcript.some((message) => message.role === 'assistant' && message.content === 'ok'));
+			assert.deepStrictEqual(turnsOf(session.transcript).map((turn) => turn.promptAttachments?.length), [1], 'one turn, one pick');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a ranged pick still carries the lines it names', async () => {
+		const kernel = await createTestKernel();
+		try {
+			writeFileSync(join(kernel.host.workspace(), 'note.txt'), 'one\ntwo\nthree\n');
+			let seen: Message[] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					seen = request.messages;
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const result = await kernel.ctx.agent.runTurn({
+				text: 'look',
+				references: [{ kind: 'file', path: 'note.txt', range: { start: 2, end: 3 } }],
+				surface: 'test',
+			});
+			const prompt = kernel.ctx.sessions.require(result.sessionId).transcript.find((message) => message.role === 'user');
+			const reference = prompt?.attachments?.[0];
+			assert.ok(reference?.kind === 'text');
+			assert.strictEqual(reference.form, 'file');
+			assert.deepStrictEqual(reference.source.range, { start: 2, end: 3, unit: 'line' });
+			assert.ok(reference.text.includes('2\ttwo') && reference.text.includes('3\tthree'));
+			const body = userText(seen.find((message) => message.role === 'user')!);
+			assert.ok(body.startsWith('look\n\nReference '), 'the body precedes the framed lines');
+			assert.ok(body.includes('2\ttwo'));
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('an edit that keeps its pick reuses the snapshot and never reads the file again', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const note = join(kernel.host.workspace(), 'note.txt');
+			writeFileSync(note, 'first version\n');
+			const notices: string[] = [];
+			kernel.ctx.on('agent/notice', (_ref, text) => notices.push(text));
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat() {
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const request: ReferenceRequest = { kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } };
+			const first = await kernel.ctx.agent.runTurn({ text: 'read it', references: [request], surface: 'test' });
+			const session = kernel.ctx.sessions.require(first.sessionId);
+			const promptAt = turnsOf(session.transcript)[0]!.promptAt!;
+			const before = session.transcript[promptAt]!.attachments![0]!;
+			assert.ok(before.kind === 'text' && before.text.includes('first version'));
+
+			// The file is gone: only a reuse of the stored part can keep the prompt's context.
+			rmSync(note);
+			const edited = await kernel.ctx.agent.runTurn({
+				text: 'read it again',
+				references: [request],
+				sessionId: first.sessionId,
+				rewriteAt: promptAt,
+				surface: 'test',
+			});
+			assert.strictEqual(edited.text, 'ok');
+			const after = kernel.ctx.sessions.require(first.sessionId).transcript[promptAt]!.attachments!;
+			assert.deepStrictEqual(after, [before], 'the stored snapshot, not a second read');
+			assert.ok(!after.some((part) => part.kind === 'text' && part.form === 'error'), 'nothing was read, so nothing failed');
+			assert.deepStrictEqual(notices, [], 'a reuse is silent');
+			assert.deepStrictEqual(turnsOf(kernel.ctx.sessions.require(first.sessionId).transcript).map((turn) => turn.prompt), ['read it again']);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('an empty edit still runs when it keeps a stored reference', async () => {
+		const kernel = await createTestKernel();
+		try {
+			writeFileSync(join(kernel.host.workspace(), 'note.txt'), 'kept\n');
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat() {
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const request: ReferenceRequest = { kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } };
+			const first = await kernel.ctx.agent.runTurn({ text: 'read it', references: [request], surface: 'test' });
+			const session = kernel.ctx.sessions.require(first.sessionId);
+			const promptAt = turnsOf(session.transcript)[0]!.promptAt!;
+			// The webview sends no set for a list it could not rebuild; the empty box must still run,
+			// or a locked reference list could never be resent.
+			const edited = await kernel.ctx.agent.runTurn({
+				text: '',
+				references: undefined,
+				sessionId: first.sessionId,
+				rewriteAt: promptAt,
+				surface: 'test',
+			});
+			assert.strictEqual(edited.text, 'ok');
+			const prompt = kernel.ctx.sessions.require(first.sessionId).transcript[promptAt]!;
+			assert.strictEqual(prompt.content, '');
 			assert.ok(
-				seen.filter((message) => message.role === 'system').every((message) => !message.content.includes('note body')),
-				'the reference body is not in the system prompt',
+				prompt.attachments?.some((part) => part.origin === 'reference' && part.source?.path === 'note.txt'),
+				'the stored reference survives an empty edit',
 			);
 		} finally {
 			await kernel.dispose();
 		}
 	});
 
-	test('a resolved reference is a snapshot: later turns do not re-read the file', async () => {
+	test('a pre-upgrade part is reused when its rebuilt pick is resent', async () => {
 		const kernel = await createTestKernel();
 		try {
-			const note = join(kernel.host.workspace(), 'note.txt');
-			writeFileSync(note, 'first version\n');
-			const requests: Message[][] = [];
 			useFakeModel(kernel, {
 				name: 'test',
-				async chat(request) {
-					requests.push(request.messages);
+				async chat() {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const first = await kernel.ctx.agent.runTurn({ text: 'read @note.txt', surface: 'test' });
-			writeFileSync(note, 'second version\n');
-			await kernel.ctx.agent.runTurn({ text: 'again', surface: 'test' });
-			const firstPrompt = requests[1]?.find((message) => message.role === 'user');
-			const reference = firstPrompt?.attachments?.find((part) => part.kind === 'text');
-			assert.ok(reference?.kind === 'text' && reference.text.includes('first version'));
-			assert.ok(!reference.text.includes('second version'), 'the snapshot does not silently follow the file');
-			const stored = kernel.ctx.sessions.require(first.sessionId).transcript[0]?.attachments?.[0];
-			assert.ok(stored?.kind === 'text' && stored.text.includes('first version'));
+			// A message stored before picks were recorded: the part has no `source.request`.
+			const legacy: AttachmentPart = {
+				kind: 'text',
+				origin: 'reference',
+				form: 'file',
+				source: { path: 'legacy.txt', hash: '0123456789abcdef' },
+				text: '1\told snapshot\n',
+			};
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			session.transcript = [
+				{ role: 'user', content: 'read it', attachments: [legacy], at: Date.now() },
+				{ role: 'assistant', content: 'ok', at: Date.now() },
+			];
+			kernel.ctx.sessions.save(session);
+			const edited = await kernel.ctx.agent.runTurn({
+				text: 'read it again',
+				references: [{ kind: 'file', path: 'legacy.txt' }],
+				sessionId: session.id,
+				rewriteAt: 0,
+				surface: 'test',
+			});
+			assert.strictEqual(edited.text, 'ok');
+			const after = kernel.ctx.sessions.require(session.id).transcript[0]!.attachments!;
+			assert.deepStrictEqual(after, [legacy], 'the rebuilt pick reuses the old part instead of reading a missing file');
+			assert.ok(after[0]!.kind === 'text' && after[0]!.text.includes('old snapshot'));
 		} finally {
 			await kernel.dispose();
 		}
 	});
 
-	test('a blocked prompt never resolves references', async () => {
+	test('reference spans survive the session round trip and replay', async () => {
+		const kernel = await createTestKernel();
+		try {
+			writeFileSync(join(kernel.host.workspace(), 'note.txt'), 'body\n');
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat() {
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const request: ReferenceRequest = { kind: 'file', path: 'note.txt' };
+			const text = 'look at @note.txt';
+			const at = text.indexOf('@note.txt');
+			const span = { start: at, end: at + '@note.txt'.length, request };
+			const result = await kernel.ctx.agent.runTurn({ text, references: [request], referenceSpans: [span], surface: 'test' });
+			// require() reads the session back from disk, so this is the sanitized round trip.
+			const stored = kernel.ctx.sessions.require(result.sessionId);
+			const prompt = stored.transcript.find((message) => message.role === 'user');
+			assert.deepStrictEqual(prompt?.referenceSpans, [span]);
+			assert.strictEqual(prompt?.content.slice(span.start, span.end), '@note.txt');
+			const replay = kernel.ctx.sessions.replayLast(result.sessionId);
+			assert.deepStrictEqual(replay.referenceSpans, [span], 'a replay brings the pills back');
+			assert.deepStrictEqual(replay.attachments, prompt?.attachments);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a blocked prompt never resolves its picks', async () => {
 		const kernel = await createTestKernel();
 		try {
 			writeFileSync(join(kernel.host.workspace(), 'note.txt'), 'x');
@@ -8997,9 +9384,9 @@ suite('Explicit references', () => {
 				},
 				resolve: async () => [],
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'read @note.txt', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ text: 'read it', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
 			assert.match(result.text, /Blocked by hook/);
-			assert.strictEqual(claimed, false);
+			assert.strictEqual(claimed, false, 'a pick is read only after the hook allowed the turn');
 		} finally {
 			await kernel.dispose();
 		}
@@ -9023,8 +9410,39 @@ suite('Explicit references', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'read @note.txt', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ text: 'read it', references: [{ kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } }], surface: 'test' });
+			assert.strictEqual(result.text, 'ok', 'a broken resolver is logged, not thrown at the user');
+			const prompt = kernel.ctx.sessions.require(result.sessionId).transcript.find((message) => message.role === 'user');
+			assert.ok(prompt?.attachments?.some((part) => part.kind === 'text' && part.form === 'error'), 'the failed pick is reported, not silently dropped');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a stored reference with no request survives an edit that names no set', async () => {
+		const kernel = await createTestKernel();
+		try {
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat() {
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'legacy');
+			// Saved before picks were kept: the part names a path but carries no `source.request`.
+			const legacy: AttachmentPart = { kind: 'text', origin: 'reference', form: 'file', source: { path: 'old.txt' }, text: 'old body' };
+			session.transcript = [
+				{ role: 'user', content: 'old prompt', attachments: [legacy] },
+				{ role: 'assistant', content: 'old reply' },
+			] as Message[];
+			kernel.ctx.sessions.save(session);
+			assert.strictEqual(legacy.source.request, undefined);
+			assert.deepStrictEqual(referenceOfAttachment(legacy), { kind: 'file', path: 'old.txt' }, 'the reader can still name it');
+			const result = await kernel.ctx.agent.runTurn({ text: 'edited prompt', sessionId: session.id, rewriteAt: 0, references: undefined, surface: 'test' });
 			assert.strictEqual(result.text, 'ok');
+			const edited = kernel.ctx.sessions.require(session.id).transcript[0]!;
+			assert.strictEqual(edited.content, 'edited prompt');
+			assert.deepStrictEqual(edited.attachments, [legacy], 'a set the surface cannot name keeps what the session stored');
 		} finally {
 			await kernel.dispose();
 		}
@@ -9070,23 +9488,40 @@ suite('Explicit references', () => {
 		}
 	});
 
-	test('the chat document has a picker for references and slash commands', () => {
-		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.css'), 'utf8');
-		const js = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.js'), 'utf8');
+	test('the chat document carries the picker, the inline composer and the send payload', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		assert.ok(panel.includes('id="mention"'), 'the picker is in the document');
 		assert.ok(panel.includes('commands: ctx.commands.suggestions()'), 'the state carries the command menu');
-		assert.ok(css.includes('.mention-menu') && css.includes('.ref-token'));
-		assert.ok(js.includes('mentionQuery') && js.includes('mentionResults') && js.includes('compositionstart'));
+		assert.ok(css.includes('.mention-menu') && css.includes('.composer-input') && css.includes('.cm-ref-pill'));
+		assert.ok(js.includes('mentionQuery') && js.includes('mentionResults') && js.includes('mention.composing'), 'an IME commit defers the picker');
+		assert.ok(js.includes('function applyQuery(query)') && js.includes("query.kind === 'command'"), 'the composer reports the query; the guest opens the menu');
 		assert.ok(js.includes('function commandRows(') && js.includes("mention.mode === 'command'"), 'the picker completes commands');
-		assert.ok(js.includes("event.data === '/'"), 'a slash opens it at the start of the prompt');
-		assert.ok(js.includes("event.data === '＠'"), 'a full-width at sign opens the picker');
 		assert.ok(js.includes('function halfWidth('), 'a Chinese IME query is folded to half width');
 		assert.ok(js.includes('MENTION_QUERY_END'), 'prose punctuation ends the picker query');
-		assert.ok(js.includes('compositionend'), 'an IME commit refreshes the picker');
+		// A pick is a pill inside the prompt: the composer owns the notation and its span, and the
+		// guest sends the structured requests beside the text.
+		assert.ok(js.includes('const MAX_COMPOSER_REFS = 20'));
+		assert.ok(js.includes('function insertComposerReference(') && js.includes('composer.insertReference('));
+		assert.ok(js.includes('function spansFromReferences('), 'a host that could not measure the spans still gets pills');
+		assert.ok(js.includes('composer.setDocument('), 'a draft or a refusal hands the document back');
+		assert.ok(js.includes("case 'addReference':"), 'the host hands a pick over as a request');
+		assert.ok(
+			js.includes("vscode.postMessage({ type: 'send', text, references, referenceSpans: spans, attachments });"),
+			'the payload carries the requests and where their pills sit',
+		);
+		assert.ok(js.includes('pendingSend = { text, spans, sentImages, sentPastes };'), 'a pending send remembers the pills');
+		assert.ok(
+			js.includes('if (!text && !composerImages.length && !composerPastes.length && !references.length) {'),
+			'a message may be references only',
+		);
+		assert.ok(!js.includes('composerRefs') && !js.includes('ref-token'), 'nothing paints a chip row or a token into the prompt');
+		assert.ok(js.includes("part.form === 'source'"), 'a source reference still opens its file');
 	});
 
-	test('a long prompt folds, keeps its state, and code spans do not paint chips', () => {
+	test('a long prompt folds, keeps its state, and its body paints only the pills it was given', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
@@ -9096,8 +9531,34 @@ suite('Explicit references', () => {
 		assert.ok(js.includes("classList.toggle('collapsed'"), 'the bubble carries the folded state');
 		assert.ok(js.includes('prompt-body'), 'only the prompt text is clamped');
 		assert.ok(css.includes('.msg.user .bubble.collapsed .prompt-body') && css.includes('.msg-actions .act.text'));
-		assert.ok(js.includes('function codeRanges(') && js.includes('function inlineCodeRanges('));
-		assert.ok(js.includes('codeRanges(source)'), 'the prompt chip painter skips code');
+		// The prompt body is the stored text with its pills painted: an `@` the reader typed is prose,
+		// a pick is a pill — the renderer is handed the spans, not a token grammar.
+		const render = promptRenderer(js);
+		const text = '把 @src/a.ts:2-3 改成 @b.ts';
+		const request: ReferenceRequest = { kind: 'file', path: 'src/a.ts', range: { start: 2, end: 3 } };
+		const noteRequest: ReferenceRequest = { kind: 'file', path: 'b.ts' };
+		const at = text.indexOf('@src/a.ts:2-3');
+		const html = render(text, [{ start: at, end: at + '@src/a.ts:2-3'.length, request }]);
+		assert.ok(html.includes('data-ref-path="src/a.ts"') && html.includes('data-ref-start="2" data-ref-end="3"'), 'a file pick opens the lines it read');
+		assert.ok(html.includes(' 改成 @b.ts'), 'the slices are exact, not searched');
+		assert.ok(html.includes('data-ref-key="file|src/a.ts|2-3|"'), 'the pill carries the pick it stands for');
+		// Without spans nothing is a pill: a prompt written before pills existed is plain text.
+		assert.strictEqual(render(text), '把 @src/a.ts:2-3 改成 @b.ts');
+		assert.ok(!render(text, []).includes('ref-inline'));
+		// A second pick paints at its own span without disturbing the first.
+		const second = text.indexOf('@b.ts');
+		const both = render(text, [
+			{ start: at, end: at + '@src/a.ts:2-3'.length, request },
+			{ start: second, end: second + '@b.ts'.length, request: noteRequest },
+		]);
+		assert.ok(both.includes('data-ref-path="src/a.ts"') && both.endsWith('@b.ts</span>'));
+		assert.ok(
+			js.includes('function promptChipViews(') && js.includes('!view.request || !covered.has(referenceKey(view.request))'),
+			'an attachment no pill covers is still drawn as a chip',
+		);
+		assert.ok(js.includes('function referenceChip(') && js.includes('box.appendChild(referenceChip(view, turn))'));
+		// A span that does not fit its text loses its pill, never the text.
+		assert.strictEqual(render('short', [{ start: 0, end: 99, request: noteRequest }]), 'short');
 		assert.ok(js.includes("className = 'muted no-reply'"), 'the empty reply is marked');
 		assert.ok(js.includes("querySelector('.no-reply')"), 'a real step clears it');
 	});
@@ -9153,31 +9614,39 @@ suite('Explicit references', () => {
 		assert.ok(css.includes('#environment'), 'and it is styled');
 	});
 
-	test('a reference chip and an inline token open their source', () => {
+	test('a reference chip carries its pick, and a click opens the lines it read', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		const chips = js.slice(js.indexOf('function referenceChips'), js.indexOf('function renderPromptAttachments'));
-		for (const needle of ["dataset.refPath", "dataset.pasteTurn", "part.origin === 'reference'", 'part.text.slice(0, 2_000)']) {
+		const chips = js.slice(js.indexOf('function referenceChip('), js.indexOf('function renderPromptAttachments'));
+		for (const needle of ['dataset.refPath', 'dataset.pasteTurn', "first.origin === 'reference'", 'text.slice(0, 2_000)']) {
 			assert.ok(chips.includes(needle), needle);
 		}
-		assert.ok(js.includes('class="ref-token" role="link" tabindex="0"'), 'inline tokens are focusable links');
+		// One pick, one chip: the parts are grouped by the request they carry, and a part stored
+		// before picks were kept keeps a chip of its own.
+		const views = js.slice(js.indexOf('function referenceViews('), js.indexOf('function referenceChip('));
+		assert.ok(views.includes('part.source && part.source.request'), 'the chip reads the stored pick');
+		assert.ok(views.includes('referenceKey(request)') && views.includes('group.parts.push(part)'), 'one request, one chip');
+		assert.ok(views.includes('referenceIsValid(request)'), 'a mangled request becomes its own chip');
+		assert.ok(!js.includes('ref-token'), 'the body no longer paints clickable tokens');
 		assert.ok(js.includes("type: 'openReference'") && js.includes("type: 'openPastedText'"), 'both chip kinds ask the host');
-		assert.ok(js.includes('function openReference') && js.includes('function referenceKey'), 'click and keyboard share one activation');
-		assert.ok(css.includes('.msg.user .ref[data-ref-path]') && css.includes('.ref-token[role="link"]'));
-		assert.ok(css.includes('cursor: pointer') && css.includes(':focus-visible'));
+		assert.ok(js.includes('function openReference'), 'click and keyboard share one activation');
+		assert.ok(css.includes('.msg.user .ref[data-ref-path]') && css.includes(':focus-visible'));
+		assert.ok(css.includes('cursor: pointer'));
 		for (const needle of [
 			"case 'openReference'",
 			"case 'openPastedText'",
 			'PASTE_SCHEME',
 			'registerTextDocumentContentProvider',
-			'parseReferences',
+			'asReferenceRequests',
+			"type: 'addReference'",
 			'clampLineRange',
 			'InCenterIfOutsideViewport',
 		]) {
 			assert.ok(panel.includes(needle), needle);
 		}
+		assert.ok(!panel.includes('parseReferences') && !panel.includes('referenceFromToken'), 'the host never parses prose');
 		assert.match(panel, /guardPath\(workspace, target\.path/, 'the path is guarded before opening');
 	});
 });
@@ -9227,14 +9696,14 @@ suite('Markdown math plugin', () => {
 			const scripts = [...document.matchAll(/<script nonce="[^"]*" src="([^"]+)"/g)].map((match) =>
 				basename(decodeURIComponent(match[1]!)),
 			);
-			assert.deepStrictEqual(scripts, ['math.js', 'markdown.js', 'chat.js'], 'hooks and the renderer load before the chat script');
+			assert.deepStrictEqual(scripts, ['math.js', 'composer.js', 'markdown.js', 'chat.js'], 'the editor, hooks and renderer load before the chat script');
 			const styles = [...document.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((match) =>
 				basename(decodeURIComponent(match[1]!)),
 			);
 			assert.deepStrictEqual(styles, ['chat.css', 'katex.min.css', 'math.css']);
 			assert.match(document, /font-src [^;]+;/, 'KaTeX may load its fonts');
 			const plain = chatDocument(panel.webview, vscode.Uri.file(root));
-			assert.strictEqual([...plain.matchAll(/<script nonce="[^"]*" src="/g)].length, 2, 'the renderer and the chat script, even with no contribution');
+			assert.strictEqual([...plain.matchAll(/<script nonce="[^"]*" src="/g)].length, 3, 'the editor, the renderer and the chat script, even with no contribution');
 		} finally {
 			panel.dispose();
 		}
@@ -9807,7 +10276,7 @@ suite('Images', () => {
 		assert.strictEqual(asImageAttachment(null), undefined);
 	});
 
-	test('a pasted block becomes a named user note, before the instruction', () => {
+	test('a pasted block becomes a named user note, after the instruction', () => {
 		const pasted = asPastedTextAttachment({ kind: 'text', name: '  Pasted\n text 1 ', text: 'first line\nsecond' });
 		assert.deepStrictEqual(pasted.part, {
 			kind: 'text',
@@ -9818,10 +10287,10 @@ suite('Images', () => {
 			text: 'first line\nsecond',
 		});
 		assert.strictEqual(pasted.clipped, undefined);
-		// The model reads the block as prose, ahead of the prompt it belongs to.
+		// The model reads the instruction first, then the block as its attached material.
 		assert.strictEqual(renderAttachments([pasted.part!]), 'first line\nsecond');
 		const wire = toOpenAiMessages([{ role: 'user', content: 'Summarize', attachments: [pasted.part!] }]);
-		assert.strictEqual(wire[0]!.content, 'first line\nsecond\n\nSummarize');
+		assert.strictEqual(wire[0]!.content, 'Summarize\n\nfirst line\nsecond');
 		// What the webview sends is bounded here too, at the size a session can read back.
 		const huge = asPastedTextAttachment({ kind: 'text', name: 'Pasted text 2', text: 'a'.repeat(MAX_PASTED_TEXT_CHARS + 7) });
 		assert.strictEqual(huge.part?.text.length, MAX_PASTED_TEXT_CHARS);
@@ -10078,7 +10547,7 @@ suite('Images', () => {
 	test('the webview carries the image seams', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
-		for (const needle of ["addEventListener('paste'", "addEventListener('drop'", 'data-attachment-id', "type: 'attachment'", 'imageThumbs', 'composerImages']) {
+		for (const needle of ['onPasteText(text)', 'onPasteFiles(files)', 'data-attachment-id', "type: 'attachment'", 'imageThumbs', 'composerImages']) {
 			assert.ok(js.includes(needle), needle);
 		}
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
@@ -10103,7 +10572,85 @@ suite('Images', () => {
 		assert.ok(!readFileSync(join(root, 'src', 'services', 'agent.ts'), 'utf8').includes('Summarizing the conversation'));
 	});
 
-	test('a long paste becomes a chip instead of textarea text', () => {
+	test('the composer holds picks as pills and sends them beside the prompt', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		// The input is the composer bundle's mount: the picks live inside the prompt, not in a row.
+		assert.match(panel, /id="composer-images"[\s\S]{0,400}id="input" class="composer-input"/);
+		assert.ok(!panel.includes('composer-refs'), 'the chip row beside the input is gone');
+		assert.ok(css.includes('.composer-input .cm-editor .cm-ref-pill'), 'a pill is styled in the editor');
+		assert.ok(css.includes('caret-color: var(--vscode-editorCursor-foreground'), 'the caret follows the editor cursor colour');
+		assert.ok(css.includes('display: inline-flex') && css.includes('height: 1.45em'), 'a pill is exactly one line tall');
+		const composerSource = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
+		assert.ok(!composerSource.includes('drawSelection') && !composerSource.includes("verticalAlign: 'bottom'"), 'the native caret and the stylesheet own the line box');
+		assert.match(js, /composerMount\.classList\.add\('composer-input'\)/);
+		assert.ok(js.includes('window.__comonadComposer.create('), 'the guest mounts the editor instead of reading a textarea');
+		// A pick is a pill, never a chip: the query leaves the box and the request goes beside the text.
+		assert.ok(js.includes('function insertComposerReference(') && js.includes('const MAX_COMPOSER_REFS = 20'));
+		assert.ok(
+			js.includes("addNotice('Only ' + MAX_COMPOSER_REFS + ' references can be added to one message.');"),
+			'a message carries at most 20 picks',
+		);
+		assert.ok(js.includes('composer.insertReference(entry.reference, entry.notation);'), 'a pick becomes a pill at the caret');
+		assert.ok(js.includes('composer.replaceQuery(item.notation + suffix);'), 'a command is completed as text');
+		assert.ok(!js.includes('composerRefs') && !js.includes('ref-token'), 'nothing paints a chip row or a token into the prompt');
+		// Send: the document is the prompt and the spans are where its pills sit.
+		const submit = js.slice(js.indexOf('async function submit()'), js.indexOf('function runGeneration'));
+		assert.match(submit, /const text = composer\.getText\(\);/);
+		assert.match(submit, /const spans = composer\.getSpans\(\);/);
+		assert.match(submit, /const references = composer\.getReferences\(\);/);
+		assert.match(submit, /!composerImages\.length && !composerPastes\.length && !references\.length/, 'a message may be references only');
+		assert.match(submit, /pendingSend = \{ text, spans, sentImages, sentPastes \};/, 'the pending send remembers the pills it sent');
+		assert.match(submit, /type: 'send', text, references, referenceSpans: spans, attachments/);
+		const accept = js.slice(js.indexOf('function acceptPendingSend('), js.indexOf('function refusePendingSend('));
+		assert.match(accept, /composer\.getText\(\) === pendingSend\.text/, 'a prompt edited while the host accepted it is not cleared');
+		assert.match(accept, /composer\.clear\(\)/);
+		const refuse = js.slice(js.indexOf('function refusePendingSend('), js.indexOf('async function submit()'));
+		assert.match(refuse, /composer\.setDocument\(text, spans\);/, 'a refusal hands the text and its pills back');
+		// Edit: the stored spans put every pick back where the composer wrote it, and the host validates
+		// the document it gets.
+		assert.ok(js.includes('referencesOfAttachments(turn.promptAttachments)'), 'an edited prompt rebuilds its chips');
+		assert.ok(js.includes('const spans = promptSpansOf(turn);'), 'and its pills from the stored spans');
+		assert.ok(js.includes('const references = legacy ? undefined : editComposer.getReferences();'), 'a list the editor cannot rebuild is left to the host');
+		assert.match(js, /type: 'editPrompt', turn: turn\.index, text, restoreFiles, references, referenceSpans/);
+		assert.ok(panel.includes('const references = asReferenceRequests(message.references);'), 'the host validates the picks it was sent');
+		assert.ok(
+			panel.includes('message.references === undefined ? undefined : asReferenceRequests(message.references)'),
+			'an edit that cannot rebuild its picks keeps the stored set instead of clearing it',
+		);
+		assert.ok(panel.includes("asReferenceSpans(trimmed.spans, trimmed.text, references, 'ingest')"), 'the host re-checks every pill against the trimmed prompt');
+		assert.ok(
+			panel.includes('all[all.length - 1]!.references = pendingPrompt!.references'),
+			'a resync draws the picks of a prompt whose attachments are still resolving',
+		);
+		assert.ok(
+			panel.includes('This generation type does not use references'),
+			'a generation trigger drops picks with a notice instead of resolving them',
+		);
+		assert.match(
+			js,
+			/case 'attachments':[\s\S]{0,600}?imageThumbs\(live\.turn\.promptAttachments\)/,
+			'a live image pick rebuilds its thumbnail strip when the attachments arrive',
+		);
+		assert.ok(
+			js.includes("!composer.isEmpty() && composer.getText() !== String(message.text || '')"),
+			'a refusal draft never overwrites newer typing',
+		);
+		assert.ok(
+			panel.includes('const kept = spans ? new Set(spans.map((span) => referenceKey(span.request)))'),
+			'an edit redraw hides the parts whose pill was removed',
+		);
+		const composerSrc = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
+		assert.ok(composerSrc.includes('pendingOps') && composerSrc.includes('defer('), 'an IME commit defers a programmatic replacement');
+		// Cmd+L queues a descriptor for the composer, not a token.
+		assert.match(panel, /const reference: ReferenceRequest = \{ kind: 'file', path, range: \{ start, end: Math\.max\(start, end\) \} \}/);
+		assert.ok(panel.includes('pendingReferences.push({ reference, notation })'), 'a pick queued before the composer loads keeps its request');
+		assert.match(panel, /post\(\{ type: 'addReference', reference, notation \}/);
+	});
+
+	test('a long paste becomes a chip instead of composer text', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		assert.ok(js.includes('const PASTE_CHIP_CHARS = 20_000'), 'the chip threshold is explicit');
@@ -10113,44 +10660,32 @@ suite('Images', () => {
 		const pasteCount = /const MAX_COMPOSER_PASTES = (\d+)/.exec(js);
 		assert.strictEqual(Number(pasteCount?.[1]), MAX_PASTED_TEXTS);
 		assert.ok(js.includes('function addPastedText'), 'a block is kept beside the prompt');
-		assert.ok(js.includes("getData('text/plain')"), 'the paste handler reads the plain text');
+		// The editor asks the guest before inserting a paste: a long one becomes a chip there, and only
+		// what the guest declines is written into the document.
+		assert.ok(js.includes('onPasteText(text)') && js.includes('return interceptPastedText(text);'), 'the paste arrives through the host callback');
+		const composerSrc = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
+		assert.ok(composerSrc.includes("getData('text/plain')") && !composerSrc.includes("getData('text/html')"), 'the editor reads plain text only');
 		assert.ok(js.includes("kind: 'text'"), 'the block is sent as a text attachment');
 		assert.ok(js.includes('composerPastes.length = 0'), 'sending clears the pending blocks');
-		assert.ok(js.includes('input.textLength'), 'the resize checks emptiness without copying the value');
-		assert.ok(js.includes('INPUT_MAX_HEIGHT') && js.includes('composerCapped'), 'a capped composer skips insertion measurement');
+		assert.ok(!js.includes('INPUT_MAX_HEIGHT') && !js.includes('composerCapped'), 'the editor caps its own height');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /<textarea id="input"[^>]*spellcheck="false"/, 'the composer runs no spellchecker over a long prompt');
+		assert.ok(panel.includes('data-placeholder=') && !panel.includes('<textarea'), 'the editor runs no spellchecker over a long prompt');
 		assert.ok(panel.includes('id="composer-pastes"'), 'the chip row exists above the input');
 		assert.ok(panel.includes('asPastedTextAttachment'), 'the host validates a pasted block');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.ok(css.includes('.composer-paste'), 'the chip is styled');
 	});
 
-	test('a picture that decodes late keeps a following transcript at the end', () => {
+	test('a new step does not drag a scrolled reader', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
-		assert.ok(
-			js.includes('img.width =') && js.includes('img.height ='),
-			'the thumbnail reserves its box from the header size before the bytes arrive',
-		);
-		assert.ok(js.includes("img.addEventListener('load', () => scroll())"), 'a late decode re-follows the end');
-		assert.ok(js.includes('new ResizeObserver'), 'the footer taking room re-follows the end');
-		assert.ok(js.includes('pinned && grew'), 'scroll anchoring is not read as the reader leaving the end');
-		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
-		assert.match(css, /footer\s*\{[^}]*position:\s*relative/, 'the jump control is anchored above the footer');
-	});
-
-	test('a new step never drags a reader who scrolled away', () => {
-		const root = join(__dirname, '..', '..');
-		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
-		// A tool card and an approval both belong at the end, but neither may force the transcript
-		// there: a reader in an earlier step keeps their place and the Latest button shows the way.
 		assert.match(js, /toolCards\.set\(message\.id, step\);\s*tick\(\);\s*(?:\/\/[^\n]*\s*)*scroll\(\);/);
 		assert.match(js, /messagesEl\.appendChild\(root\);\s*\}\s*(?:\/\/[^\n]*\s*)*scroll\(\);/);
 		// The deliberate jumps stay: a turn the user just sent, and the Latest control they press.
 		assert.match(js, /renderFoot\(turn\);\s*(?:\/\/[^\n]*\s*)*tick\(\);\s*refreshActions\(\);\s*scroll\(true\);/);
 		assert.match(js, /jumpButton\.addEventListener\('click', \(\) => \{\s*pinned = true;\s*scroll\(true\);/);
 	});
+
 
 	test('a tool read keeps its picture behind a chip until asked for', () => {
 		const root = join(__dirname, '..', '..');
@@ -10227,16 +10762,19 @@ suite('PDF documents', () => {
 		denyReadPaths: [] as string[],
 	});
 
-	test('a registered PDF resolver turns a file into page-marked text', async () => {
+	test('a registered PDF resolver turns a pick into page-marked text', async () => {
 		const kernel = await createTestKernel();
 		try {
 			const off = kernel.ctx.references.register(pdfResolver);
 			writeFileSync(join(kernel.host.workspace(), 'doc.pdf'), pdfOf(['Hello one', 'Hello two']));
-			const result = await kernel.ctx.references.resolve('@doc.pdf', scopeOf(kernel), new AbortController().signal);
+			const request: ReferenceRequest = { kind: 'file', path: 'doc.pdf' };
+			const result = await kernel.ctx.references.resolveAll([request], scopeOf(kernel), new AbortController().signal);
 			const document = result.attachments.find((part) => part.kind === 'document');
 			assert.ok(document?.kind === 'document');
 			assert.strictEqual(document.pageCount, 2);
-			assert.deepStrictEqual(document.pages, { start: 1, end: 2, unit: 'page' });
+			assert.deepStrictEqual(document.pages, { start: 1, end: 2, unit: 'page' }, 'the pages actually included');
+			assert.deepStrictEqual(document.source?.request, request, 'the pick is kept beside the read');
+			assert.strictEqual(document.source?.path, 'doc.pdf', 'a stored document keeps its workspace path');
 			assert.ok(document.text?.includes('[page 1]') && document.text.includes('Hello one') && document.text.includes('Hello two'));
 			off();
 		} finally {
@@ -10248,26 +10786,38 @@ suite('PDF documents', () => {
 		const kernel = await createTestKernel();
 		try {
 			writeFileSync(join(kernel.host.workspace(), 'doc.pdf'), pdfOf(['Hello']));
-			const result = await kernel.ctx.references.resolve('@doc.pdf', scopeOf(kernel), new AbortController().signal);
+			const result = await kernel.ctx.references.resolveAll([{ kind: 'file', path: 'doc.pdf' }], scopeOf(kernel), new AbortController().signal);
 			assert.strictEqual(result.errors?.length, 1);
 			assert.match(result.errors![0]!.message, /PDF support is not installed/);
 			const error = result.attachments.find((part) => part.kind === 'text' && part.form === 'error');
-			assert.ok(error, 'the model gets an actionable error note');
+			assert.ok(error?.kind === 'text' && error.text.includes('@doc.pdf'), 'the model gets an actionable error note for the pick');
+			assert.deepStrictEqual(error.source.request, { kind: 'file', path: 'doc.pdf' });
 		} finally {
 			await kernel.dispose();
 		}
 	});
 
-	test('a page range reads only the pages asked for', async () => {
+	test('a page range keeps the ask and reports the pages actually read', async () => {
 		const kernel = await createTestKernel();
 		try {
 			const off = kernel.ctx.references.register(pdfResolver);
 			writeFileSync(join(kernel.host.workspace(), 'doc.pdf'), pdfOf(['Hello one', 'Hello two']));
-			const result = await kernel.ctx.references.resolve('@doc.pdf:2-2', scopeOf(kernel), new AbortController().signal);
+			const asked: ReferenceRequest = { kind: 'file', path: 'doc.pdf', range: { start: 2, end: 2 } };
+			const result = await kernel.ctx.references.resolveAll([asked], scopeOf(kernel), new AbortController().signal);
 			const document = result.attachments.find((part) => part.kind === 'document');
 			assert.ok(document?.kind === 'document');
-			assert.deepStrictEqual(document.pages, { start: 2, end: 2, unit: 'page' });
+			assert.deepStrictEqual(document.pages, { start: 2, end: 2, unit: 'page' }, 'the pages actually included');
+			assert.deepStrictEqual(document.source?.range, { start: 2, end: 2, unit: 'page' });
+			assert.deepStrictEqual(document.source?.request, asked, 'the request keeps the pages the user asked for');
 			assert.ok(document.text?.includes('Hello two') && !document.text.includes('Hello one'));
+
+			// A range past the end is the resolver's to clamp: `pages` is the truth, the ask is history.
+			const beyond: ReferenceRequest = { kind: 'file', path: 'doc.pdf', range: { start: 1, end: 25 } };
+			const clamped = await kernel.ctx.references.resolveAll([beyond], scopeOf(kernel), new AbortController().signal);
+			const two = clamped.attachments.find((part) => part.kind === 'document');
+			assert.ok(two?.kind === 'document');
+			assert.deepStrictEqual(two.pages, { start: 1, end: 2, unit: 'page' }, 'a two-page PDF cannot give 25 pages');
+			assert.deepStrictEqual(two.source?.request?.range, { start: 1, end: 25 }, 'and the ask is still 1-25');
 			off();
 		} finally {
 			await kernel.dispose();

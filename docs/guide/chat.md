@@ -18,14 +18,21 @@ The title bar has three controls: **Recent Chats**, **Settings** and **New Sessi
 
 ## Composer
 
-Type a prompt, a slash command, or `@` to reference code. Typing `/` at the start of a prompt opens
-the command picker — the same list, keys and filters as the `@` picker, with each command's
-description and argument hint. `Enter` sends; `Shift+Enter` adds a line.
+Type a prompt, a slash command, or `@` to open the reference picker. Typing `/` at the start of a
+prompt opens the command picker — the same list, keys and filters as the `@` picker, with each
+command's description and argument hint. `Enter` sends; `Shift+Enter` adds a line.
+
+A pick goes into the prompt itself as a **pill**: the `@query` you typed becomes the pick's notation
+at that spot, so the reference sits in the sentence that talks about it. A pill is one unit —
+Backspace or Delete removes it whole, the caret never lands inside it, and copying it gives the
+notation. Undo brings a removed pill back with the text around it.
+
 Paste or drop images to attach them (up to six per message, 4 MiB each, 12 MiB total). A text paste
 of 20,000 characters or more becomes a **Pasted text** chip above the input and travels as a text
 attachment (a single paste keeps up to 200,000 characters), so the composer stays small and typing
 stays fast; removing the chip drops the block. After the message is sent, its **Pasted text** chip
-opens the stored block in a read-only tab.
+opens the stored block in a read-only tab. A paste is never a pick: its text stays text, `@` signs
+included, and it never becomes a pill. A shorter paste stays inline as text.
 
 The model pill opens one menu with three controls:
 
@@ -106,9 +113,16 @@ its shape.
 
 ### Editing and regenerating
 
-A user prompt carries a **pencil**. It turns the bubble into an editor; sending replaces that prompt
-and every later turn. If the agent wrote files at or after that turn, the editor offers **Restore
-files too**. **Regenerate** on the newest turn does the same for its reply.
+A user prompt carries a **pencil**. It turns the bubble into the composer itself; sending replaces
+that prompt and every later turn. The prompt comes back with its pills where you wrote them. A
+pill you keep reuses the stored snapshot — the file is not read again — while a pill you delete
+drops that reference from the resent message, and the text around the pills stays yours to change.
+Picks cannot be added from the editor: the notation is not parsed, so `@src/auth.ts` typed there
+is just text — use the composer's `@` picker for a new message. A prompt stored before pills
+existed has no offsets to restore them from: its references show as a read-only chip row in the
+editor and are kept as they are, a file, folder or symbol pick as a locked chip and an image or PDF
+among them with no chip but with the message. If the agent wrote files at or after that turn, the
+editor offers **Restore files too**. **Regenerate** on the newest turn does the same for its reply.
 
 ### Generation types
 
@@ -127,37 +141,65 @@ Replies with several versions show `‹ n/m ›` in the turn footer.
 
 ## References
 
-Type `@` in the composer to open a picker: **Files**, **Folders**, **Symbols** or **Current
-selection**. A chosen item becomes a token:
+`@` opens the picker; it does not make anything a reference. Typing `@` in the composer lists
+**Files**, **Folders**, **Symbols** and **Current selection**. Only the item you pick becomes a
+reference: it is written where you typed it, as a pill in the prompt, and the pill shows the pick
+as notation:
 
 ```text
-@src/auth.ts              whole file
+@src/auth.ts              source info only (path and line count)
 @src/auth.ts:9-13         lines 9–13
 @src/lib/                 folder overview
 @symbol:src/auth.ts:AuthService
 ```
+
+A pill is part of the text: Backspace or Delete takes it whole, the caret never lands inside it, and
+copying it gives the notation. A message carries at most 20 references; picking the same item twice
+makes two pills and still one reference.
+
+Nothing else counts. `@src/auth.ts` typed by hand stays prose and reads no file. `@scope/pkg`, an
+email address, or a `@` inside a pasted log is prose too: a terminal paste that mentions
+`@cordisjs/plugin-timer` adds no reference and no error note. A message may be references only, with
+an empty input.
 
 Matching ignores case and full-width/half-width differences. A Chinese name also matches by pinyin —
 the full reading (`guangyi`) or its initials (`gy`) — always after literal matches. A full-width `＠`,
 `／` or Chinese punctuation typed by an IME is treated like its ASCII form.
 
 With the chat showing in the window's side bar, select code in an editor and press `Cmd+L` (`Ctrl+L`)
-to append its token to the chat. The chord follows that side bar: switching it to another agent's chat
-releases `Cmd+L`, a collapsed side bar keeps it once Comonad has been used, and an open Comonad chat
-panel keeps it regardless. References are resolved when the turn runs, with numbered lines, sandbox
-read scope and deny rules applied. A missing or denied reference becomes an error note instead of
-failing the turn.
+to add the selection as a pill at the caret. The chord follows that side bar: switching it to
+another agent's chat releases `Cmd+L`, a collapsed side bar keeps it once Comonad has been used, and
+an open Comonad chat panel keeps it regardless.
 
-Resolved references are **part of that user message**: they are kept in the transcript, survive a
-reload, and are reused by swipe/regenerate/edit. They are a snapshot — a later turn does not re-read
-the file. Ask the agent to use `read_file` when you want the current contents.
+References are resolved when the turn runs, with numbered lines, sandbox read scope and deny rules
+applied. A missing or denied reference turns its pill red and adds one short line to the prompt
+naming it and the reason — the turn still runs, and no absolute path is sent. A reference the
+context budget drops keeps its pill, struck through, and is not sent to the model. A pill is
+dimmed while its file is still being read.
 
-A file token can name an image or a PDF too. Images become image content; PDFs become page-marked
+The notation is display only: the composer sends the pick itself — kind, path and, for a file, the
+line range — and nothing reads that notation back. The model gets the prompt body first, your
+prose with each pick's notation where you wrote it, and the resolved references after it.
+
+A bare `@src/auth.ts` adds **source information only**: the path and a line/size count, never the
+body. Use `@src/auth.ts:9-13`, **Current selection**, or `@symbol:…` when you want the contents in
+the prompt; in Agent mode the model can also open the file with its read tool. A whole-file pick is
+for saying *which* file you mean, not for pasting it. The contents themselves are always an
+attachment, never spliced into the sentence.
+
+Resolved references are **part of that user message**: they are kept with the prompt, survive a
+reload, and are reused by swipe, regenerate, continue and edit. They are a snapshot — a later turn
+does not re-read the file. Ask the agent to use `read_file` when you want the current contents.
+
+A referenced file can be an image or a PDF too. Images become image content; PDFs become page-marked
 text when the optional **PDF documents** plugin is installed (see [Images and PDFs](#images-and-pdfs)).
 
-Resolved reference chips under a sent message — and the `@` tokens in its text — are clickable: a
-file or symbol reference opens in the editor with its line range selected. Folder and PDF chips stay
-read-only.
+A sent prompt keeps its pills inline. A file or symbol pill opens in the editor with its line
+range selected; a folder pill stays read-only, and a pick that resolved to a PDF reads as its pill
+alone. An image pick keeps its pill and adds its thumbnail under the message. A prompt stored
+before pills existed has no offsets to paint, so its references fall back to a chip row under the
+body. The `@` text in a body — old or new — is plain text: it is not parsed and not clickable, and
+only pills and stored chips open anything.
 
 ## Summary and full history
 
@@ -173,10 +215,11 @@ Prompts and tool results show thumbnails in the transcript. Image bytes live in 
 store; the session keeps only the reference. A model that refuses images is remembered for that chat,
 and the request is retried as text.
 
-The composer accepts PDFs by `@`, drag or paste. `comonad-plugin-pdf` extracts their text page by page
-and `@file.pdf:1-5` reads a page range. Scanned PDFs have no extractable text and say so; OCR is not
-part of the plugin. Install it from **Settings → Plugins → Install… → PDF documents**. Without it, a
-PDF reference gets an installation hint instead of being decoded as text.
+The composer accepts PDFs from the `@` picker, by drag or by paste. `comonad-plugin-pdf` extracts
+their text page by page, up to 20 pages per PDF and 40 across a message. Scanned PDFs have no
+extractable text and say so; OCR is not part of the plugin. Install it from **Settings → Plugins →
+Install… → PDF documents**. Without it, a PDF reference gets an installation hint instead of being
+decoded as text.
 
 ## Next
 

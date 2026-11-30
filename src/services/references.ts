@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { open, readFile, readdir, stat } from 'node:fs/promises';
-import { relative, sep } from 'node:path';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { MAX_DOCUMENT_BYTES, sniffDocument } from '../lib/attachments';
 import { MAX_IMAGE_BYTES, sniffImage } from '../lib/images';
-import { formatReference, looksLikePath, parseReferences, type ParsedReference } from '../lib/references';
-import { guardPath, isDeniedRead } from '../lib/sandbox';
+import { formatReference, referenceKey } from '../lib/references';
+import { guardPath, isDeniedRead, PathEscapeError } from '../lib/sandbox';
 import type {
 	AttachmentPart,
+	AttachmentSource,
 	DocumentAttachment,
 	ImageAttachment,
+	ReferenceRequest,
 	ReferenceResolution,
 	ResolvedPart,
 	SandboxMode,
@@ -22,11 +24,14 @@ import type {
 /**
  * Explicit `@` references, as one core service.
  *
- * The parser is pure (`lib/references`); this service owns the part that touches the workspace:
- * path guards, type recognition, budgets, and the stable framing inputs. Resolvers may add formats;
- * the core still decides placement, clamping and rendering. It deliberately does not import `vscode`
- * — the VS Code text/symbol providers are registered by the UI layer, and the headless test kernel
- * uses the filesystem fallback.
+ * A reference is a structured {@link ReferenceRequest} the mention picker produced; nothing here
+ * scans prose for `@` tokens. This service owns the part that touches the workspace: path guards,
+ * type recognition, budgets, and the stable framing inputs. Every part it produces is stamped with
+ * the request it came from (`source.request`), so a later edit can reuse an unchanged reference
+ * without reading the file again. Resolvers may add formats; the core still decides placement,
+ * clamping and rendering. It deliberately does not import `vscode` — the VS Code text/symbol
+ * providers are registered by the UI layer, and the headless test kernel uses the filesystem
+ * fallback.
  */
 
 declare module 'cordis' {
@@ -103,7 +108,7 @@ export interface UriLike {
 }
 
 export interface ClaimInput {
-	reference: ParsedReference;
+	reference: ReferenceRequest;
 	path: string;
 	displayPath: string;
 	size: number;
@@ -130,12 +135,28 @@ export interface ReferenceResolver {
 
 export type ResolveResult = ReferenceResolution;
 
-interface BudgetState {
+/**
+ * The one pool every reference of a turn draws from. Explicit picks and native selections may share
+ * it, so a request that both surfaces produce is read once and paid for once.
+ */
+type WholeFile = 'source' | 'content';
+
+export interface ReferenceBudget {
+	/** Accepted references so far; `REFERENCE_LIMITS.references` caps it. */
+	references: number;
+	/** Text characters the accepted parts hold together. */
 	text: number;
 	images: number;
 	imageBytes: number;
 	documents: number;
 	pages: number;
+	/** `referenceKey`s already handled in this turn, so a repeat is skipped rather than read again. */
+	seen: Set<string>;
+}
+
+/** A fresh, empty turn budget; `resolveAll`/`resolveUris` make one when the caller passes none. */
+export function createReferenceBudget(): ReferenceBudget {
+	return { references: 0, text: 0, images: 0, imageBytes: 0, documents: 0, pages: 0, seen: new Set<string>() };
 }
 
 interface OneResult {
@@ -208,45 +229,17 @@ export class References extends Service {
 		return true;
 	}
 
-	/** Resolve every `@` reference in a prompt, in order, deduped. */
-	async resolve(text: string, scope: ReferenceScope, signal: AbortSignal): Promise<ResolveResult> {
-		if (!scope.workingDirectory.trim()) {
-			return { attachments: [] };
-		}
-		const parsed = parseReferences(text);
-		if (!parsed.length) {
-			return { attachments: [] };
-		}
-		const attachments: AttachmentPart[] = [];
-		const notices: string[] = [];
-		const errors: { token: string; message: string }[] = [];
-		const seen = new Set<string>();
-		const state: BudgetState = { text: 0, images: 0, imageBytes: 0, documents: 0, pages: 0 };
-		let count = 0;
-		for (const reference of parsed) {
-			signal.throwIfAborted();
-			const key = `${reference.kind}|${reference.path}|${reference.range?.start ?? ''}-${reference.range?.end ?? ''}|${reference.name ?? ''}`;
-			if (seen.has(key)) {
-				continue;
-			}
-			seen.add(key);
-			if (count >= REFERENCE_LIMITS.references || state.text >= REFERENCE_LIMITS.total) {
-				const token = formatReference(reference);
-				notices.push(`${token} omitted: reference budget reached`);
-				attachments.push(note(`[reference ${token} omitted: reference budget reached]`));
-				continue;
-			}
-			count += 1;
-			const result = await this.resolveOne(reference, scope, signal, state);
-			attachments.push(...result.attachments);
-			if (result.notice) {
-				notices.push(result.notice);
-			}
-			if (result.error) {
-				errors.push(result.error);
-			}
-		}
-		return { attachments, notices: notices.length ? notices : undefined, errors: errors.length ? errors : undefined };
+	/**
+	 * Resolve explicit references, in the order the surface sent them. A repeated `referenceKey` is
+	 * read once, and the whole turn stays inside `REFERENCE_LIMITS`.
+	 */
+	async resolveAll(
+		requests: readonly ReferenceRequest[],
+		scope: ReferenceScope,
+		signal: AbortSignal,
+		budget: ReferenceBudget = createReferenceBudget(),
+	): Promise<ResolveResult> {
+		return this.resolveEach(requests, scope, signal, budget, 'source');
 	}
 
 	/** Resolve one path, for a tool or a surface that already knows which file it means. */
@@ -259,15 +252,12 @@ export class References extends Service {
 		if (!scope.workingDirectory.trim()) {
 			return { attachments: [], errors: [{ token: path, message: 'no working directory is set' }] };
 		}
-		const reference: ParsedReference = {
+		const reference: ReferenceRequest = {
 			kind: 'file',
 			path,
-			range: options.range ? { start: options.range.start, end: options.range.end } : undefined,
-			start: 0,
-			end: 0,
+			...(options.range ? { range: { start: options.range.start, end: options.range.end } } : {}),
 		};
-		const state: BudgetState = { text: 0, images: 0, imageBytes: 0, documents: 0, pages: 0 };
-		const result = await this.resolveOne(reference, scope, signal, state);
+		const result = await this.resolveOne(reference, scope, signal, createReferenceBudget(), 'content');
 		return {
 			attachments: result.attachments,
 			notices: result.notice ? [result.notice] : undefined,
@@ -287,9 +277,12 @@ export class References extends Service {
 		if (!read) {
 			return { ...part, textUnavailable: true, text: '[PDF bytes are unavailable]' };
 		}
-		const reference: ParsedReference = { kind: 'file', path: part.name ?? part.id, start: 0, end: 0 };
+		const displayPath = part.source?.path ?? part.name ?? part.id;
+		const reference: ReferenceRequest = part.source?.request
+			? stamp(part.source.request)
+			: { kind: 'file', path: displayPath };
 		const head = read.data.subarray(0, 8 * 1024);
-		const resolver = this.claiming(reference, part.id, part.name ?? part.id, read.data.byteLength, head);
+		const resolver = this.claiming(reference, part.id, displayPath, read.data.byteLength, head);
 		if (!resolver) {
 			return {
 				...part,
@@ -300,7 +293,7 @@ export class References extends Service {
 		const input: ResolveInput = {
 			reference,
 			path: part.id,
-			displayPath: part.name ?? part.id,
+			displayPath,
 			size: read.data.byteLength,
 			head,
 			readText: async () => '',
@@ -312,96 +305,139 @@ export class References extends Service {
 		try {
 			const parts = await resolver.resolve(input);
 			const document = parts.find((entry): entry is Omit<DocumentAttachment, 'origin'> => entry.kind === 'document');
-			return document ? { ...part, ...document, origin: part.origin } : { ...part, textUnavailable: true };
+			return document
+				? { ...part, ...document, origin: part.origin, source: { ...(document.source ?? {}), ...(part.source ?? {}) } }
+				: { ...part, textUnavailable: true };
 		} catch (error) {
-			return { ...part, textUnavailable: true, text: `[PDF could not be read: ${describeError(error)}]` };
+			return { ...part, textUnavailable: true, text: `[PDF could not be read: ${reasonOf(error)}]` };
 		}
 	}
 
 	/** Resolve VS Code's native references; non-file schemes are ignored. */
-	async resolveUris(uris: readonly UriLike[], scope: ReferenceScope, signal: AbortSignal): Promise<ResolveResult> {
+	async resolveUris(
+		uris: readonly UriLike[],
+		scope: ReferenceScope,
+		signal: AbortSignal,
+		budget: ReferenceBudget = createReferenceBudget(),
+	): Promise<ResolveResult> {
+		const requests: ReferenceRequest[] = [];
+		for (const uri of uris) {
+			if (uri.scheme === 'file' && uri.fsPath.trim()) {
+				// Normalize to the same workspace-relative form an explicit pick uses, so one file
+				// selected by both surfaces shares a `referenceKey` and the turn budget.
+				requests.push({ kind: 'file', path: relativePath(scope.workingDirectory, uri.fsPath) ?? uri.fsPath });
+			}
+		}
+		return this.resolveEach(requests, scope, signal, budget, 'source');
+	}
+
+	private async resolveEach(
+		requests: readonly ReferenceRequest[],
+		scope: ReferenceScope,
+		signal: AbortSignal,
+		budget: ReferenceBudget,
+		wholeFile: WholeFile,
+	): Promise<ResolveResult> {
+		if (!scope.workingDirectory.trim() || !requests.length) {
+			return { attachments: [] };
+		}
 		const attachments: AttachmentPart[] = [];
 		const notices: string[] = [];
 		const errors: { token: string; message: string }[] = [];
-		const seen = new Set<string>();
-		const state: BudgetState = { text: 0, images: 0, imageBytes: 0, documents: 0, pages: 0 };
-		for (const uri of uris) {
-			if (uri.scheme !== 'file' || seen.has(uri.fsPath)) {
+		for (const request of requests) {
+			signal.throwIfAborted();
+			const key = referenceKey(request);
+			if (budget.seen.has(key)) {
 				continue;
 			}
-			seen.add(uri.fsPath);
-			const reference: ParsedReference = { kind: 'file', path: uri.fsPath, start: 0, end: 0 };
-			const one = await this.resolveOne(reference, scope, signal, state);
-			attachments.push(...one.attachments);
-			if (one.notice) {
-				notices.push(one.notice);
+			budget.seen.add(key);
+			const token = tokenOf(request, scope.workingDirectory);
+			if (budget.references >= REFERENCE_LIMITS.references || budget.text >= REFERENCE_LIMITS.total) {
+				const notice = `${token} omitted: reference budget reached`;
+				notices.push(notice);
+				attachments.push(note(`[reference ${token} omitted: reference budget reached]`, 'note', request));
+				continue;
 			}
-			if (one.error) {
-				errors.push(one.error);
+			budget.references += 1;
+			const result = await this.resolveOne(request, scope, signal, budget, wholeFile);
+			attachments.push(...result.attachments);
+			if (result.notice) {
+				notices.push(result.notice);
+			}
+			if (result.error) {
+				errors.push(result.error);
 			}
 		}
 		return { attachments, notices: notices.length ? notices : undefined, errors: errors.length ? errors : undefined };
 	}
 
 	private async resolveOne(
-		reference: ParsedReference,
+		request: ReferenceRequest,
 		scope: ReferenceScope,
 		signal: AbortSignal,
-		state: BudgetState,
+		budget: ReferenceBudget,
+		wholeFile: WholeFile,
 	): Promise<OneResult> {
 		try {
-			const absolute = await guardPath(scope.workingDirectory, reference.path, {
+			const absolute = await guardPath(scope.workingDirectory, request.path, {
 				access: 'read',
 				sandboxMode: scope.sandboxMode,
 				denyReadPaths: scope.denyReadPaths,
 			});
 			const info = await stat(absolute);
-			const displayPath = relativePath(scope.workingDirectory, absolute) ?? reference.path;
-			if (reference.kind === 'folder') {
+			const displayPath = relativePath(scope.workingDirectory, absolute) ?? request.path;
+			if (request.kind === 'folder') {
 				if (!info.isDirectory()) {
 					throw new Error('not a folder');
 				}
-				return { attachments: [await this.folderPart(absolute, displayPath, scope)] };
+				return { attachments: [await this.folderPart(request, absolute, displayPath, scope)] };
 			}
 			if (info.isDirectory()) {
 				throw new Error('it is a folder; add a trailing / to reference the folder');
 			}
-			if (reference.kind === 'symbol') {
-				return { attachments: [await this.symbolPart(absolute, displayPath, reference, info.size)] };
+			if (request.kind === 'symbol') {
+				return { attachments: [await this.symbolPart(request, absolute, displayPath, info.size)] };
 			}
 			const head = await readHead(absolute, 8 * 1024);
 			const image = sniffImage(head);
 			if (image) {
-				return this.imagePart(absolute, displayPath, info.size, state);
+				return await this.imagePart(request, absolute, displayPath, info.size, budget);
 			}
 			if (sniffDocument(head)) {
-				const resolver = this.claiming(reference, absolute, displayPath, info.size, head);
+				const resolver = this.claiming(request, absolute, displayPath, info.size, head);
 				if (!resolver) {
 					throw new Error(
 						'PDF support is not installed. Install "PDF documents" from Settings → Plugins → Install…',
 					);
 				}
-				return this.pluginPart(resolver, reference, absolute, displayPath, info.size, head, state, signal);
+				return await this.pluginPart(resolver, request, absolute, displayPath, info.size, head, budget, signal);
 			}
-			const resolver = await this.claimingAsync(reference, absolute, displayPath, info.size, head);
+			if (request.kind === 'file' && !request.range && wholeFile === 'source') {
+				// A bare @file is a source reference: path and size only. The contents arrive when the
+				// reader selects a range, and a tool can still read the file with `resolvePath`.
+				return { attachments: [await this.sourcePart(request, absolute, displayPath, info.size, head)] };
+			}
+			const resolver = await this.claimingAsync(request, absolute, displayPath, info.size, head);
 			if (resolver) {
-				return this.pluginPart(resolver, reference, absolute, displayPath, info.size, head, state, signal);
+				return await this.pluginPart(resolver, request, absolute, displayPath, info.size, head, budget, signal);
 			}
-			return this.textPart(reference, absolute, displayPath, info.size, head, state);
+			return await this.textPart(request, absolute, displayPath, info.size, head, budget);
 		} catch (error) {
-			if (!looksLikePath(reference) && reference.kind === 'file') {
-				return { attachments: [] };
+			// An explicit reference that cannot be read is always reported: the user picked it, so a
+			// silent omission would look like the model ignored it.
+			if (signal.aborted) {
+				throw error;
 			}
-			const token = formatReference(reference);
-			const message = describeError(error);
+			const token = tokenOf(request, scope.workingDirectory);
+			const message = reasonOf(error);
 			return {
-				attachments: [note(`[reference ${token} failed: ${message}]`, 'error', reference.path)],
+				attachments: [note(`[reference ${token} could not be read: ${message}]`, 'error', request)],
 				error: { token, message },
 			};
 		}
 	}
 
-	private claiming(reference: ParsedReference, path: string, displayPath: string, size: number, head: Uint8Array): ReferenceResolver | undefined {
+	private claiming(reference: ReferenceRequest, path: string, displayPath: string, size: number, head: Uint8Array): ReferenceResolver | undefined {
 		const input: ClaimInput = { reference, path, displayPath, size, head };
 		for (const resolver of this.resolvers) {
 			const pdf =
@@ -422,7 +458,7 @@ export class References extends Service {
 	}
 
 	private async claimingAsync(
-		reference: ParsedReference,
+		reference: ReferenceRequest,
 		path: string,
 		displayPath: string,
 		size: number,
@@ -443,12 +479,12 @@ export class References extends Service {
 
 	private async pluginPart(
 		resolver: ReferenceResolver,
-		reference: ParsedReference,
+		reference: ReferenceRequest,
 		path: string,
 		displayPath: string,
 		size: number,
 		head: Uint8Array,
-		state: BudgetState,
+		budget: ReferenceBudget,
 		signal: AbortSignal,
 	): Promise<OneResult> {
 		const input: ResolveInput = {
@@ -467,52 +503,66 @@ export class References extends Service {
 		const attachments: AttachmentPart[] = [];
 		for (const part of parts) {
 			signal.throwIfAborted();
-			attachments.push(this.accept(part, reference, state));
+			attachments.push(this.accept(part, reference, displayPath, budget));
 		}
 		return { attachments };
 	}
 
-	private accept(part: ResolvedPart, reference: ParsedReference, state: BudgetState): AttachmentPart {
+	private accept(part: ResolvedPart, request: ReferenceRequest, displayPath: string, budget: ReferenceBudget): AttachmentPart {
+		const source: AttachmentSource = { ...(part.source ?? {}), path: displayPath, request: stamp(request) };
 		if (part.kind === 'image') {
-			if (state.images >= REFERENCE_LIMITS.maxImages) {
+			if (budget.images >= REFERENCE_LIMITS.maxImages) {
 				throw new Error('the image budget for one turn is reached');
 			}
-			state.images += 1;
-			return { ...part, origin: 'reference' };
+			budget.images += 1;
+			return { ...part, origin: 'reference', source };
 		}
 		if (part.kind === 'document') {
 			const pages = part.pages ? part.pages.end - part.pages.start + 1 : part.pageCount ?? 1;
-			if (state.documents >= REFERENCE_LIMITS.maxDocuments || state.pages + pages > REFERENCE_LIMITS.maxDocumentTotalPages) {
-				throw new Error(`PDF page budget reached for ${formatReference(reference)}`);
+			if (budget.documents >= REFERENCE_LIMITS.maxDocuments || budget.pages + pages > REFERENCE_LIMITS.maxDocumentTotalPages) {
+				throw new Error(`PDF page budget reached for ${formatReference(request)}`);
 			}
-			state.documents += 1;
-			state.pages += pages;
-			const clipped = part.text ? this.clipText(part.text, state, REFERENCE_LIMITS.maxDocumentText) : undefined;
-			return { ...part, text: clipped?.text, truncated: part.truncated || clipped?.truncated === true, origin: 'reference' };
+			budget.documents += 1;
+			budget.pages += pages;
+			const clipped = part.text ? this.clipText(part.text, budget, REFERENCE_LIMITS.maxDocumentText) : undefined;
+			return {
+				...part,
+				text: clipped?.text,
+				truncated: part.truncated || clipped?.truncated === true,
+				origin: 'reference',
+				// `pages` is what the resolver actually included; the request keeps the asked-for pages.
+				source: part.pages ? { ...source, range: part.pages } : source,
+			};
 		}
-		const text = this.clipText(part.text, state, REFERENCE_LIMITS.perReference);
-		return { ...part, text: text.text, truncated: part.truncated || text.truncated, origin: 'reference' };
+		const text = this.clipText(part.text, budget, REFERENCE_LIMITS.perReference);
+		return { ...part, text: text.text, truncated: part.truncated || text.truncated, origin: 'reference', source };
 	}
 
-	private clipText(text: string, state: BudgetState, perPart: number): { text: string; truncated: boolean } {
-		const room = Math.max(0, Math.min(perPart, REFERENCE_LIMITS.total - state.text));
+	private clipText(text: string, budget: ReferenceBudget, perPart: number): { text: string; truncated: boolean } {
+		const room = Math.max(0, Math.min(perPart, REFERENCE_LIMITS.total - budget.text));
 		if (text.length <= room) {
-			state.text += text.length;
+			budget.text += text.length;
 			return { text, truncated: false };
 		}
 		const clipped = text.slice(0, room);
-		state.text += clipped.length;
+		budget.text += clipped.length;
 		return { text: clipped, truncated: true };
 	}
 
-	private async imagePart(absolute: string, displayPath: string, size: number, state: BudgetState): Promise<OneResult> {
+	private async imagePart(
+		request: ReferenceRequest,
+		absolute: string,
+		displayPath: string,
+		size: number,
+		budget: ReferenceBudget,
+	): Promise<OneResult> {
 		if (size > REFERENCE_LIMITS.maxImageBytes) {
 			throw new Error(`the image is larger than ${REFERENCE_LIMITS.maxImageBytes / 1_048_576} MB`);
 		}
-		if (state.images >= REFERENCE_LIMITS.maxImages) {
+		if (budget.images >= REFERENCE_LIMITS.maxImages) {
 			throw new Error('the image budget for one turn is reached');
 		}
-		if (state.imageBytes + size > REFERENCE_LIMITS.maxImageTotalBytes) {
+		if (budget.imageBytes + size > REFERENCE_LIMITS.maxImageTotalBytes) {
 			throw new Error('the images together are over the 12 MiB limit');
 		}
 		const bytes = await readFile(absolute);
@@ -520,18 +570,53 @@ export class References extends Service {
 			throw new Error(`the image is larger than ${REFERENCE_LIMITS.maxImageBytes / 1_048_576} MB`);
 		}
 		const stored = await this.ctx.attachments.putImage(bytes, displayPath);
-		state.images += 1;
-		state.imageBytes += bytes.byteLength;
-		return { attachments: [{ ...stored, origin: 'reference' }] };
+		budget.images += 1;
+		budget.imageBytes += bytes.byteLength;
+		return {
+			attachments: [{ ...stored, origin: 'reference', source: { path: displayPath, request: stamp(request) } }],
+		};
 	}
 
-	private async textPart(
-		reference: ParsedReference,
+	/**
+	 * A whole-file pick carries its identity, not its body: the prompt gets the path and a line/size
+	 * count, and the model must open the file with a tool when it needs the contents.
+	 */
+	private async sourcePart(
+		request: ReferenceRequest,
 		absolute: string,
 		displayPath: string,
 		size: number,
 		head: Uint8Array,
-		state: BudgetState,
+	): Promise<TextAttachment> {
+		let hash: string | undefined;
+		let detail = `${Math.max(1, Math.round(size / 1024))} KB`;
+		if (size <= REFERENCE_LIMITS.maxReadBytes && !hasNul(head)) {
+			try {
+				const text = await this.readText(absolute, size, REFERENCE_LIMITS.maxReadBytes);
+				const normalized = text.replaceAll('\r\n', '\n');
+				const count = normalized.length ? normalized.split('\n').length - (normalized.endsWith('\n') ? 1 : 0) : 0;
+				detail = `${count} line${count === 1 ? '' : 's'}`;
+				hash = createHash('sha256').update(text).digest('hex').slice(0, 16);
+			} catch {
+				// The size is enough metadata when the body cannot be read for a count.
+			}
+		}
+		return {
+			kind: 'text',
+			origin: 'reference',
+			form: 'source',
+			source: { path: displayPath, ...(hash ? { hash } : {}), request: stamp(request) },
+			text: `${displayPath} · ${detail} — contents not attached`,
+		};
+	}
+
+	private async textPart(
+		request: ReferenceRequest,
+		absolute: string,
+		displayPath: string,
+		size: number,
+		head: Uint8Array,
+		budget: ReferenceBudget,
 	): Promise<OneResult> {
 		if (size > REFERENCE_LIMITS.maxReadBytes) {
 			throw new Error(`it is larger than ${Math.round(REFERENCE_LIMITS.maxReadBytes / 1_000_000)} MB`);
@@ -541,24 +626,26 @@ export class References extends Service {
 		}
 		const text = await this.readText(absolute, size, REFERENCE_LIMITS.maxReadBytes);
 		const lines = text.replaceAll('\r\n', '\n').split('\n');
-		const start = reference.range?.start ?? 1;
+		const start = request.range?.start ?? 1;
 		if (start > lines.length) {
 			throw new Error(`line ${start} is past the end (${lines.length} lines)`);
 		}
-		const end = Math.min(reference.range?.end ?? lines.length, lines.length);
+		const end = Math.min(request.range?.end ?? lines.length, lines.length);
 		if (end < start) {
 			throw new Error('the line range is empty');
 		}
 		const numbered = lines.slice(start - 1, end).map((line, index) => `${start + index}\t${line}`).join('\n');
-		const clipped = this.clipText(numbered, state, REFERENCE_LIMITS.perReference);
+		const clipped = this.clipText(numbered, budget, REFERENCE_LIMITS.perReference);
 		const part: TextAttachment = {
 			kind: 'text',
 			origin: 'reference',
 			form: 'file',
 			source: {
 				path: displayPath,
-				...(reference.range ? { range: { start, end, unit: 'line' } } : {}),
+				// The lines actually read; the user's request stays separate, so a clipped range is visible.
+				...(request.range ? { range: { start, end, unit: 'line' } } : {}),
 				hash: createHash('sha256').update(text).digest('hex').slice(0, 16),
+				request: stamp(request),
 			},
 			text: clipped.text,
 			truncated: clipped.truncated,
@@ -566,7 +653,12 @@ export class References extends Service {
 		return { attachments: [part] };
 	}
 
-	private async folderPart(absolute: string, displayPath: string, scope: ReferenceScope): Promise<TextAttachment> {
+	private async folderPart(
+		request: ReferenceRequest,
+		absolute: string,
+		displayPath: string,
+		scope: ReferenceScope,
+	): Promise<TextAttachment> {
 		const entries: string[] = [];
 		let omitted = 0;
 		const walk = async (directory: string, prefix: string): Promise<void> => {
@@ -600,19 +692,24 @@ export class References extends Service {
 			kind: 'text',
 			origin: 'reference',
 			form: 'folder',
-			source: { path: `${displayPath}/` },
+			source: { path: `${displayPath}/`, request: stamp(request) },
 			text: `${clipped.text}${omitted ? `\n[+${omitted} more]` : ''}`,
 			truncated: clipped.truncated,
 		};
 	}
 
-	private async symbolPart(absolute: string, displayPath: string, reference: ParsedReference, size: number): Promise<TextAttachment> {
+	private async symbolPart(
+		request: ReferenceRequest,
+		absolute: string,
+		displayPath: string,
+		size: number,
+	): Promise<TextAttachment> {
 		if (!this.symbols) {
 			throw new Error('symbol search is not available here');
 		}
-		const range = await this.symbols.range(absolute, reference.name ?? '');
+		const range = await this.symbols.range(absolute, request.symbol ?? '');
 		if (!range) {
-			throw new Error(`symbol ${reference.name ?? ''} was not found`);
+			throw new Error(`symbol ${request.symbol ?? ''} was not found`);
 		}
 		const text = await this.readText(absolute, size, REFERENCE_LIMITS.maxReadBytes);
 		const lines = text.replaceAll('\r\n', '\n').split('\n');
@@ -627,7 +724,8 @@ export class References extends Service {
 			kind: 'text',
 			origin: 'reference',
 			form: 'symbol',
-			source: { path: displayPath, symbol: reference.name, range: { start, end, unit: 'line' } },
+			// The resolved range, not the request's: a symbol request names no lines.
+			source: { path: displayPath, symbol: request.symbol, range: { start, end, unit: 'line' }, request: stamp(request) },
 			text: clipped.text,
 			truncated: clipped.truncated,
 		};
@@ -665,8 +763,57 @@ export class References extends Service {
 
 export const referencesPlugin = References;
 
-function note(text: string, form: 'note' | 'error' = 'note', path?: string): TextAttachment {
-	return { kind: 'text', origin: 'reference', form, source: path ? { path } : {}, text };
+/** A note or an error the user (and the transcript chip) needs, stamped with its request. */
+function note(text: string, form: 'note' | 'error', request?: ReferenceRequest): TextAttachment {
+	return {
+		kind: 'text',
+		origin: 'reference',
+		form,
+		source: {
+			...(request?.path ? { path: request.path } : {}),
+			...(request ? { request: stamp(request) } : {}),
+		},
+		text,
+	};
+}
+
+/** A copy of a request, so a stored part never aliases the caller's object. */
+function stamp(request: ReferenceRequest): ReferenceRequest {
+	return {
+		kind: request.kind,
+		path: request.path,
+		...(request.range ? { range: { start: request.range.start, end: request.range.end } } : {}),
+		...(request.symbol ? { symbol: request.symbol } : {}),
+	};
+}
+
+/** The notation a failed pick is reported as: never an absolute path, which the chip already lacks. */
+function tokenOf(request: ReferenceRequest, workspace: string): string {
+	if (!isAbsolute(request.path)) {
+		return formatReference(request);
+	}
+	const display = relativePath(workspace, request.path) ?? basename(request.path);
+	return formatReference({ ...request, path: display });
+}
+
+/** A path in an error message: an absolute path never reaches the user, the token already names it. */
+const PATH_IN_MESSAGE = /(?:file:\/\/|[A-Za-z]:[\\/]|\/)[^\s'"]+/;
+
+/**
+ * Why one reference failed, in words the user can act on. A Node error code is precise (`ENOENT`,
+ * `EACCES`, `ENOTDIR`); a message that carries a path is replaced, because the absolute path an fs
+ * error embeds says nothing a reader can use.
+ */
+function reasonOf(error: unknown): string {
+	if (error instanceof PathEscapeError) {
+		return 'outside the workspace';
+	}
+	const code = (error as NodeJS.ErrnoException | undefined)?.code;
+	if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+		return code;
+	}
+	const message = describeError(error);
+	return PATH_IN_MESSAGE.test(message) ? 'it could not be read' : message;
 }
 
 function hasNul(head: Uint8Array): boolean {

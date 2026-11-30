@@ -805,7 +805,7 @@ suite('Idle chat panel', () => {
 		const state = guest.slice(guest.indexOf('function renderState()'), guest.indexOf('/** The pending or reviewed changes'));
 		assert.match(state, /renderTurns\(turns, state && state\.sessionId, summaryInfo, pageInfo, false\)/);
 		assert.match(state, /runningSession = state\.running \? state\.runningSessionId \|\| runningSession : null;/);
-		const end = guest.slice(guest.indexOf("case 'turn-end':"), guest.indexOf("case 'insertReference':"));
+		const end = guest.slice(guest.indexOf("case 'turn-end':"), guest.indexOf("case 'addReference':"));
 		assert.match(end, /!live\.turn\.sessionId/);
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
@@ -847,7 +847,7 @@ suite('Idle chat panel', () => {
 		assert.match(render, /renderQuietReplies\(sessionId\)/, 'a transcript redraw draws the quiet history again');
 		assert.match(guest, /case 'quiet-reply':/);
 		// The quiet turn's bubble was never a turn of the chat: it is dropped, and no resync follows.
-		const end = guest.slice(guest.indexOf("case 'turn-end':"), guest.indexOf("case 'insertReference':"));
+		const end = guest.slice(guest.indexOf("case 'turn-end':"), guest.indexOf("case 'addReference':"));
 		assert.match(end, /message\.quiet === true/);
 		assert.match(end, /dropQuietTurn\(\)/);
 		const drop = guest.slice(guest.indexOf('function dropQuietTurn('), guest.indexOf('function endTurn('));
@@ -862,7 +862,7 @@ suite('Idle chat panel', () => {
 		const card = guest.slice(guest.indexOf('function quietCard('), guest.indexOf('function renderQuietReplies('));
 		assert.match(card, /stepEl\(step, false\)/, 'the card draws its steps with the turn renderer');
 		assert.match(card, /paintTimer\(step, false, now\)/, 'and settles their timers, since a card is a snapshot');
-		const quiet = guest.slice(guest.indexOf("case 'quiet-reply':"), guest.indexOf("case 'insertReference':"));
+		const quiet = guest.slice(guest.indexOf("case 'quiet-reply':"), guest.indexOf("case 'addReference':"));
 		assert.match(quiet, /pendingQuiet\.get\(id\)/, 'the reply is drawn with the steps that produced it');
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');

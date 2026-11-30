@@ -1,41 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { MAX_REFERENCES, asReferenceLike, referenceKey } from './reference-format';
 import { pinyinOfPath, type PinyinMatch } from './pinyin';
+import type { AttachmentPart, ReferenceRequest } from './types';
 
 /**
- * Explicit @ references: the token grammar, its canonical formatter, and the ordering the mention
- * picker uses. Pure — no `vscode`, no `cordis`. Resolution lives in `services/references`, which
- * knows the workspace and the session policy; the picker lives in `ui/mentions`.
+ * The mention picker's vocabulary. `@` is an entry point to the picker, not a reference: only a
+ * picked item becomes a {@link ReferenceRequest}. Nothing in this module scans prose for `@`
+ * tokens, and resolution lives in `services/references`.
  *
- * Grammar:
- *   @path                     whole file
- *   @path:9 / @path:9-13      1-based inclusive line range
- *   @path/                    folder
- *   @symbol:path:Name         code symbol (the last colon outside quotes splits path/name)
- *   @"path with spaces"       quoted paths, CJK included
- *   ＠path                    a Chinese IME's full-width at sign is the same reference
- *   \@literal                 escaped, not a reference
+ * Display notation (`formatReference`) is the one place a reference is written back as text; it is
+ * for picker rows and chips, never parsed again. The notation and the request shape live in
+ * `reference-format`, so a surface can import them without the picker's ranking.
  */
 
-export type ReferenceKind = 'file' | 'folder' | 'symbol';
-
-export interface LineRange {
-	start: number;
-	end: number;
-}
-
-export interface ParsedReference {
-	kind: ReferenceKind;
-	/** Workspace-relative or absolute, unquoted, with the trailing slash removed for folders. */
-	path: string;
-	/** Numeric range: lines for text, pages for a document; the resolver decides. */
-	range?: LineRange;
-	/** Symbol name, dotted through its containers (`Auth.method`). */
-	name?: string;
-	/** Offset of the `@`. */
-	start: number;
-	/** Offset just past the trimmed token. */
-	end: number;
-}
+export { MAX_REFERENCES, asReferenceLike, formatReference, quotePath, referenceKey } from './reference-format';
+export type { ReferenceKind, ReferenceLike } from './reference-format';
 
 export interface PositionLike {
 	line: number;
@@ -54,180 +33,61 @@ export interface SymbolLike {
 	children?: readonly SymbolLike[];
 }
 
-const WORD_BEFORE = /[A-Za-z0-9_.@/\\-]/;
-const SYMBOL_TAIL = /[.,;:!?，。；：！？、…]+$/;
-const OTHER_TAIL = /[.,;:!?，。；：！？、…)\]}）】》」』]+$/;
-/** The first prose mark ends a picker query; brackets are not included so paths keep them. */
+/** The first prose mark ends a picker query. Brackets are not included so paths keep them. */
 const QUERY_END = /[，。；：！？、,;!?…]/;
-/** A CJK mark also ends an unquoted token in running prose; ASCII marks stay in the path. */
-const TOKEN_END = /[，。；：！？、…]/;
 const MAX_LIMIT = 200;
 
-/** Whether a reference may start after this character. Emails, URLs and `\@` stay literal. */
-export function canStartReference(previous: string | undefined): boolean {
-	return previous === undefined || !WORD_BEFORE.test(previous);
-}
-
-/** A full-width `＠` is what several Chinese IMEs insert; it opens the same reference. */
-function isAtSign(char: string | undefined): boolean {
-	return char === '@' || char === '＠';
-}
-
-interface CodeRange {
-	start: number;
-	end: number;
-}
-
-interface BacktickRun {
-	start: number;
-	end: number;
-	length: number;
+/** The typed context one attachment came from; the request is the user's pick, the rest the read. */
+export function referenceOfAttachment(part: AttachmentPart): ReferenceRequest | undefined {
+	const source = part.source;
+	if (source?.request) {
+		return asReferenceRequests([source.request])[0];
+	}
+	if (!source?.path) {
+		return undefined;
+	}
+	if (part.kind === 'text') {
+		if (part.form === 'folder') {
+			const path = source.path.replace(/\/+$/, '');
+			return path ? { kind: 'folder', path } : undefined;
+		}
+		if (part.form === 'symbol' && source.symbol) {
+			return { kind: 'symbol', path: source.path, symbol: source.symbol };
+		}
+		if (part.form === 'file' && source.range?.unit === 'line') {
+			return { kind: 'file', path: source.path, range: { start: source.range.start, end: source.range.end } };
+		}
+	}
+	return { kind: 'file', path: source.path };
 }
 
 /**
- * Ranges of Markdown code: fenced blocks and inline code spans. An `@` inside them is literal
- * text, never a reference. Deliberately not a Markdown parser: a span pairs backtick runs of equal
- * length on one line, a fence runs from its opening line through its closing line, and an
- * unclosed fence runs to the end (CommonMark's rule). Indented code blocks are out of scope.
+ * The explicit references a webview asked to send. The webview is not trusted: malformed entries
+ * are dropped, duplicates collapse and the count is bounded. `limit` exists because the reference
+ * service owns the budget number and this module must not import it.
  */
-function codeRanges(text: string): CodeRange[] {
-	const ranges: CodeRange[] = [];
-	let fence: { start: number; char: string; length: number } | undefined;
-	let lineStart = 0;
-	for (;;) {
-		const newline = text.indexOf('\n', lineStart);
-		const lineEnd = newline < 0 ? text.length : newline;
-		const line = text.slice(lineStart, lineEnd).replace(/\r$/, '');
-		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-		let fenceLine = false;
-		if (fence) {
-			if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) {
-				ranges.push({ start: fence.start, end: newline < 0 ? text.length : newline + 1 });
-				fence = undefined;
-				fenceLine = true;
-			}
-		} else if (marker && !(marker[1]![0] === '`' && marker[2]!.includes('`'))) {
-			fence = { start: lineStart, char: marker[1]![0]!, length: marker[1]!.length };
-			fenceLine = true;
+export function asReferenceRequests(value: unknown, limit = MAX_REFERENCES): ReferenceRequest[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	const requests: ReferenceRequest[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		const request = asReferenceLike(item);
+		if (!request) {
+			continue;
 		}
-		if (!fence && !fenceLine) {
-			inlineCodeRanges(text, lineStart, lineEnd, ranges);
+		const key = referenceKey(request);
+		if (seen.has(key)) {
+			continue;
 		}
-		if (newline < 0) {
+		seen.add(key);
+		requests.push(request);
+		if (requests.length >= Math.max(1, Math.min(limit, MAX_REFERENCES))) {
 			break;
 		}
-		lineStart = newline + 1;
 	}
-	if (fence) {
-		ranges.push({ start: fence.start, end: text.length });
-	}
-	return ranges;
-}
-
-function inlineCodeRanges(text: string, from: number, to: number, ranges: CodeRange[]): void {
-	const runs: BacktickRun[] = [];
-	for (let index = from; index < to; index += 1) {
-		if (text[index] !== '`') {
-			continue;
-		}
-		const start = index;
-		while (index < to && text[index] === '`') {
-			index += 1;
-		}
-		runs.push({ start, end: index, length: index - start });
-	}
-	if (runs.length < 2) {
-		return;
-	}
-	// The next run of the same length is the only possible closer; precomputing it keeps this
-	// linear even for a pathological line of stray backticks.
-	const next = new Array<number | undefined>(runs.length);
-	const seen = new Map<number, number>();
-	for (let index = runs.length - 1; index >= 0; index -= 1) {
-		const run = runs[index]!;
-		next[index] = seen.get(run.length);
-		seen.set(run.length, index);
-	}
-	for (let index = 0; index < runs.length; ) {
-		const open = runs[index]!;
-		// Backslash escapes do not work inside a span, so only an opener is checked.
-		if (isEscaped(text, open.start)) {
-			index += 1;
-			continue;
-		}
-		const close = next[index];
-		if (close === undefined) {
-			index += 1;
-			continue;
-		}
-		ranges.push({ start: open.start, end: runs[close]!.end });
-		index = close + 1;
-	}
-}
-
-/** Whether an odd number of backslashes immediately precedes `index`. */
-function isEscaped(text: string, index: number): boolean {
-	let count = 0;
-	for (let before = index - 1; before >= 0 && text[before] === '\\'; before -= 1) {
-		count += 1;
-	}
-	return count % 2 === 1;
-}
-
-/** Every reference occurrence in the text, in order. Never throws; malformed tokens and code are skipped. */
-export function parseReferences(text: string): ParsedReference[] {
-	const found: ParsedReference[] = [];
-	const code = codeRanges(text);
-	let codeIndex = 0;
-	for (let index = 0; index < text.length; index += 1) {
-		if (!isAtSign(text[index]) || !canStartReference(index === 0 ? undefined : text[index - 1])) {
-			continue;
-		}
-		while (codeIndex < code.length && code[codeIndex]!.end <= index) {
-			codeIndex += 1;
-		}
-		if (codeIndex < code.length && code[codeIndex]!.start <= index) {
-			continue;
-		}
-		const scanned = scanToken(text, index);
-		if (!scanned) {
-			continue;
-		}
-		const parsed = parseToken(scanned.raw);
-		if (!parsed) {
-			continue;
-		}
-		found.push({ ...parsed, start: index, end: scanned.end });
-		index = scanned.end - 1;
-	}
-	return found;
-}
-
-/** The token that represents one reference, including the leading `@`. */
-export function formatReference(reference: Omit<ParsedReference, 'start' | 'end'>): string {
-	const path = quotePath(reference.path);
-	if (reference.kind === 'symbol') {
-		return `@symbol:${path}:${reference.name ?? ''}`;
-	}
-	const slash = reference.kind === 'folder' ? '/' : '';
-	const range = reference.range
-		? `:${reference.range.start}${reference.range.end === reference.range.start ? '' : `-${reference.range.end}`}`
-		: '';
-	return `@${path}${slash}${range}`;
-}
-
-/** Whether a failed reference is worth reporting (a decorator, prose mention or punctuation fragment is not). */
-export function looksLikePath(reference: ParsedReference): boolean {
-	if (reference.kind !== 'file') {
-		return true;
-	}
-	const path = reference.path;
-	// Keep the old shape rule: `.`, `/` or `:` is what made a token look like a path.
-	if (!path.includes('/') && !path.includes('.') && !path.includes(':')) {
-		return false;
-	}
-	// Punctuation-only fragments (`...]`, `...`, `.:`) are Markdown/prose, not missing files.
-	return /[\p{L}\p{N}/\\]/u.test(path);
+	return requests;
 }
 
 /**
@@ -408,189 +268,4 @@ function smaller(candidate: RangeLike, current: RangeLike): RangeLike {
 		return candidate.end.line < current.end.line ? candidate : current;
 	}
 	return candidate.end.character <= current.end.character ? candidate : current;
-}
-
-interface Scanned {
-	raw: string;
-	end: number;
-}
-
-function scanToken(text: string, at: number): Scanned | null {
-	const to = tokenEnd(text, at + 1);
-	if (to <= at + 1) {
-		return null;
-	}
-	const symbol = text.startsWith('symbol:', at + 1);
-	const end = trimTokenEnd(text, at + 1, to, symbol);
-	if (end <= at + 1) {
-		return null;
-	}
-	return { raw: text.slice(at + 1, end), end };
-}
-
-function tokenEnd(text: string, from: number): number {
-	const quote = quoteStart(text, from);
-	if (quote !== undefined) {
-		const read = readQuoted(text, quote);
-		if (!read) {
-			return from;
-		}
-		let index = read.end;
-		while (index < text.length && !/\s/.test(text[index]!) && !TOKEN_END.test(text[index]!)) {
-			index += 1;
-		}
-		return index;
-	}
-	// Chinese prose puts "，接下来" right after a name with no space, so an unquoted token also
-	// ends at a CJK prose mark. ASCII marks keep their old tail-only rule (a quoted name can carry
-	// any of them), and `:` / `.` stay inside the path for ranges and extensions.
-	let index = from;
-	while (index < text.length && !/\s/.test(text[index]!) && !TOKEN_END.test(text[index]!)) {
-		index += 1;
-	}
-	return index;
-}
-
-function trimTokenEnd(text: string, from: number, to: number, symbol: boolean): number {
-	const quote = quoteStart(text, from);
-	if (quote !== undefined) {
-		const read = readQuoted(text, quote);
-		if (!read) {
-			return from;
-		}
-		const suffix = text.slice(read.end, to);
-		const trimmed = symbol ? suffix.replace(SYMBOL_TAIL, '') : suffix.replace(OTHER_TAIL, '');
-		return read.end + trimmed.length;
-	}
-	const raw = text.slice(from, to);
-	const trimmed = symbol ? raw.replace(SYMBOL_TAIL, '') : raw.replace(OTHER_TAIL, '');
-	return from + trimmed.length;
-}
-
-/** Where a quoted path starts, accounting for the `symbol:` prefix. */
-function quoteStart(text: string, from: number): number | undefined {
-	if (text[from] === '"') {
-		return from;
-	}
-	if (text.startsWith('symbol:', from) && text[from + 7] === '"') {
-		return from + 7;
-	}
-	return undefined;
-}
-
-function readQuoted(text: string, start: number): { value: string; end: number } | null {
-	let value = '';
-	let index = start + 1;
-	while (index < text.length) {
-		const char = text[index]!;
-		if (char === '\\' && index + 1 < text.length) {
-			const next = text[index + 1]!;
-			if (next === '"' || next === '\\') {
-				value += next;
-				index += 2;
-				continue;
-			}
-			value += '\\';
-			index += 1;
-			continue;
-		}
-		if (char === '"') {
-			return { value, end: index + 1 };
-		}
-		value += char;
-		index += 1;
-	}
-	return null;
-}
-
-function parseToken(raw: string): Omit<ParsedReference, 'start' | 'end'> | null {
-	if (raw.startsWith('symbol:')) {
-		const rest = raw.slice('symbol:'.length);
-		if (!rest) {
-			return null;
-		}
-		if (rest.startsWith('"')) {
-			const read = readQuoted(rest, 0);
-			if (!read || !read.value) {
-				return null;
-			}
-			const after = rest.slice(read.end);
-			if (!after.startsWith(':') || after.length === 1) {
-				return null;
-			}
-			return { kind: 'symbol', path: read.value, name: after.slice(1) };
-		}
-		const split = rest.lastIndexOf(':');
-		if (split <= 0 || split === rest.length - 1) {
-			return null;
-		}
-		const path = rest.slice(0, split);
-		const name = rest.slice(split + 1);
-		return path && name ? { kind: 'symbol', path, name } : null;
-	}
-	if (raw.startsWith('"')) {
-		const read = readQuoted(raw, 0);
-		if (!read || !read.value) {
-			return null;
-		}
-		let after = raw.slice(read.end);
-		let folder = read.value.endsWith('/');
-		if (after.startsWith('/')) {
-			folder = true;
-			after = after.slice(1);
-		}
-		if (folder) {
-			if (after) {
-				return null;
-			}
-			const path = read.value.replace(/\/+$/, '');
-			return path ? { kind: 'folder', path } : null;
-		}
-		if (!after) {
-			return { kind: 'file', path: read.value };
-		}
-		if (!after.startsWith(':')) {
-			return null;
-		}
-		const parsedRange = parseRange(after.slice(1));
-		return parsedRange ? { kind: 'file', path: read.value, range: parsedRange } : null;
-	}
-	let path = raw;
-	let lines: LineRange | undefined;
-	const range = /:(\d+)(?:-(\d+))?$/.exec(raw);
-	if (range) {
-		lines = parseRange(`${range[1]}${range[2] ? `-${range[2]}` : ''}`);
-		if (!lines) {
-			return null;
-		}
-		path = raw.slice(0, range.index);
-	}
-	if (path.endsWith('/')) {
-		if (lines) {
-			return null;
-		}
-		path = path.replace(/\/+$/, '');
-		return path ? { kind: 'folder', path } : null;
-	}
-	return path ? { kind: 'file', path, range: lines } : null;
-}
-
-function parseRange(text: string): LineRange | undefined {
-	const match = /^(\d+)(?:-(\d+))?$/.exec(text);
-	if (!match) {
-		return undefined;
-	}
-	const start = Number(match[1]);
-	const end = match[2] ? Number(match[2]) : start;
-	if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
-		return undefined;
-	}
-	return { start, end };
-}
-
-function quotePath(path: string): string {
-	if (!/[\s":]/.test(path) && !path.startsWith('symbol:')) {
-		return path;
-	}
-	return `"${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }

@@ -6,7 +6,7 @@
  * thinking blocks are bound to the conversation turn that produced them, so echoing
  * a stripped copy gains nothing and risks a signature refusal.
  */
-import { isImageAttachment, renderAttachments } from '../../messages/render';
+import { isImageAttachment, userText } from '../../messages/render';
 import type { ImagePart, Message, ToolCall, ToolDeclaration } from '../../types';
 
 export interface AnthropicWireMessage {
@@ -64,8 +64,7 @@ export function toAnthropicMessages(messages: readonly Message[]): {
 			continue;
 		}
 		const blocks: unknown[] = [];
-		const references = renderAttachments(message.attachments);
-		const text = [references, message.content].filter(Boolean).join('\n\n');
+		const text = userText(message);
 		if (text) {
 			blocks.push({ type: 'text', text });
 		}

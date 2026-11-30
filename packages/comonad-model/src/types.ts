@@ -130,14 +130,52 @@ export interface SourceRange {
 	unit: 'line' | 'page';
 }
 
+/**
+ * What the user picked from the mention picker. Only explicit picks become references; prose is
+ * never parsed. The request is the stable identity of one reference, separate from what resolving
+ * it produced (a symbol's line range, the pages of a PDF the budgets allowed).
+ */
+export interface ReferenceRequest {
+	kind: 'file' | 'folder' | 'symbol';
+	/** Workspace-relative, or absolute for a native selection. */
+	path: string;
+	/** 1-based; lines for text, pages for a document. Absent for folders and symbols. */
+	range?: { start: number; end: number };
+	/** Required when `kind` is `symbol`. */
+	symbol?: string;
+}
+
+/**
+ * One notation in a prompt, with the offsets that place it there: `content.slice(start, end)` is
+ * `formatReference(request)` as the composer wrote it. The offsets are display state, so they are
+ * recorded with the message rather than re-derived from the text — a pasted `@` is never a pick.
+ */
+export interface ReferenceSpan {
+	/** Offset of the notation's first character in {@link Message.content}. */
+	start: number;
+	/** Offset one past the notation's last character. */
+	end: number;
+	request: ReferenceRequest;
+}
+
+/** Where one attachment came from: the request, plus what the resolver actually read. */
+export interface AttachmentSource {
+	path?: string;
+	range?: SourceRange;
+	symbol?: string;
+	hash?: string;
+	/** The explicit pick this part belongs to; several parts may share one request. */
+	request?: ReferenceRequest;
+}
+
 /** Text resolved from a reference. `origin` decides whether an edit re-resolves it. */
 export interface TextAttachment {
 	kind: 'text';
 	origin: 'user' | 'reference';
-	form: 'file' | 'folder' | 'symbol' | 'note' | 'error';
+	form: 'file' | 'folder' | 'symbol' | 'source' | 'note' | 'error';
 	/** A display name for a composer paste; resolved references leave it empty. */
 	name?: string;
-	source: { path?: string; range?: SourceRange; symbol?: string; hash?: string };
+	source: AttachmentSource;
 	text: string;
 	truncated?: boolean;
 }
@@ -146,6 +184,7 @@ export interface TextAttachment {
 export interface ImageAttachment extends ImagePart {
 	kind: 'image';
 	origin: 'user' | 'reference' | 'tool';
+	source?: AttachmentSource;
 }
 
 /** PDF bytes with the text extracted for the selected pages. */
@@ -160,6 +199,7 @@ export interface DocumentAttachment {
 	text?: string;
 	textUnavailable?: boolean;
 	truncated?: boolean;
+	source?: AttachmentSource;
 }
 
 export type AttachmentPart = TextAttachment | ImageAttachment | DocumentAttachment;
@@ -177,6 +217,11 @@ export interface Message {
 	content: string;
 	/** Typed context the message carries: resolved references, prompt images, or tool images. */
 	attachments?: AttachmentPart[];
+	/**
+	 * The pill notations in `content` and the picks they stand for. A prompt is prose with picks
+	 * written inline, so this is what keeps a message's chips structured after the text is stored.
+	 */
+	referenceSpans?: ReferenceSpan[];
 	reasoning?: string;
 	toolCalls?: ToolCall[];
 	toolCallId?: string;

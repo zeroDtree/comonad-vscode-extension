@@ -85,6 +85,8 @@ import type {
 	Message,
 	ModelContext,
 	NoticeDetail,
+	ReferenceRequest,
+	ReferenceSpan,
 	SessionPolicy,
 	TodoItem,
 	ToolCall,
@@ -125,7 +127,9 @@ import {
 	type Session,
 	type SwipeCarry,
 } from './sessions';
-import { scopeOf, type ResolveResult } from './references';
+import { createReferenceBudget, scopeOf, type ReferenceBudget, type ResolveResult } from './references';
+import { referenceKey, referenceOfAttachment } from '../lib/references';
+import { asReferenceSpans, proseOf, renderSpanSlices, trimWithSpans } from '../lib/reference-spans';
 
 /** The summary is a short, non-thinking call; it must not inherit the chat's max effort. */
 const SUMMARY_MAX_TOKENS = 3_072;
@@ -158,6 +162,19 @@ export interface TurnInput {
 	text: string;
 	/** Typed context to send with this prompt; already stored, so only metadata travels. */
 	attachments?: AttachmentPart[];
+	/**
+	 * The explicit references this prompt carries, as the user picked them. Three states:
+	 * `undefined` keeps the references an edited prompt already had (a replay, a continue, an older
+	 * session); `[]` drops them all; an array is the wanted set, and an unchanged `referenceKey`
+	 * reuses the part the previous message already holds instead of reading the file again.
+	 */
+	references?: ReferenceRequest[];
+	/**
+	 * Where each of those picks sits inside `text`: the composer writes a pick as its notation and
+	 * records the offsets, so the prompt stays prose plus pills. Absent means the text carries no
+	 * structured picks (a replay, a continue, an older session).
+	 */
+	referenceSpans?: ReferenceSpan[];
 	sessionId?: string;
 	policy?: Partial<SessionPolicy>;
 	/** Identifies the calling surface; events and approvals are routed by it. */
@@ -180,7 +197,7 @@ export interface TurnInput {
 	 * and a rewrite cut, so a blocked prompt never pays for the read. `@` tokens are resolved by the
 	 * agent itself; this hook is only for references that are not spelled as tokens.
 	 */
-	resolveAttachments?: (session: Session, signal: AbortSignal) => Promise<ResolveResult | undefined>;
+	resolveAttachments?: (session: Session, signal: AbortSignal, budget?: ReferenceBudget) => Promise<ResolveResult | undefined>;
 }
 
 export interface TurnResult {
@@ -344,6 +361,51 @@ function callIdOf(request: AgentSpawnRequest): string | undefined {
 
 const MAX_SUBAGENTS = 4;
 
+/** The `referenceKey` of the request a part was resolved from; absent for a part that predates it. */
+function requestKeyOf(part: AttachmentPart): string | undefined {
+	const request = part.source?.request;
+	return request ? referenceKey(request) : undefined;
+}
+
+/** A best-effort key for a part stored before picks were kept: its form and source identify it. */
+function legacyRequestKey(part: AttachmentPart): string | undefined {
+	if (part.origin !== 'reference') {
+		return undefined;
+	}
+	const request = referenceOfAttachment(part);
+	return request ? referenceKey(request) : undefined;
+}
+
+/** The explicit requests a surface asked for, in order and without a repeated key. */
+function wantedReferences(requests: readonly ReferenceRequest[]): ReferenceRequest[] {
+	const wanted: ReferenceRequest[] = [];
+	const seen = new Set<string>();
+	for (const request of requests) {
+		const key = referenceKey(request);
+		if (seen.has(key)) {
+			continue;
+		}
+		seen.add(key);
+		wanted.push(request);
+	}
+	return wanted;
+}
+
+/** Every pick a prompt can name: what the surface sent, plus what each of its parts was read from. */
+function referenceRequests(
+	sent: readonly ReferenceRequest[] | undefined,
+	attachments: readonly AttachmentPart[],
+): ReferenceRequest[] {
+	const requests = [...(sent ?? [])];
+	for (const part of attachments) {
+		const request = part.source?.request ?? referenceOfAttachment(part);
+		if (request) {
+			requests.push(request);
+		}
+	}
+	return wantedReferences(requests);
+}
+
 declare module 'cordis' {
 	interface Context {
 		agent: Agent;
@@ -467,7 +529,10 @@ export class Agent extends Service {
 	}
 
 	async runTurn(input: TurnInput): Promise<TurnResult> {
-		let text = input.text.trim();
+		// The prompt is stored trimmed, and the pills move with the text they point into.
+		const submitted = trimWithSpans(input.text, input.referenceSpans);
+		let text = submitted.text;
+		let spans: ReferenceSpan[] = submitted.spans;
 		const trigger: GenerationTrigger = input.trigger ?? 'normal';
 		if (input.rewriteAt !== undefined && trigger !== 'normal') {
 			return { sessionId: input.sessionId ?? '', text: 'Error: only a new prompt can be edited.', promptKept: false };
@@ -488,10 +553,13 @@ export class Agent extends Service {
 		if (replay) {
 			swipes = target ? this.ctx.sessions.swipeCarry(target) : undefined;
 			const replayed = target ? this.ctx.sessions.replayLast(target) : { text: '', replaced: [], notes: [] };
-			if (!replayed.text && !replayed.attachments?.length) {
+			if (!replayed.text && !replayed.attachments?.length && !replayed.referenceSpans?.length) {
 				return { sessionId: target, text: 'There is nothing to generate again yet.' };
 			}
-			text = replayed.text;
+			// The stored prompt comes back exactly as it was written, its pills where they were.
+			const again = trimWithSpans(replayed.text, replayed.referenceSpans);
+			text = again.text;
+			spans = again.spans;
 			// A replayed prompt brings its attachments back; an explicit new set wins.
 			attachments = input.attachments?.length ? input.attachments : replayed.attachments;
 			restore = replayed.replaced;
@@ -510,7 +578,15 @@ export class Agent extends Service {
 			this.ctx.sessions.save(session);
 			this.ctx.sessions.changed(session.id);
 		};
-		if (!text && !attachments?.length && !input.resolveAttachments && trigger !== 'continue' && trigger !== 'impersonate') {
+		// An edit that names no set keeps the references the message already has; an empty box must
+		// still run when those parts exist, or the locked list could never be resent.
+		const keptReferences =
+			input.rewriteAt !== undefined && input.references === undefined
+				? (session.transcript[input.rewriteAt]?.attachments ?? []).some((part) => part.origin === 'reference')
+				: false;
+		// An empty box with nothing else to send is not a prompt. Pills are prose here — their notation
+		// is in `text` — so a prompt that is only picks already counts as text.
+		if (!text && !attachments?.length && !input.references?.length && !keptReferences && !input.resolveAttachments && trigger !== 'continue' && trigger !== 'impersonate') {
 			return { sessionId: session.id, text: '' };
 		}
 		// A continuation is written into the reply it carries on, so there has to be one: in a chat
@@ -550,7 +626,23 @@ export class Agent extends Service {
 		// a compaction in the middle of this turn cannot make it look like a later message.
 		const askedAt = Date.now();
 		const seed = (): Message[] =>
-			prompted ? [...session.transcript, { role: 'user', content: text, attachments, at: askedAt } as Message] : [...session.transcript];
+			prompted
+				? [
+						...session.transcript,
+						{ role: 'user', content: text, attachments, ...(spans.length ? { referenceSpans: spans } : {}), at: askedAt } as Message,
+					]
+				: [...session.transcript];
+		// The audit line for this prompt: its prose, the picks it named and one note per attachment.
+		// The pills are read out of the text, so a formatter change cannot lose what was asked for.
+		const auditPrompt = (): Record<string, unknown> => {
+			const references = renderSpanSlices(text, spans);
+			return {
+				kind: 'user',
+				text: clip(text, 2_000),
+				images: attachmentNotes(attachments),
+				...(references.length ? { references } : {}),
+			};
+		};
 		// Whether the rewrite has cut the transcript, and whether the seeded prompt has been saved.
 		// The catch below uses them to leave a stopped turn in a state a reload can reproduce.
 		let cut = false;
@@ -586,8 +678,15 @@ export class Agent extends Service {
 						: `Model profile "${session.policy.model}" is gone — pick another model in the model menu.`;
 				this.notice({ sessionId: session.id, surface: input.surface }, message);
 			}
-			if (session.title === 'New session' && (text || attachments?.length)) {
-				session.title = text ? threadTitle(text) : 'Attachment prompt';
+			// The title is what the user wrote, not the picks they wrote it around: a prompt made only
+			// of picks has no prose to name it, and says so.
+			const prose = proseOf(text, spans);
+			if (session.title === 'New session' && (prose || attachments?.length || input.references?.length)) {
+				session.title = prose
+					? threadTitle(prose)
+					: input.references?.length || spans.length
+						? 'Reference prompt'
+						: 'Attachment prompt';
 			}
 			const config = this.ctx.settings.get();
 			const contexts: string[] = [];
@@ -648,25 +747,59 @@ export class Agent extends Service {
 			}
 			// User references are resolved after the cut and the policy merge, then seeded into the user
 			// message. Hooks' contexts stay in the system block; a replay reuses the stored snapshot and
-			// never reads a file again.
+			// never reads a file again. An edited prompt reconciles its picks by `referenceKey`: an
+			// unchanged reference reuses the part the old message holds, so no file is read twice.
 			if (prompted && !replay) {
-				const samePrompt = input.rewriteAt !== undefined && previous !== undefined && text === previous.content;
-				if (samePrompt) {
-					if (input.attachments?.length) {
-						attachments = [
-							...input.attachments,
-							...(previous.attachments ?? []).filter((part) => part.origin === 'reference'),
-						];
-					}
+				const base = input.rewriteAt !== undefined
+					? (input.attachments?.length ? input.attachments : (previous?.attachments ?? []).filter((part) => part.origin === 'user'))
+					: (input.attachments ?? []);
+				// What the prompt already carried; a new prompt has nothing to reuse.
+				const before = previous?.attachments ?? [];
+				let referenced: AttachmentPart[];
+				let resolved: ResolveResult = { attachments: [] };
+				let native: ResolveResult | undefined;
+				// One pool for explicit picks and native selections, so a turn cannot spend it twice.
+				const budget = createReferenceBudget();
+				if (input.references === undefined) {
+					// A replay, a continue or an older session named no set: keep the references it had.
+					referenced = before.filter((part) => part.origin === 'reference');
 				} else {
-					const base = input.rewriteAt !== undefined
-						? (input.attachments?.length ? input.attachments : (previous?.attachments ?? []).filter((part) => part.origin === 'user'))
-						: (input.attachments ?? []);
-					let resolved: ResolveResult = { attachments: [] };
-					let native: ResolveResult | undefined;
+					const wanted = wantedReferences(input.references);
+					const groups = new Map<string, AttachmentPart[]>();
+					for (const part of before) {
+						// A part stored before picks were recorded has no request; its form and path
+						// still identify it, so an edit that sends the rebuilt pick reuses the snapshot.
+						const key = requestKeyOf(part) ?? legacyRequestKey(part);
+						if (!key) {
+							continue;
+						}
+						const group = groups.get(key);
+						if (group) {
+							group.push(part);
+						} else {
+							groups.set(key, [part]);
+						}
+					}
+					// Only a key the prompt did not have is read; the rest is already in hand.
+					const missing = wanted.filter((request) => !groups.has(referenceKey(request)));
 					try {
-						if (text.trim()) {
-							resolved = await abortable(turn.signal, this.ctx.references.resolve(text, scopeOf(session.policy), turn.signal));
+						if (missing.length) {
+							resolved = await abortable(
+								turn.signal,
+								this.ctx.references.resolveAll(missing, scopeOf(session.policy), turn.signal, budget),
+							);
+							for (const part of resolved.attachments) {
+								const key = requestKeyOf(part);
+								if (!key) {
+									continue;
+								}
+								const group = groups.get(key);
+								if (group) {
+									group.push(part);
+								} else {
+									groups.set(key, [part]);
+								}
+							}
 						}
 					} catch (error) {
 						if (turn.signal.aborted) {
@@ -674,23 +807,45 @@ export class Agent extends Service {
 						}
 						this.ctx.log.message(`references: ${describe(error)}`);
 					}
-					try {
-						if (input.resolveAttachments) {
-							native = await abortable(turn.signal, input.resolveAttachments(session, turn.signal));
+					// The wanted order decides the transcript order, whatever was reused and what was read.
+					referenced = [];
+					for (const request of wanted) {
+						const group = groups.get(referenceKey(request));
+						if (group?.length) {
+							referenced.push(...group);
 						}
-					} catch (error) {
-						if (turn.signal.aborted) {
-							throw error;
-						}
-						this.ctx.log.message(`references: ${describe(error)}`);
 					}
-					attachments = [...base, ...resolved.attachments, ...(native?.attachments ?? [])];
-					for (const notice of [...(resolved.notices ?? []), ...(native?.notices ?? [])]) {
-						this.notice(ref, notice);
+				}
+				try {
+					if (input.resolveAttachments) {
+						native = await abortable(turn.signal, input.resolveAttachments(session, turn.signal, budget));
 					}
-					for (const error of [...(resolved.errors ?? []), ...(native?.errors ?? [])]) {
-						this.notice(ref, `reference ${error.token}: ${error.message}`);
+				} catch (error) {
+					if (turn.signal.aborted) {
+						throw error;
 					}
+					this.ctx.log.message(`references: ${describe(error)}`);
+				}
+				// A native selection of a file the prompt already picked must not send it twice.
+				const paths = new Set(referenced.map((part) => part.source?.path).filter((path): path is string => Boolean(path)));
+				const extra = (native?.attachments ?? []).filter((part) => !part.source?.path || !paths.has(part.source.path));
+				attachments = [...base, ...referenced, ...extra];
+				// A pill is trusted only if the turn really carries its pick: the set is what the surface
+				// named plus what every attachment can name (a part stored before picks were recorded is
+				// rebuilt from its form and path). The notation must also be the one written today. The
+				// offsets are the ones `trimWithSpans` moved onto the stored text; an edit that sends no
+				// spans keeps the ones the edited prompt had, where they still hold.
+				const claimed = input.referenceSpans !== undefined ? spans : input.rewriteAt !== undefined ? previous?.referenceSpans : undefined;
+				spans = asReferenceSpans(claimed, text, referenceRequests(input.references, attachments), 'ingest');
+				for (const notice of new Set([...(resolved.notices ?? []), ...(native?.notices ?? [])])) {
+					this.notice(ref, notice);
+				}
+				const errors = new Map<string, string>();
+				for (const error of [...(resolved.errors ?? []), ...(native?.errors ?? [])]) {
+					errors.set(error.token, error.message);
+				}
+				for (const [token, message] of errors) {
+					this.notice(ref, `reference ${token}: ${message}`);
 				}
 				if (attachments?.length) {
 					const completed: AttachmentPart[] = [];
@@ -729,11 +884,7 @@ export class Agent extends Service {
 				session.transcript = seeded;
 				committed = true;
 				this.ctx.sessions.save(session);
-				this.ctx.audit.write(session.id, {
-					kind: 'user',
-					text: clip(text, 2_000),
-					images: attachmentNotes(attachments),
-				});
+				this.ctx.audit.write(session.id, auditPrompt());
 			}
 			// What the model is asked to do when the turn carries no prompt of its own. It is also said *as a
 			// turn*: a request whose last turn is the model's own is completed by OpenAI but refused outright
@@ -901,7 +1052,7 @@ export class Agent extends Service {
 				session.transcript = seeded;
 				committed = true;
 				this.ctx.sessions.save(session);
-				this.ctx.audit.write(session.id, { kind: 'user', text: clip(text, 2_000), images: attachmentNotes(attachments) });
+				this.ctx.audit.write(session.id, auditPrompt());
 			}
 			return await this.execute(session, state, turn);
 		} catch (error) {

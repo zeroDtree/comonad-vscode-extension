@@ -28,6 +28,7 @@ export {
 	isTextAttachment,
 	renderAttachments,
 	renderReference,
+	userText,
 } from './messages/render';
 export {
 	OPENAI_CHAT_OPTIONS,
@@ -120,6 +121,7 @@ export type { SseLimits } from './transport/security';
 export type { SseEvent, Transport, TransportRequest, TransportResponse } from './transport/transport';
 export type {
 	AttachmentPart,
+	AttachmentSource,
 	AttemptRecord,
 	ChatOptions,
 	ChatRequest,
@@ -136,6 +138,8 @@ export type {
 	Pricing,
 	ProviderStreamEvent,
 	ReasoningEffort,
+	ReferenceRequest,
+	ReferenceSpan,
 	RuntimeStreamEvent,
 	SourceRange,
 	SwipeInfo,

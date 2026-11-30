@@ -88,6 +88,10 @@ export function estimateAttachments(attachments?: readonly AttachmentPart[]): nu
 	let total = 0;
 	for (const part of attachments ?? []) {
 		if (part.kind === 'text') {
+			// A reference note (budget omission) is UI state, not wire content.
+			if (part.origin === 'reference' && part.form === 'note') {
+				continue;
+			}
 			total += countRaw(part.text);
 		} else if (part.kind === 'image') {
 			total += estimateImageTokens(part);

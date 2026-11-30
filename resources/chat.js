@@ -6,7 +6,8 @@
 	const vscode = acquireVsCodeApi();
 	const $ = (id) => document.getElementById(id);
 	const messagesEl = $('messages');
-	const input = $('input');
+	/** The composer's mount: `window.__comonadComposer` owns everything inside this box. */
+	const composerMount = $('input');
 	const composerPastesEl = $('composer-pastes');
 	const composerImagesEl = $('composer-images');
 	const mentionEl = $('mention');
@@ -108,7 +109,7 @@
 			closeChats();
 		}
 		if (mention && !event.target.closest?.('#mention') && !event.target.closest?.('#input')) {
-			closeMention();
+			dismissMention();
 		}
 	});
 	window.addEventListener('blur', () => {
@@ -116,7 +117,7 @@
 		hideFlyout();
 		closePlanMenu(false);
 		closeChats();
-		closeMention();
+		dismissMention();
 	});
 
 	/* ------------------------------------------------------------------ pill menus */
@@ -385,9 +386,9 @@
 			event.preventDefault();
 			if (modelQuery) {
 				modelQuery = '';
-				const input = modelSearch && modelSearch.querySelector('input');
-				if (input) {
-					input.value = '';
+				const field = modelSearch && modelSearch.querySelector('input');
+				if (field) {
+					field.value = '';
 				}
 				renderModelList();
 			} else {
@@ -402,17 +403,17 @@
 		modelFlyout.innerHTML = '';
 		modelSearch = document.createElement('div');
 		modelSearch.className = 'pill-flyout-search';
-		const input = document.createElement('input');
-		input.type = 'search';
-		input.placeholder = 'Search models — name or id';
-		input.value = modelQuery;
-		input.setAttribute('aria-label', 'Search models');
-		input.addEventListener('input', () => {
-			modelQuery = input.value;
+		const field = document.createElement('input');
+		field.type = 'search';
+		field.placeholder = 'Search models — name or id';
+		field.value = modelQuery;
+		field.setAttribute('aria-label', 'Search models');
+		field.addEventListener('input', () => {
+			modelQuery = field.value;
 			renderModelList();
 		});
-		input.addEventListener('keydown', modelSearchKey);
-		modelSearch.append(input);
+		field.addEventListener('keydown', modelSearchKey);
+		modelSearch.append(field);
 		modelList = document.createElement('div');
 		modelList.className = 'pill-flyout-list';
 		modelList.addEventListener('keydown', (event) => {
@@ -666,6 +667,12 @@
 	let shownSession = null;
 	/** The open @ picker, if any. */
 	let mention = null;
+	/**
+	 * The query run the reader closed by hand (Escape, a click away, losing focus). The composer keeps
+	 * reporting the same `@…`/`/…` run while the caret stays in it; without this it would reopen the
+	 * picker on the next keystroke, which is not what dismissing it means.
+	 */
+	let mentionDismissed = null;
 	let running = false;
 	/** The chat whose turn is running, so Stop targets it after the user switches away. */
 	let runningSession = null;
@@ -1010,9 +1017,72 @@
 		return String(turn.sessionId || (state && state.sessionId) || '') + ':' + turn.index;
 	}
 
+	/**
+	 * The spans a prompt body can paint: a valid pick, inside the text, in order, never overlapping,
+	 * and no more of them than one prompt may carry. A bad span loses its pill, never the text.
+	 */
+	function validPromptSpans(text, spans) {
+		const body = String(text ?? '');
+		const kept = [];
+		for (const span of Array.isArray(spans) ? spans : []) {
+			if (!span || !referenceIsValid(span.request)) {
+				continue;
+			}
+			const start = Number(span.start);
+			const end = Number(span.end);
+			if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > body.length) {
+				continue;
+			}
+			const last = kept[kept.length - 1];
+			if (last && start < last.end) {
+				continue;
+			}
+			kept.push({ start, end, request: span.request });
+			if (kept.length >= MAX_COMPOSER_REFS) {
+				break;
+			}
+		}
+		return kept;
+	}
+
+	/** Where a turn's picks sit in its prompt: the host's spans, whenever they are drawable. */
+	function promptSpansOf(turn) {
+		if (!turn) {
+			return [];
+		}
+		// A host turn carries `referenceSpans`; a live turn can hold either name. An empty
+		// `promptSpans` must not hide a non-empty alias.
+		const spans = Array.isArray(turn.promptSpans) && turn.promptSpans.length ? turn.promptSpans : turn.referenceSpans;
+		return validPromptSpans(turn.prompt, spans);
+	}
+
+	/** The picks the pills already cover: their attachments are painted inline and need no chip. */
+	function coveredReferenceKeys(turn) {
+		return new Set(promptSpansOf(turn).map((span) => referenceKey(span.request)));
+	}
+
+	/** How many rows a bubble draws: one per pill, plus one for every chip the spans do not cover. */
+	function promptChipCount(turn) {
+		const { views, pending } = promptChipViews(turn);
+		return promptSpansOf(turn).length + views.length + pending.length;
+	}
+
 	function promptIsLong(turn) {
 		const text = String(turn.prompt || '');
-		return text.length > PROMPT_CLAMP_CHARS || text.split('\n').length > PROMPT_CLAMP_LINES;
+		// A chip is a row of the bubble too: enough of them fill the folded height without any text.
+		const rows = (text ? text.split('\n').length : 0) + promptChipCount(turn);
+		return text.length > PROMPT_CLAMP_CHARS || rows > PROMPT_CLAMP_LINES;
+	}
+
+	/** Whether a bubble carries a prompt at all: text, pills, attachments, or the picks behind them. */
+	function turnHasPrompt(turn) {
+		return Boolean(
+			turn &&
+				(turn.prompt ||
+					(turn.promptAttachments && turn.promptAttachments.length) ||
+					(turn.references && turn.references.length) ||
+					promptSpansOf(turn).length),
+		);
 	}
 
 	/** Applies the remembered state to a freshly drawn bubble and its action-row button. */
@@ -1684,81 +1754,244 @@
 		return button;
 	}
 
-	/** Resolved text references, as compact chips beside the prompt; file and paste chips open on click. */
-	function referenceChips(parts, turn) {
-		const refs = Array.isArray(parts)
-			? parts.map((part, index) => ({ part, index })).filter(({ part }) => part.kind === 'text' || part.kind === 'document')
-			: [];
-		if (!refs.length) {
-			return null;
-		}
-		const box = document.createElement('div');
-		box.className = 'refs';
-		for (const { part, index } of refs) {
-			const chip = document.createElement('span');
-			chip.className = 'ref' + (part.form === 'error' ? ' error' : '');
-			const source = part.source || {};
-			if (part.kind === 'document') {
-				const pages = part.pages ? ' · p.' + part.pages.start + (part.pages.end === part.pages.start ? '' : '-' + part.pages.end) : '';
-				const total = part.pageCount ? '/' + part.pageCount : '';
-				chip.textContent = '📄 ' + (part.name || 'PDF') + pages + total;
-			} else if (part.name) {
-				// A composer paste: its name, never its (possibly very long) body.
-				chip.textContent = '📋 ' + part.name;
+	/**
+	 * The parts one chip stands for. A resolved reference leaves several parts (a file body, a symbol
+	 * body), and all of them carry the pick in `source.request`: one pick, one chip. A part without a
+	 * request is an attachment stored before picks were kept, so it keeps a chip of its own.
+	 */
+	function referenceViews(parts) {
+		const views = [];
+		const groups = new Map();
+		const entries = Array.isArray(parts) ? parts.map((part, index) => ({ part, index })) : [];
+		for (const { part, index } of entries) {
+			if (!part || (part.kind !== 'text' && part.kind !== 'document')) {
+				continue;
+			}
+			const request = part.source && part.source.request;
+			// A part with no pick (or with one a stored session mangled) is a chip of its own.
+			if (!referenceIsValid(request)) {
+				views.push({ parts: [part], index });
+				continue;
+			}
+			const key = referenceKey(request);
+			const group = groups.get(key);
+			if (group) {
+				group.parts.push(part);
 			} else {
-				const range = source.range ? ':' + source.range.start + (source.range.end === source.range.start ? '' : '-' + source.range.end) : '';
-				chip.textContent = (part.form === 'folder' ? '📁 ' : part.form === 'symbol' ? 'ƒ ' : '') + (source.symbol || source.path || part.form) + range;
+				const created = { request, parts: [part], index };
+				groups.set(key, created);
+				views.push(created);
 			}
-			// Only a resolved file/symbol and a composer paste carry a target; folders, PDFs and
-			// error notes stay inert. The dataset is the click handler's only input.
-			const isFileRef = part.kind === 'text' && part.origin === 'reference'
-				&& typeof source.path === 'string' && source.path
-				&& (part.form === 'file' || part.form === 'symbol');
-			const canPaste = part.kind === 'text' && part.origin === 'user' && part.form === 'note' && Boolean(turn);
-			if (isFileRef) {
-				chip.dataset.refPath = source.path;
-				if (source.range && source.range.unit === 'line') {
-					chip.dataset.refStart = String(source.range.start);
-					chip.dataset.refEnd = String(source.range.end);
-				}
-				chip.tabIndex = 0;
-				chip.setAttribute('role', 'link');
-			} else if (canPaste) {
-				chip.dataset.pasteTurn = String(turn.index);
-				chip.dataset.pasteIndex = String(index);
-				chip.dataset.pasteSession = turn.sessionId || (state && state.sessionId) || '';
-				chip.tabIndex = 0;
-				chip.setAttribute('role', 'link');
-			}
-			if (part.text) {
-				const preview = part.text.slice(0, 2_000);
-				chip.title = isFileRef
-					? 'Open in the editor\n\n' + preview
-					: canPaste
-						? 'Open the full pasted text\n\n' + preview
-						: preview;
-			} else if (isFileRef) {
-				chip.title = 'Open in the editor';
-			} else if (canPaste) {
-				chip.title = 'Open the full pasted text';
-			}
-			box.appendChild(chip);
 		}
-		return box;
+		return views;
+	}
+
+	/**
+	 * The chips a bubble still draws: an attachment no pill covers (an older request-less part, a
+	 * reference a participant added) and a pick whose parts have not arrived and has no pill either.
+	 */
+	function promptChipViews(turn) {
+		const parts = Array.isArray(turn && turn.promptAttachments) ? turn.promptAttachments : [];
+		const covered = coveredReferenceKeys(turn);
+		const views = referenceViews(parts).filter((view) => !view.request || !covered.has(referenceKey(view.request)));
+		const known = new Set();
+		for (const part of parts) {
+			const request = part && part.source && part.source.request;
+			if (referenceIsValid(request)) {
+				known.add(referenceKey(request));
+			}
+		}
+		const pending = [];
+		for (const item of Array.isArray(turn && turn.references) ? turn.references : []) {
+			const entry = composerRefEntry(item);
+			if (!entry || covered.has(entry.key) || known.has(entry.key)) {
+				continue;
+			}
+			known.add(entry.key);
+			pending.push(entry);
+		}
+		return { views, pending };
+	}
+
+	/** One chip: a pick opens the first text file or symbol it resolved; a paste opens its block. */
+	function referenceChip(view, turn) {
+		const parts = view.parts;
+		const first = parts[0];
+		const source = first.source || {};
+		const chip = document.createElement('span');
+		// A pick whose every part failed reads as an error and carries the reason in its tip.
+		const failed = parts.every((part) => part.form === 'error');
+		chip.className = 'ref' + (failed ? ' error' : '');
+		if (view.request) {
+			chip.textContent = referenceGlyph(view.request) + referenceNotation(view.request);
+		} else if (first.kind === 'document') {
+			const pages = first.pages ? ' · p.' + first.pages.start + (first.pages.end === first.pages.start ? '' : '-' + first.pages.end) : '';
+			const total = first.pageCount ? '/' + first.pageCount : '';
+			chip.textContent = '📄 ' + (first.name || 'PDF') + pages + total;
+		} else if (first.name) {
+			// A composer paste: its name, never its (possibly very long) body.
+			chip.textContent = '📋 ' + first.name;
+		} else {
+			const range = source.range ? ':' + source.range.start + (source.range.end === source.range.start ? '' : '-' + source.range.end) : '';
+			chip.textContent = (first.form === 'folder' ? '📁 ' : first.form === 'symbol' ? 'ƒ ' : '') + (source.symbol || source.path || first.form) + range;
+		}
+		// Only a resolved file/symbol and a composer paste carry a target; folders, PDFs and error
+		// notes stay inert. The dataset is the click handler's only input.
+		const target = view.request
+			? parts.find(
+					(part) =>
+						part.kind === 'text' &&
+						(part.form === 'file' || part.form === 'symbol' || part.form === 'source') &&
+						typeof (part.source && part.source.path) === 'string' &&
+						Boolean(part.source.path),
+				)
+			: first.kind === 'text' &&
+					first.origin === 'reference' &&
+					(first.form === 'file' || first.form === 'symbol' || first.form === 'source') &&
+					typeof source.path === 'string' &&
+					Boolean(source.path)
+				? first
+				: undefined;
+		const canPaste = first.kind === 'text' && first.origin === 'user' && first.form === 'note' && Boolean(turn);
+		if (target) {
+			chip.dataset.refPath = target.source.path;
+			if (target.source.range && target.source.range.unit === 'line') {
+				chip.dataset.refStart = String(target.source.range.start);
+				chip.dataset.refEnd = String(target.source.range.end);
+			}
+			chip.tabIndex = 0;
+			chip.setAttribute('role', 'link');
+		} else if (canPaste) {
+			chip.dataset.pasteTurn = String(turn.index);
+			chip.dataset.pasteIndex = String(view.index);
+			chip.dataset.pasteSession = turn.sessionId || (state && state.sessionId) || '';
+			chip.tabIndex = 0;
+			chip.setAttribute('role', 'link');
+		}
+		const preview = typeof first.text === 'string' ? first.text.slice(0, 2_000) : '';
+		if (preview) {
+			chip.title = target
+				? 'Open in the editor\n\n' + preview
+				: canPaste
+					? 'Open the full pasted text\n\n' + preview
+					: preview;
+		} else if (target) {
+			chip.title = 'Open in the editor';
+		} else if (canPaste) {
+			chip.title = 'Open the full pasted text';
+		}
+		return chip;
+	}
+
+	/** A pick whose parts have not landed yet, with no pill of its own: its chip names what is read. */
+	function pendingChip(entry) {
+		const chip = document.createElement('span');
+		chip.className = 'ref pending';
+		chip.textContent = referenceGlyph(entry.reference) + entry.notation;
+		chip.title = 'Reading ' + entry.reference.path + '…';
+		return chip;
+	}
+
+	/**
+	 * The pills follow their attachments: pending until the parts land, then error or omitted when the
+	 * resolver says so, and openable once there is a file behind them. Only the pills change here —
+	 * the bubble and the text around them are never rebuilt.
+	 */
+	function updatePromptPills(turn) {
+		const pills = turn && turn._bubble ? [...turn._bubble.querySelectorAll('.prompt-body .ref-inline')] : [];
+		if (!pills.length) {
+			return;
+		}
+		const groups = new Map();
+		for (const part of Array.isArray(turn.promptAttachments) ? turn.promptAttachments : []) {
+			const request = part && part.source && part.source.request;
+			if (!referenceIsValid(request)) {
+				continue;
+			}
+			const key = referenceKey(request);
+			const group = groups.get(key);
+			if (group) {
+				group.push(part);
+			} else {
+				groups.set(key, [part]);
+			}
+		}
+		const liveTurn = Boolean(live && live.turn === turn);
+		for (const pill of pills) {
+			const parts = groups.get(pill.dataset.refKey || '') || [];
+			if (!parts.length) {
+				// The pick's own path (written with the pill) still opens; only its state is pending.
+				pill.classList.toggle('pending', liveTurn);
+				pill.classList.remove('error', 'omitted');
+				pill.title = liveTurn ? 'Reading this reference…' : pill.dataset.refPath || pill.textContent || '';
+				continue;
+			}
+			const failed = parts.every((part) => part.form === 'error');
+			const omitted = parts.every((part) => part.form === 'note');
+			pill.classList.remove('pending');
+			pill.classList.toggle('error', failed);
+			pill.classList.toggle('omitted', omitted);
+			const target =
+				failed || omitted
+					? undefined
+					: parts.find(
+							(part) =>
+								part.kind === 'text' &&
+								(part.form === 'file' || part.form === 'symbol' || part.form === 'source') &&
+								typeof (part.source && part.source.path) === 'string' &&
+								Boolean(part.source.path),
+						);
+			if (target) {
+				pill.dataset.refPath = target.source.path;
+				if (target.source.range && target.source.range.unit === 'line') {
+					pill.dataset.refStart = String(target.source.range.start);
+					pill.dataset.refEnd = String(target.source.range.end);
+				} else {
+					delete pill.dataset.refStart;
+					delete pill.dataset.refEnd;
+				}
+				pill.tabIndex = 0;
+				pill.setAttribute('role', 'link');
+				const preview = typeof target.text === 'string' ? target.text.slice(0, 2_000) : '';
+				pill.title = preview ? 'Open in the editor\n\n' + preview : 'Open in the editor';
+			} else {
+				delete pill.dataset.refPath;
+				delete pill.dataset.refStart;
+				delete pill.dataset.refEnd;
+				pill.removeAttribute('tabindex');
+				pill.removeAttribute('role');
+				pill.title = failed
+					? 'This reference could not be read'
+					: omitted
+						? 'This reference was left out of the prompt'
+						: pill.textContent || '';
+			}
+		}
 	}
 
 	function renderPromptAttachments(turn) {
 		if (!turn || !turn._bubble) {
 			return;
 		}
+		// The picks already sit inline: the resolved parts change the pills and add the leftovers.
+		updatePromptPills(turn);
 		const old = turn._bubble.querySelector('.refs');
 		if (old) {
 			old.remove();
 		}
-		const chips = referenceChips(turn.promptAttachments, turn);
-		if (chips) {
-			turn._bubble.appendChild(chips);
+		const { views, pending } = promptChipViews(turn);
+		if (!views.length && !pending.length) {
+			return;
 		}
+		const box = document.createElement('div');
+		box.className = 'refs';
+		for (const view of views) {
+			box.appendChild(referenceChip(view, turn));
+		}
+		for (const entry of pending) {
+			box.appendChild(pendingChip(entry));
+		}
+		turn._bubble.appendChild(box);
 	}
 
 	/** One attachment's bytes, for every thumbnail that is already waiting on it. */
@@ -2777,7 +3010,8 @@
 		const prompt = document.createElement('div');
 		prompt.className = 'msg user';
 		// The text alone is wrapped: reference chips and image thumbnails stay visible when it folds.
-		prompt.innerHTML = '<div class="bubble"><div class="prompt-body">' + renderPromptHtml(turn.prompt) + '</div></div>';
+		prompt.innerHTML =
+			'<div class="bubble"><div class="prompt-body">' + renderPromptHtml(turn.prompt, promptSpansOf(turn)) + '</div></div>';
 		turn._bubble = prompt.querySelector('.bubble');
 		const promptThumbs = imageThumbs(turn.promptAttachments);
 		if (promptThumbs) {
@@ -2786,7 +3020,7 @@
 		renderPromptAttachments(turn);
 		if (!turn.command) {
 			const actions = [{ key: 'copy', icon: 'copy', tip: 'Copy message', run: (button) => copyAction(button, turn.prompt) }];
-			if (!readOnly && turn.prompt) {
+			if (!readOnly && turnHasPrompt(turn)) {
 				actions.push({ key: 'edit', icon: 'pencil', tip: 'Edit this prompt and run it again', run: () => beginEdit(turn) });
 			}
 			const long = promptIsLong(turn);
@@ -2799,11 +3033,11 @@
 				applyPromptState(turn, row.querySelector('.act[data-act="expand"]'));
 			}
 		}
-		if (turn.prompt || (turn.promptAttachments && turn.promptAttachments.length)) {
+		if (turnHasPrompt(turn)) {
 			// A continuation and an impersonation have no prompt of their own — the host sends them with
 			// no text, and an empty bubble is not a message. A quiet turn does carry the prompt it was
 			// asked, in a bubble that is removed once the reply becomes a quiet card. An image-only
-			// prompt is a message even though its text is empty.
+			// prompt, or one that is only references, is a message even though its text is empty.
 			root.appendChild(prompt);
 		}
 
@@ -2836,7 +3070,7 @@
 	 * the footer count says that before anything is sent; the host asks separately about files.
 	 */
 	function beginEdit(turn) {
-		if (running || (state && state.suspended) || turn.command || !turn.prompt) {
+		if (running || (state && state.suspended) || turn.command || !turnHasPrompt(turn) || !window.__comonadComposer) {
 			return;
 		}
 		closeEdit();
@@ -2853,21 +3087,106 @@
 		}
 		bubble.innerHTML = '';
 
-		const area = document.createElement('textarea');
-		area.className = 'edit-input';
-		area.value = turn.prompt;
-		area.spellcheck = false;
+		const area = document.createElement('div');
+		area.className = 'edit-input composer-input';
 		area.setAttribute('aria-label', 'Edit prompt');
 		bubble.appendChild(area);
+
+		// The editor is the composer again, in the bubble: the same module as a second instance. The
+		// stored spans put every pick back where the composer wrote it; a message stored before pills
+		// existed has reference attachments but no spans, and its chips stay a read-only row.
+		const stored = referencesOfAttachments(turn.promptAttachments);
+		const spans = promptSpansOf(turn);
+		const legacy = !spans.length && (stored.references.length > 0 || stored.locked);
+		const editComposer = window.__comonadComposer.create(
+			area,
+			{
+				onChange() {},
+				onQuery() {},
+				onSend() {
+					sendEdit();
+				},
+				onKeyDown(event) {
+					if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) {
+						return false;
+					}
+					// The document's Escape stops a running turn; this one only closes the editor.
+					event.preventDefault();
+					event.stopPropagation();
+					cancelEdit();
+					return true;
+				},
+				onPasteText() {
+					return false;
+				},
+				onPasteFiles() {},
+			},
+			{ text: '', spans: [] },
+		);
+		// `setDocument` leaves the caret at the end, ready to keep typing where the prompt stopped.
+		editComposer.setDocument(turn.prompt || '', spans);
+
+		let restored = false;
+		const restore = () => {
+			if (!restored) {
+				restored = true;
+				editComposer.destroy();
+			}
+			bubble.classList.remove('editing');
+			bubble.innerHTML = original;
+			if (actions) {
+				actions.hidden = false;
+			}
+		};
+		editing = restore;
+
+		function cancelEdit() {
+			editing = null;
+			restore();
+			composer.focus();
+		}
+
+		function sendEdit() {
+			const text = editComposer.getText();
+			// A message may be pills only: the picks are what it carries.
+			if (!text && !legacy && !editComposer.getSpans().length) {
+				editComposer.focus();
+				return;
+			}
+			const restoreFiles = Boolean(restoreBox && restoreBox.checked);
+			// A list the editor could not rebuild is left to the host, which keeps the turn's parts.
+			const references = legacy ? undefined : editComposer.getReferences();
+			const referenceSpans = legacy ? undefined : editComposer.getSpans();
+			editing = null;
+			restore();
+			vscode.postMessage({ type: 'editPrompt', turn: turn.index, text, restoreFiles, references, referenceSpans });
+			composer.focus();
+		}
+
+		if (legacy) {
+			const refsRow = document.createElement('div');
+			refsRow.className = 'refs edit-refs';
+			for (const entry of stored.references.map((reference) => composerRefEntry(reference)).filter(Boolean)) {
+				const chip = document.createElement('span');
+				chip.className = 'ref locked';
+				chip.textContent = referenceGlyph(entry.reference) + entry.notation;
+				chip.title = entry.reference.path + ' — kept as stored';
+				refsRow.appendChild(chip);
+			}
+			if (refsRow.children.length) {
+				bubble.appendChild(refsRow);
+			}
+		}
 
 		const bar = document.createElement('div');
 		bar.className = 'edit-bar';
 		const later = turns.filter((item) => item.index > turn.index).length;
 		const hint = document.createElement('span');
 		hint.className = 'edit-hint';
-		hint.textContent = later
-			? 'Sending discards this reply and ' + later + ' later turn' + (later === 1 ? '' : 's') + '.'
-			: 'Sending replaces this reply.';
+		hint.textContent =
+			(later
+				? 'Sending discards this reply and ' + later + ' later turn' + (later === 1 ? '' : 's') + '.'
+				: 'Sending replaces this reply.') + (legacy ? ' Older references are kept as they are.' : '');
 		bar.appendChild(hint);
 
 		let restoreBox = null;
@@ -2881,68 +3200,20 @@
 			bar.appendChild(label);
 		}
 
-		const restore = () => {
-			bubble.classList.remove('editing');
-			bubble.innerHTML = original;
-			if (actions) {
-				actions.hidden = false;
-			}
-		};
-		editing = restore;
-
-		const submit = () => {
-			const text = area.value.trim();
-			if (!text) {
-				area.focus();
-				return;
-			}
-			const restoreFiles = Boolean(restoreBox && restoreBox.checked);
-			editing = null;
-			restore();
-			vscode.postMessage({ type: 'editPrompt', turn: turn.index, text, restoreFiles });
-			input.focus();
-		};
-
 		const cancel = document.createElement('button');
 		cancel.type = 'button';
 		cancel.className = 'ghost edit-btn';
 		cancel.textContent = 'Cancel';
-		cancel.addEventListener('click', () => {
-			editing = null;
-			restore();
-			input.focus();
-		});
+		cancel.addEventListener('click', cancelEdit);
 		const send = document.createElement('button');
 		send.type = 'button';
 		send.className = 'primary edit-btn';
 		send.textContent = 'Send';
-		send.addEventListener('click', submit);
+		send.addEventListener('click', sendEdit);
 		bar.append(cancel, send);
 		bubble.appendChild(bar);
 
-		area.addEventListener('keydown', (event) => {
-			if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-				event.preventDefault();
-				submit();
-				return;
-			}
-			if (event.key === 'Escape') {
-				// The document's Escape stops a running turn; this one only closes the editor.
-				event.preventDefault();
-				event.stopPropagation();
-				editing = null;
-				restore();
-				input.focus();
-			}
-		});
-		area.addEventListener('input', () => {
-			area.style.height = 'auto';
-			area.style.height = Math.min(area.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px';
-		});
-
-		area.focus();
-		area.setSelectionRange(area.value.length, area.value.length);
-		area.dispatchEvent(new Event('input'));
+		editComposer.focus();
 	}
 
 	/** Only the last turn may be regenerated, and never while a turn is running or without a prompt. */
@@ -2954,9 +3225,8 @@
 		const suspended = Boolean(state && state.suspended);
 		for (const button of messagesEl.querySelectorAll('.msg.user .act[data-act="edit"]')) {
 			const turn = button.closest('.turn')?._turn;
-			// An image-only prompt has no text but is still a prompt that can be run again.
-		const prompted = Boolean(turn && (turn.prompt || (turn.promptAttachments && turn.promptAttachments.length)));
-		button.hidden = running || suspended || !turn || Boolean(turn.command) || !prompted;
+			// An image-only or reference-only prompt has no text but is still a prompt to run again.
+			button.hidden = running || suspended || !turn || Boolean(turn.command) || !turnHasPrompt(turn);
 		}
 	}
 
@@ -3149,7 +3419,8 @@
 			hasMore: Boolean(turns[0] && turns[0].index > 0),
 		};
 		live = null;
-		editing = null;
+		// The editor's own DOM is about to be thrown away: destroy the instance before the redraw.
+		closeEdit();
 		toolCards.clear();
 		messagesEl.innerHTML = '';
 		if (summaryInfo) {
@@ -3390,8 +3661,8 @@
 		const mapClose = taskGraphShown ? $('task-graph-close') : null;
 		if (mapClose) {
 			mapClose.focus();
-		} else if (input) {
-			input.focus();
+		} else {
+			composer.focus();
 		}
 		vscode.postMessage({ type: 'closeSubagent' });
 	}
@@ -3427,8 +3698,8 @@
 		const wrap = $('task-graph-wrap');
 		if (pill && wrap && !wrap.hidden) {
 			pill.focus();
-		} else if (input) {
-			input.focus();
+		} else {
+			composer.focus();
 		}
 		vscode.postMessage({ type: 'closeTaskGraph' });
 	}
@@ -3625,8 +3896,9 @@
 		// into it, so the chat is left alone until you send it yourself.
 		if (message.draft) {
 			live = null;
-			input.value = '';
-			resizeInput();
+			// The impersonation writes the next user message into the box; a prompt left there and its
+			// pills belong to the previous draft and must not ride along with it.
+			composer.clear();
 			return;
 		}
 		// A continue is not a turn of its own: its reply is written into the message it carries on, so
@@ -3669,6 +3941,14 @@
 			// A swipe or a regenerate re-runs the same prompt, and the host sends no text with it.
 			prompt: message.text || replacing?.prompt || '',
 			promptAttachments: message.attachments || replacing?.promptAttachments || [],
+			// Where the composer wrote its picks. A swipe reuses the prompt's own pills; a turn from
+			// the host payload stores them as `referenceSpans`.
+			promptSpans: Array.isArray(message.referenceSpans)
+				? message.referenceSpans
+				: (replacing?.promptSpans?.length ? replacing.promptSpans : replacing?.referenceSpans || []),
+			// The picks this turn was started with. Their resolved attachments arrive later, so a pick
+			// the spans do not cover still gets a chip — and a prompt that is only picks gets a bubble.
+			references: Array.isArray(message.references) ? message.references : replacing?.references || [],
 			steps: [],
 			// A live turn has no transcript boundary yet: the host sends it with turn-end. Without
 			// one, a mid-turn summary cannot fold the running turn (and its approval cards) into
@@ -3680,9 +3960,10 @@
 			files: false,
 		};
 		turns.push(turn);
-		turnEl(turn);
-		// The live marker goes up first: the footer reads it to show "Working…" while the turn runs.
+		// The live marker goes up first: `turnEl` paints the picks as still being read, and the footer
+		// reads it to show "Working…" while the turn runs.
 		live = { turn, thought: null, text: null, think: '', pending: false };
+		turnEl(turn);
 		renderFoot(turn);
 		// Start the clock now: a turn that spends its first seconds resolving references or
 		// compacting has no steps yet, and a static "Working…" is indistinguishable from a freeze.
@@ -4292,17 +4573,8 @@
 		}, 700);
 	}
 
-	/** Ask the host to open a reference chip or an inline token. */
+	/** Ask the host to open a reference chip. The `@` text in a body is prose and has no target. */
 	function openReference(element) {
-		if (element.classList.contains('ref-token')) {
-			// The painted token is exactly what the host parser reads; no second grammar here.
-			vscode.postMessage({
-				type: 'openReference',
-				token: element.textContent || '',
-				sessionId: (state && state.sessionId) || undefined,
-			});
-			return;
-		}
 		if (element.dataset.pasteTurn !== undefined) {
 			vscode.postMessage({
 				type: 'openPastedText',
@@ -4322,11 +4594,11 @@
 	}
 
 	/** Enter or Space on a focused reference is a click. */
-	function referenceKey(event) {
+	function referenceActivateKey(event) {
 		if (event.key !== 'Enter' && event.key !== ' ') {
 			return;
 		}
-		const ref = event.target.closest('.ref[data-ref-path], .ref[data-paste-turn], .ref-token');
+		const ref = event.target.closest('.ref[data-ref-path], .ref[data-paste-turn], .ref-inline[data-ref-path]');
 		if (!ref) {
 			return;
 		}
@@ -4337,7 +4609,7 @@
 
 	/** The interactive bits a transcript and the subagent overlay share: links, copies, tool menus. */
 	function handleRichClick(event) {
-		const ref = event.target.closest('.ref[data-ref-path], .ref[data-paste-turn], .ref-token');
+		const ref = event.target.closest('.ref[data-ref-path], .ref[data-paste-turn], .ref-inline[data-ref-path]');
 		if (ref) {
 			event.preventDefault();
 			event.stopPropagation();
@@ -4451,7 +4723,7 @@
 		}
 	});
 
-	messagesEl.addEventListener('keydown', referenceKey);
+	messagesEl.addEventListener('keydown', referenceActivateKey);
 
 	// Enter and Escape belong to the open question, not to the global Stop shortcut.
 	messagesEl.addEventListener('keydown', (event) => {
@@ -4517,7 +4789,7 @@
 	const subagentMessagesEl = $('subagent-messages');
 	if (subagentMessagesEl) {
 		subagentMessagesEl.addEventListener('click', handleRichClick);
-		subagentMessagesEl.addEventListener('keydown', referenceKey);
+		subagentMessagesEl.addEventListener('keydown', referenceActivateKey);
 		subagentMessagesEl.addEventListener(
 			'scroll',
 			() => {
@@ -5130,23 +5402,37 @@
 				break;
 			}
 			case 'text':
-				// A draft turn is being written into the composer, not into the transcript: the box grows
-				// with the text, and its end stays in view.
+				// A draft turn is being written into the composer, not into the transcript: the text
+				// grows at the end, and its end stays in view.
 				if (draft) {
-					input.value += message.text || '';
-					resizeInput();
-					input.scrollTop = input.scrollHeight;
+					composer.appendText(message.text || '');
+					// A streamed chunk ending in `@` is not a picker gesture: the user is watching an
+					// impersonation, not typing. The old direct value write never opened the menu.
+					closeMention();
 				} else {
 					appendText(message.text);
 				}
 				break;
 			case 'draft':
-				// The finished impersonation as one piece of text, so nothing depends on how it streamed,
-				// with the caret where you edit it before sending.
-				input.value = message.text || '';
-				resizeInput();
-				input.scrollTop = input.scrollHeight;
-				input.focus();
+				// The finished impersonation (or a refused prompt) as one document, so nothing depends on
+				// how it streamed, with the caret where you edit it before sending. Its picks arrive as
+				// the spans that place them; a host without spans still gets pills located from the text.
+				// A refusal can arrive after the user has already typed a new prompt: that text is newer
+				// than the draft and is left alone.
+				if (!composer.isEmpty() && composer.getText() !== String(message.text || '')) {
+					composer.focus();
+					break;
+				}
+				composer.setDocument(
+					message.text || '',
+					Array.isArray(message.referenceSpans) && message.referenceSpans.length
+						? message.referenceSpans
+						: spansFromReferences(message.text, message.references),
+				);
+				// Writing a document is not typing: an `@` it happens to end with opens nothing.
+				closeMention();
+				composer.scrollToEnd();
+				composer.focus();
 				break;
 			case 'reasoning':
 				appendReasoning(message.text);
@@ -5157,6 +5443,19 @@
 			case 'attachments':
 				if (live) {
 					live.turn.promptAttachments = Array.isArray(message.attachments) ? message.attachments : [];
+					// Images arrive with the resolved set, after the bubble exists: the thumbnail strip has
+					// to be rebuilt here or an image pick would only appear after a reload.
+					const bubble = live.turn._bubble;
+					if (bubble) {
+						const oldThumbs = bubble.querySelector('.thumbs');
+						if (oldThumbs) {
+							oldThumbs.remove();
+						}
+						const thumbs = imageThumbs(live.turn.promptAttachments);
+						if (thumbs) {
+							bubble.insertBefore(thumbs, bubble.querySelector('.refs'));
+						}
+					}
 					renderPromptAttachments(live.turn);
 				}
 				break;
@@ -5259,11 +5558,12 @@
 				}
 				break;
 			}
-			case 'insertReference':
-				insertReferenceToken(message.token);
+			case 'addReference':
+				// Cmd+L (or a pick made before the panel loaded): the pill goes in at the caret.
+				insertComposerReference(message);
 				break;
 			case 'focus':
-				input.focus();
+				composer.focus();
 				break;
 		}
 		scroll();
@@ -5300,13 +5600,9 @@
 			name: command.name,
 			label: '/' + command.name,
 			description: [command.hint, command.description || (command.custom ? 'Custom command' : '')].filter(Boolean).join(' · '),
-			token: '/' + command.name,
+			// The completion the picker writes into the composer: a command is text, not a reference.
+			notation: '/' + command.name,
 		}));
-	}
-
-	/** Whether `@` may start a reference after this character. Mirrors the parser's boundary. */
-	function mentionBoundary(previous) {
-		return previous === undefined || !/[A-Za-z0-9_.@/\\-]/.test(previous);
 	}
 
 	/** The full-width ASCII a Chinese IME can produce, folded to what the host matches. */
@@ -5318,8 +5614,8 @@
 
 	/** A prose mark ends the query; brackets stay, since a path can contain them. */
 	const MENTION_QUERY_END = /[，。；：！？、,;!?…]/;
-	/** A following punctuation mark needs no space before it when the token is inserted. */
-	const MENTION_SUFFIX_PUNCT = /^[.,;:!?，。；：！？、…)\]}）】》」』]/;
+	/** A mark that follows a completed command needs no space before it. */
+	const COMMAND_SUFFIX_PUNCT = /^[.,;:!?，。；：！？、…)\]}）】》」』]/;
 
 	function closeMention() {
 		if (!mention) {
@@ -5331,6 +5627,14 @@
 		mentionEl.hidden = true;
 		mentionHead.hidden = true;
 		mentionList.innerHTML = '';
+	}
+
+	/** Closes the picker because the reader asked, remembering the run so typing does not reopen it. */
+	function dismissMention() {
+		if (mention) {
+			mentionDismissed = { start: mention.start, kind: mention.mode === 'command' ? 'command' : 'mention' };
+		}
+		closeMention();
 	}
 
 	function mentionRows() {
@@ -5378,8 +5682,8 @@
 			detail.className = 'mention-detail';
 			detail.textContent = item.description || '';
 			row.append(label, detail);
-			if (item.token) {
-				row.title = item.token;
+			if (item.notation) {
+				row.title = item.notation;
 			}
 			row.addEventListener('mousedown', (event) => event.preventDefault());
 			row.addEventListener('mouseenter', () => {
@@ -5420,30 +5724,43 @@
 		}
 	}
 
-	function updateMention() {
+	/**
+	 * The picker's state from the composer's query. A `null` query closes it; `/…` fills the command
+	 * menu from `state`; `@…` derives the mode from what was typed after the trigger. The query's
+	 * offsets are the range a pick replaces, so the editor is the only authority on where it is.
+	 */
+	function applyQuery(query) {
+		if (!query) {
+			// The run ended (a space, a new line, a pick): a later trigger is a new one.
+			mentionDismissed = null;
+			closeMention();
+			return;
+		}
+		const command = query.kind === 'command';
+		if (mentionDismissed) {
+			// The same run the reader closed: stay closed until they type a new trigger or move out.
+			if (mentionDismissed.start === query.start && mentionDismissed.kind === (command ? 'command' : 'mention')) {
+				return;
+			}
+			mentionDismissed = null;
+		}
+		if (!mention) {
+			openMention(command ? 'command' : 'categories', query.start, query.end);
+		}
 		if (!mention) {
 			return;
 		}
-		const caret = input.selectionStart;
-		if (caret < mention.start + 1) {
-			closeMention();
-			return;
-		}
-		const original = input.value.slice(mention.start + 1, caret);
-		if (/\s/.test(original)) {
-			closeMention();
-			return;
-		}
+		mention.start = query.start;
+		mention.end = query.end;
 		// Cut at the first prose mark before folding: folding would turn `：` into `:` and lose the
 		// difference between a Chinese comma after a note name and a real range/symbol colon.
+		const original = String(query.text ?? '');
 		const cut = original.search(MENTION_QUERY_END);
-		const end = cut < 0 ? caret : mention.start + 1 + cut;
 		const raw = halfWidth(cut < 0 ? original : original.slice(0, cut));
-		mention.caret = caret;
-		mention.end = end;
-		if (mention.mode === 'command') {
+		if (command) {
 			// Commands are in `state`: filter here, and never ask the host for a row it already sent.
-			const changed = raw !== mention.query;
+			const changed = raw !== mention.query || mention.mode !== 'command';
+			mention.mode = 'command';
 			mention.query = raw;
 			mention.items = commandRows(raw);
 			if (changed) {
@@ -5452,6 +5769,9 @@
 			}
 			renderMention();
 			return;
+		}
+		if (mention.mode === 'command') {
+			mention.mode = 'categories';
 		}
 		if (!raw) {
 			mention.mode = 'categories';
@@ -5468,29 +5788,29 @@
 			return;
 		}
 		let mode = mention.mode;
-		let query = raw;
+		let text = raw;
 		if (raw.startsWith('symbol:')) {
 			mode = 'symbol';
-			query = raw.slice('symbol:'.length);
+			text = raw.slice('symbol:'.length);
 		} else if (mode === 'categories') {
 			if (raw.endsWith('/')) {
 				mode = 'folder';
-				query = raw.slice(0, -1);
+				text = raw.slice(0, -1);
 			} else {
 				mode = 'file';
 			}
 		} else if (mode === 'symbol') {
-			query = raw.startsWith('symbol:') ? raw.slice('symbol:'.length) : raw;
+			text = raw.startsWith('symbol:') ? raw.slice('symbol:'.length) : raw;
 		}
 		if (mode === 'selection') {
-			query = '';
+			text = '';
 		}
-		if (mode === 'folder' && query.endsWith('/')) {
-			query = query.slice(0, -1);
+		if (mode === 'folder' && text.endsWith('/')) {
+			text = text.slice(0, -1);
 		}
-		const changed = mode !== mention.mode || query !== mention.query;
+		const changed = mode !== mention.mode || text !== mention.query;
 		mention.mode = mode;
-		mention.query = query;
+		mention.query = text;
 		if (changed) {
 			mention.active = 0;
 			mention.hint = '';
@@ -5501,14 +5821,14 @@
 		}
 	}
 
-	function openMention(mode, start, caret) {
+	function openMention(mode, start, end) {
 		closeMention();
 		mention = {
 			mode,
 			query: '',
 			start,
-			caret,
-			end: caret,
+			caret: end,
+			end,
 			items: mode === 'command' ? commandRows('') : [],
 			hint: '',
 			active: 0,
@@ -5518,7 +5838,6 @@
 			autoAccept: false,
 		};
 		renderMention();
-		input.focus();
 	}
 
 	function acceptMention(item) {
@@ -5536,14 +5855,35 @@
 			requestMention(true);
 			return;
 		}
-		// The query may have been cut before a prose mark (`@广义，`): replace only up to that mark
-		// and keep the user's punctuation. A punctuation that follows needs no space before it.
-		const after = input.value.slice(mention.end);
-		const suffix = /^\s/.test(after) || MENTION_SUFFIX_PUNCT.test(after) ? '' : ' ';
-		input.setRangeText(item.token + suffix, mention.start, mention.end, 'end');
-		resizeInput();
+		if (item.kind === 'command') {
+			// A command is text, not a reference: completing it writes its name into the text. A mark
+			// that follows needs no space before it, so the completion stays inside the sentence.
+			const after = composer.getText().slice(mention.end);
+			const suffix = /^\s/.test(after) || COMMAND_SUFFIX_PUNCT.test(after) ? '' : ' ';
+			composer.replaceQuery(item.notation + suffix);
+			closeMention();
+			composer.focus();
+			return;
+		}
+		// A pick becomes a pill inside the text, where the query was typed: the structured request is
+		// its identity, the notation is what the prompt says, and the span is where it sits.
+		if (!referenceIsValid(item.reference)) {
+			// The row could not become a pick: the query stays exactly as the user typed it.
+			closeMention();
+			composer.focus();
+			return;
+		}
+		const key = referenceKey(item.reference);
+		const kept = composer.getReferences();
+		if (!kept.some((reference) => referenceKey(reference) === key) && kept.length >= MAX_COMPOSER_REFS) {
+			addNotice('Only ' + MAX_COMPOSER_REFS + ' references can be added to one message.');
+			closeMention();
+			composer.focus();
+			return;
+		}
+		composer.insertReference(item.reference, item.notation || referenceNotation(item.reference));
 		closeMention();
-		input.focus();
+		composer.focus();
 	}
 
 	function mentionKey(event) {
@@ -5554,12 +5894,13 @@
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
-			closeMention();
+			dismissMention();
 			return true;
 		}
 		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			// The menu owns the arrows even while it has no rows: moving the caret would close it.
+			event.preventDefault();
 			if (rows.length) {
-				event.preventDefault();
 				const delta = event.key === 'ArrowDown' ? 1 : -1;
 				mention.active = (mention.active + delta + rows.length) % rows.length;
 				renderMention();
@@ -5586,143 +5927,66 @@
 	}
 
 	/**
-	 * Ranges of fenced code and inline code spans. Mirrors `codeRanges` in src/lib/references.ts:
-	 * an @ inside them is literal Markdown, not a reference chip.
+	 * The keys the composer asks this page about first: the picker consumes its own arrows, Tab,
+	 * Enter and Escape, and Shift+Enter closes it and inserts the newline the editor owns.
 	 */
-	function codeRanges(text) {
-		const ranges = [];
-		let fence;
-		let lineStart = 0;
-		for (;;) {
-			const newline = text.indexOf('\n', lineStart);
-			const lineEnd = newline < 0 ? text.length : newline;
-			const line = text.slice(lineStart, lineEnd).replace(/\r$/, '');
-			const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-			let fenceLine = false;
-			if (fence) {
-				if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && !marker[2].trim()) {
-					ranges.push({ start: fence.start, end: newline < 0 ? text.length : newline + 1 });
-					fence = undefined;
-					fenceLine = true;
-				}
-			} else if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
-				fence = { start: lineStart, char: marker[1][0], length: marker[1].length };
-				fenceLine = true;
-			}
-			if (!fence && !fenceLine) {
-				inlineCodeRanges(text, lineStart, lineEnd, ranges);
-			}
-			if (newline < 0) {
-				break;
-			}
-			lineStart = newline + 1;
+	function composerKey(event) {
+		if (mention && event.key === 'Enter' && event.shiftKey) {
+			closeMention();
+			return false;
 		}
-		if (fence) {
-			ranges.push({ start: fence.start, end: text.length });
-		}
-		return ranges;
+		mentionKey(event);
+		return event.defaultPrevented;
 	}
 
-	function inlineCodeRanges(text, from, to, ranges) {
-		const runs = [];
-		for (let index = from; index < to; index += 1) {
-			if (text[index] !== '`') {
-				continue;
-			}
-			const start = index;
-			while (index < to && text[index] === '`') {
-				index += 1;
-			}
-			runs.push({ start, end: index, length: index - start });
+	/**
+	 * A prompt body is the text with its picks painted where the composer wrote them: every slice is
+	 * escaped on its own, so a notation is never read as markup, and a line break only ever exists
+	 * between pills.
+	 */
+	function renderPromptHtml(text, spans) {
+		const body = String(text ?? '');
+		const pills = validPromptSpans(body, spans);
+		let html = '';
+		let at = 0;
+		for (const span of pills) {
+			html += esc(body.slice(at, span.start)).replace(/\n/g, '<br/>');
+			html += promptPillHtml(span.request, body.slice(span.start, span.end));
+			at = span.end;
 		}
-		if (runs.length < 2) {
-			return;
-		}
-		const next = new Array(runs.length);
-		const seen = new Map();
-		for (let index = runs.length - 1; index >= 0; index -= 1) {
-			const run = runs[index];
-			next[index] = seen.get(run.length);
-			seen.set(run.length, index);
-		}
-		for (let index = 0; index < runs.length; ) {
-			const open = runs[index];
-			// Backslash escapes do not work inside a span, so only an opener is checked.
-			if (isEscaped(text, open.start)) {
-				index += 1;
-				continue;
-			}
-			const close = next[index];
-			if (close === undefined) {
-				index += 1;
-				continue;
-			}
-			ranges.push({ start: open.start, end: runs[close].end });
-			index = close + 1;
-		}
+		return html + esc(body.slice(at)).replace(/\n/g, '<br/>');
 	}
 
-	/** Whether an odd number of backslashes immediately precedes `index`. */
-	function isEscaped(text, index) {
-		let count = 0;
-		for (let before = index - 1; before >= 0 && text[before] === '\\'; before -= 1) {
-			count += 1;
-		}
-		return count % 2 === 1;
-	}
-
-	/** Escapes a prompt and paints @ references as chips; the textarea itself stays raw. */
-	function renderPromptHtml(text) {
-		const source = String(text ?? '');
-		const code = codeRanges(source);
-		let codeAt = 0;
-		let out = '';
-		let last = 0;
-		const pattern = /(^|[^A-Za-z0-9_.@/\\-])((?:@|＠)(?:symbol:"[^"]*":[^\s@]+|"[^"]*"(?::\d+(?:-\d+)?|\/)?|symbol:[^\s@，。；：！？、,;!?…]+|[^\s@，。；：！？、,;!?…]+))/g;
-		for (const match of source.matchAll(pattern)) {
-			const index = match.index ?? 0;
-			const start = index + match[1].length;
-			// Check the @ itself, not the match prefix: a span may end immediately before it.
-			while (codeAt < code.length && code[codeAt].end <= start) {
-				codeAt += 1;
-			}
-			if (codeAt < code.length && code[codeAt].start <= start) {
-				continue;
-			}
-			out += esc(source.slice(last, start));
-			const token = match[2];
-			const tailPattern = /^(?:@|＠)symbol:/.test(token)
-				? /[.,;:!?，。；：！？、…]+$/
-				: /[.,;:!?，。；：！？、…)\]}）】》」』]+$/;
-			const tail = tailPattern.exec(token);
-			const tailText = tail ? tail[0] : '';
-			const body = tailText ? token.slice(0, -tailText.length) : token;
-			out += '<span class="ref-token" role="link" tabindex="0" title="Open this reference">' + esc(body) + '</span>' + esc(tailText);
-			last = start + token.length;
-		}
-		out += esc(source.slice(last));
-		return out.replace(/\n/g, '<br/>');
-	}
-
-	/** Cmd+L from the editor: append the selected range as a token, keeping whatever was typed. */
-	function insertReferenceToken(token) {
-		const text = String(token ?? '').trim();
-		if (!text) {
-			return;
-		}
-		closeMention();
-		const at = input.value.length;
-		const lead = input.value && !/\s$/.test(input.value) ? ' ' : '';
-		input.setRangeText(lead + text + ' ', at, at, 'end');
-		resizeInput();
-		input.focus();
-		input.scrollTop = input.scrollHeight;
+	/** One pill in a prompt body: the notation, plus whatever the pick can open. */
+	function promptPillHtml(reference, notation) {
+		const range = reference.kind === 'file' && reference.range ? reference.range : undefined;
+		const target =
+			reference.kind === 'file' || reference.kind === 'symbol'
+				? ' data-ref-path="' +
+					esc(reference.path) +
+					'"' +
+					(range ? ' data-ref-start="' + range.start + '" data-ref-end="' + range.end + '"' : '')
+				: '';
+		// A folder pill has no target: it names what the pick was, and the picker already opened it.
+		const link = target ? ' role="link" tabindex="0"' : '';
+		return (
+			'<span class="ref-inline"' +
+			target +
+			link +
+			' data-ref-key="' +
+			esc(referenceKey(reference)) +
+			'" title="' +
+			esc(notation) +
+			'">' +
+			esc(notation) +
+			'</span>'
+		);
 	}
 
 	/* ------------------------------------------------------------------ composer pastes */
 
-	// A long paste stays out of the textarea: Chromium lays the whole value out on every keystroke, so
-	// a pasted block makes every later key slower. The block becomes a chip above the input and travels
+	// A long paste stays out of the prompt: a pasted block makes every later key slower, and the model
+	// reads it as material, not as instructions. The block becomes a chip above the input and travels
 	// as a user note attachment; the transcript draws its name, not the whole text.
 	const PASTE_CHIP_CHARS = 20_000;
 	/** What one paste may carry. The kernel bounds a stored text attachment at the same size. */
@@ -5751,7 +6015,7 @@
 			remove.addEventListener('click', () => {
 				composerPastes.splice(index, 1);
 				renderComposerPastes();
-				input.focus();
+				composer.focus();
 			});
 			chip.append(label, remove);
 			composerPastesEl.appendChild(chip);
@@ -5784,19 +6048,18 @@
 		}
 	}
 
-	/** A paste this long leaves the box; a shorter one stays native. Returns whether it was taken. */
-	function interceptPastedText(event, text) {
+	/** A paste this long leaves the text; a shorter one stays inline. Returns whether it was taken. */
+	function interceptPastedText(text) {
 		if (text.length < PASTE_CHIP_CHARS) {
 			return false;
 		}
 		if (composerPastes.length >= MAX_COMPOSER_PASTES) {
-			// Let the native paste keep the text rather than dropping what the reader brought.
+			// Let the paste keep the text rather than dropping what the reader brought.
 			addNotice('Only ' + MAX_COMPOSER_PASTES + ' pasted texts can be added to one message.');
 			return false;
 		}
-		event.preventDefault();
 		addPastedText(text);
-		input.focus();
+		composer.focus();
 		return true;
 	}
 
@@ -5824,7 +6087,7 @@
 			remove.addEventListener('click', () => {
 				composerImages.splice(index, 1);
 				renderComposerImages();
-				input.focus();
+				composer.focus();
 			});
 			if (attachment.kind === 'document') {
 				const label = document.createElement('span');
@@ -5841,6 +6104,185 @@
 			}
 			composerImagesEl.appendChild(chip);
 		});
+	}
+
+	/* ------------------------------------------------------------------ composer references */
+
+	// A pick is inline: the composer writes its notation into the text and remembers the span that
+	// places it. `@` only opens the picker; only a pick is a reference. The host resolves the
+	// structured request, and the transcript paints the same notation as a pill.
+
+	const MAX_COMPOSER_REFS = 20;
+
+	/** The identity the host builds for one pick: kind, path, line range and symbol. */
+	function referenceKey(reference) {
+		const range = reference.range ? reference.range.start + '-' + reference.range.end : '';
+		return [reference.kind, reference.path, range, reference.symbol ?? ''].join('|');
+	}
+
+	/** The notation the host's formatter writes: the same string a pill and a chip show. */
+	function referenceNotation(reference) {
+		const path = quoteReferencePath(String(reference.path || ''));
+		if (reference.kind === 'symbol') {
+			return '@symbol:' + path + ':' + (reference.symbol || '');
+		}
+		const range = reference.range
+			? ':' + reference.range.start + (reference.range.end === reference.range.start ? '' : '-' + reference.range.end)
+			: '';
+		return '@' + path + (reference.kind === 'folder' ? '/' : '') + range;
+	}
+
+	/** A path a notation can read back: spaced, quoted or colon-bearing paths are quoted. */
+	function quoteReferencePath(path) {
+		if (!/[\s":]/.test(path) && !path.startsWith('symbol:')) {
+			return path;
+		}
+		return '"' + path.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
+	}
+
+	/** The glyph a chip leads with, so a folder and a symbol read apart at a glance. */
+	function referenceGlyph(reference) {
+		return reference.kind === 'folder' ? '📁 ' : reference.kind === 'symbol' ? 'ƒ ' : '';
+	}
+
+	function referenceIsValid(reference) {
+		if (!reference || typeof reference !== 'object') {
+			return false;
+		}
+		if (typeof reference.path !== 'string' || !reference.path) {
+			return false;
+		}
+		if (reference.kind !== 'file' && reference.kind !== 'folder' && reference.kind !== 'symbol') {
+			return false;
+		}
+		return reference.kind !== 'symbol' || Boolean(reference.symbol);
+	}
+
+	/** A composer chip from `{key, reference, notation}`, or from a bare request (a refusal, a draft). */
+	function composerRefEntry(item) {
+		if (!item || typeof item !== 'object') {
+			return null;
+		}
+		const reference = item.reference && typeof item.reference === 'object' ? item.reference : item;
+		if (!referenceIsValid(reference)) {
+			return null;
+		}
+		const clean = { kind: reference.kind, path: reference.path };
+		if (reference.range && Number.isFinite(reference.range.start) && Number.isFinite(reference.range.end)) {
+			clean.range = { start: reference.range.start, end: reference.range.end };
+		}
+		if (typeof reference.symbol === 'string' && reference.symbol) {
+			clean.symbol = reference.symbol;
+		}
+		return {
+			key: typeof item.key === 'string' && item.key ? item.key : referenceKey(clean),
+			reference: clean,
+			notation: typeof item.notation === 'string' && item.notation ? item.notation : referenceNotation(clean),
+		};
+	}
+
+	/** One pick from the host (Cmd+L, a reference picked before the panel loaded): a pill at the caret. */
+	function insertComposerReference(item) {
+		const entry = composerRefEntry(item);
+		if (!entry) {
+			return false;
+		}
+		if (composer.getReferences().some((reference) => referenceKey(reference) === entry.key)) {
+			composer.focus();
+			return true;
+		}
+		if (composer.getReferences().length >= MAX_COMPOSER_REFS) {
+			addNotice('Only ' + MAX_COMPOSER_REFS + ' references can be added to one message.');
+			return false;
+		}
+		composer.insertReference(entry.reference, entry.notation);
+		composer.focus();
+		return true;
+	}
+
+	/**
+	 * The spans a bare reference list implies: each notation is looked up in the text, left to right.
+	 * A host that could not measure the spans (an older panel, a refused edit) still gets pills.
+	 */
+	function spansFromReferences(text, references) {
+		const body = String(text ?? '');
+		const spans = [];
+		let at = 0;
+		for (const item of Array.isArray(references) ? references : []) {
+			const entry = composerRefEntry(item);
+			if (!entry) {
+				continue;
+			}
+			const start = body.indexOf(entry.notation, at);
+			if (start < 0) {
+				continue;
+			}
+			spans.push({ start, end: start + entry.notation.length, request: entry.reference });
+			at = start + entry.notation.length;
+		}
+		return spans;
+	}
+
+	/** The picks a stored turn carried: one per request, and a request-less part by its form and path. */
+	function referencesOfAttachments(parts) {
+		const references = [];
+		const seen = new Set();
+		let locked = false;
+		for (const part of Array.isArray(parts) ? parts : []) {
+			if (!part) {
+				continue;
+			}
+			const reference = referenceOfPart(part, part.source || {});
+			if (!reference) {
+				// Only a reference can miss from the list; a paste or an image is not one.
+				if (part.origin === 'reference') {
+					locked = true;
+				}
+				continue;
+			}
+			const key = referenceKey(reference);
+			if (seen.has(key)) {
+				continue;
+			}
+			seen.add(key);
+			references.push(reference);
+		}
+		return { references, locked };
+	}
+
+	/** The pick one stored attachment came from: its request, or an older part's form and path. */
+	function referenceOfPart(part, source) {
+		const request = source.request;
+		if (referenceIsValid(request)) {
+			const reference = { kind: request.kind, path: request.path };
+			if (request.range && Number.isFinite(request.range.start) && Number.isFinite(request.range.end)) {
+				reference.range = { start: request.range.start, end: request.range.end };
+			}
+			if (request.symbol) {
+				reference.symbol = request.symbol;
+			}
+			return reference;
+		}
+		if (typeof source.path !== 'string' || !source.path) {
+			return null;
+		}
+		const form = part.form === 'folder' || part.form === 'symbol' ? part.form : part.form === 'file' ? 'file' : undefined;
+		if (!form) {
+			return null;
+		}
+		// A folder part's path keeps the slash its notation shows; the request does not carry it.
+		const path = form === 'folder' ? source.path.replace(/\/+$/, '') : source.path;
+		if (!path) {
+			return null;
+		}
+		const reference = { kind: form, path };
+		if (form !== 'folder' && source.range && source.range.unit === 'line') {
+			reference.range = { start: source.range.start, end: source.range.end };
+		}
+		if (form === 'symbol' && typeof source.symbol === 'string' && source.symbol) {
+			reference.symbol = source.symbol;
+		}
+		return referenceIsValid(reference) ? reference : null;
 	}
 
 	function isImageFile(file) {
@@ -5945,42 +6387,36 @@
 		read.finally(() => pendingReads.delete(read));
 	}
 
-	/* ------------------------------------------------------------------ outbound actions */
+	/* ------------------------------------------------------------------ inline composer */
 
-	/** `#input`'s max-height in chat.css; the box never grows past this. */
-	const INPUT_MAX_HEIGHT = 200;
-	/** Whether the last measurement found the box at its ceiling. */
-	let composerCapped = false;
-	/** The value length at the last measurement (or skipped insertion), to spot a replacing edit. */
-	let composerLength = 0;
-
-	/**
-	 * One line while empty, growing with the text: the box is as tall as what is in it.
-	 *
-	 * Measuring lays the whole value out, so while the box is already at its ceiling an insertion
-	 * that only grows the value cannot make it taller and is skipped. A deletion, or an insertion
-	 * over a selection that leaves the value shorter, measures again and may bring the box down.
-	 */
-	function resizeInput(event) {
-		const length = input.textLength;
-		if (!length) {
-			// `rows="1"` is the empty height; measuring would also measure a long placeholder.
-			input.style.height = '';
-			composerCapped = false;
-			composerLength = 0;
-			return;
-		}
-		const cap = Math.min(Math.round(window.innerHeight * 0.4), INPUT_MAX_HEIGHT);
-		if (composerCapped && length > composerLength && event && /^insert/.test(event.inputType || '')) {
-			composerLength = length;
-			return;
-		}
-		input.style.height = 'auto';
-		const height = input.scrollHeight;
-		input.style.height = Math.min(height, cap) + 'px';
-		composerCapped = height >= cap;
-		composerLength = length;
-	}
+	// The composer is CodeMirror behind `window.__comonadComposer`: its document is the prompt, and a
+	// pick is a pill inside that text rather than a chip beside it. This page keeps the picker, the
+	// menus and the protocol; the editor owns the caret, selection, paste, drop and undo.
+	composerMount.classList.add('composer-input');
+	const composer = window.__comonadComposer.create(
+		composerMount,
+		{
+			onChange() {},
+			onQuery(query) {
+				applyQuery(query);
+			},
+			onSend() {
+				submit();
+			},
+			onKeyDown(event) {
+				return composerKey(event);
+			},
+			onPasteText(text) {
+				return interceptPastedText(text);
+			},
+			onPasteFiles(files) {
+				for (const file of files) {
+					addAttachmentFile(file);
+				}
+			},
+		},
+		{ text: '', spans: [] },
+	);
 
 	let submitting = false;
 	/** What the host has not accepted yet. The composer keeps it until `turn-start` settles it. */
@@ -5994,9 +6430,9 @@
 			submitting = false;
 			return;
 		}
-		if (input.value.trim() === pendingSend.text) {
-			input.value = '';
-			resizeInput();
+		// The text is the user's: a prompt edited while the host accepted it is not the one sent.
+		if (composer.getText() === pendingSend.text) {
+			composer.clear();
 		}
 		for (const paste of pendingSend.sentPastes) {
 			const at = composerPastes.indexOf(paste);
@@ -6015,14 +6451,20 @@
 		pendingSend = null;
 		submitting = false;
 	}
-	/** The host refused before accepting: keep the text and let the user send it again. */
+	/** The host refused before accepting: keep the text and the pills so the user can send them again. */
 	function refusePendingSend(message) {
+		const refused = pendingSend;
 		pendingSend = null;
 		submitting = false;
-		if (message && typeof message.text === 'string' && !input.value.trim()) {
-			input.value = message.text;
-			resizeInput();
-			input.focus();
+		const text = message && typeof message.text === 'string' ? message.text : refused ? refused.text : '';
+		const spans = refused ? refused.spans : [];
+		// Only an empty box is refilled: anything typed while the host was deciding is newer.
+		if ((text || spans.length) && composer.isEmpty()) {
+			composer.setDocument(text, spans);
+			closeMention();
+		}
+		if (text || spans.length) {
+			composer.focus();
 		}
 	}
 	async function submit() {
@@ -6039,8 +6481,11 @@
 			if (pendingReads.size) {
 				await Promise.all([...pendingReads]);
 			}
-			const text = input.value.trim();
-			if (!text && !composerImages.length && !composerPastes.length) {
+			const text = composer.getText();
+			const spans = composer.getSpans();
+			const references = composer.getReferences();
+			// A message may be pills only: the picks are the message.
+			if (!text && !composerImages.length && !composerPastes.length && !references.length) {
 				submitting = false;
 				return;
 			}
@@ -6051,9 +6496,10 @@
 				...sentPastes.map((paste) => ({ kind: 'text', name: paste.name, text: paste.text })),
 				...sentImages.map((attachment) => ({ kind: attachment.kind, name: attachment.name, data: attachment.dataUrl })),
 			];
-			pendingSend = { text, sentImages, sentPastes };
-			vscode.postMessage({ type: 'send', text, attachments });
-			input.focus();
+			// The spans were measured on this exact text: a refusal puts text and pills back together.
+			pendingSend = { text, spans, sentImages, sentPastes };
+			vscode.postMessage({ type: 'send', text, references, referenceSpans: spans, attachments });
+			composer.focus();
 		} catch (error) {
 			submitting = false;
 			throw error;
@@ -6075,18 +6521,22 @@
 		// box is empty — so the box is emptied here and the answer comes back as a notice. A quiet
 		// turn has no attachment channel, so its pasted blocks join the prompt text, material first.
 		const text =
-			trigger === 'quiet' ? [...composerPastes.map((paste) => paste.text), input.value.trim()].filter(Boolean).join('\n\n') : '';
+			trigger === 'quiet'
+				? [...composerPastes.map((paste) => paste.text), composer.getText()].filter(Boolean).join('\n\n')
+				: '';
 		if (trigger === 'quiet') {
-			if (text.trim()) {
-				pendingSend = { text: text.trim(), sentImages: [], sentPastes: [...composerPastes] };
+			if (composer.getReferences().length) {
+				addNotice('References are not sent with a quiet turn.');
 			}
-			input.value = '';
-			resizeInput();
+			if (text.trim()) {
+				pendingSend = { text: text.trim(), spans: [], sentImages: [], sentPastes: [...composerPastes] };
+			}
+			composer.clear();
 			composerPastes.length = 0;
 			renderComposerPastes();
 		}
 		vscode.postMessage({ type: 'generate', trigger, text });
-		input.focus();
+		composer.focus();
 	}
 
 	function fillGenerations() {
@@ -6104,120 +6554,9 @@
 
 	$('send').addEventListener('click', submit);
 	$('stop').addEventListener('click', requestStop);
-	input.addEventListener('keydown', (event) => {
-		if (mention && event.key === 'Enter' && event.shiftKey) {
-			closeMention();
-			return;
-		}
-		if (mentionKey(event)) {
-			return;
-		}
-		if (event.key === 'Enter' && !event.shiftKey) {
-			if (event.isComposing) {
-				return;
-			}
-			event.preventDefault();
-			submit();
-		}
-	});
-	// A picture or a PDF becomes an attachment; a short text paste stays native, and a long one
-	// becomes a chip so the textarea never holds a prompt that makes every key slow.
-	input.addEventListener('paste', (event) => {
-		const files = [];
-		for (const item of event.clipboardData?.items ?? []) {
-			if (item.kind !== 'file') {
-				continue;
-			}
-			const file = item.getAsFile();
-			if (file && (isImageFile(file) || isPdfFile(file))) {
-				files.push(file);
-			}
-		}
-		if (files.length) {
-			event.preventDefault();
-			for (const file of files) {
-				addAttachmentFile(file);
-			}
-			return;
-		}
-		interceptPastedText(event, event.clipboardData?.getData('text/plain') ?? '');
-	});
-	const editorEl = $('editor');
-	editorEl.addEventListener('dragover', (event) => {
-		const types = Array.from(event.dataTransfer?.types ?? []);
-		if (!types.includes('Files')) {
-			return;
-		}
-		event.preventDefault();
-		event.dataTransfer.dropEffect = 'copy';
-	});
-	editorEl.addEventListener('drop', (event) => {
-		const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => isImageFile(file) || isPdfFile(file));
-		if (!files.length) {
-			return;
-		}
-		event.preventDefault();
-		for (const file of files) {
-			addAttachmentFile(file);
-		}
-	});
-	input.addEventListener('input', resizeInput);
-	// A narrower panel re-wraps the same text; the height has to be measured again.
-	window.addEventListener('resize', resizeInput);
-	input.addEventListener('input', (event) => {
-		if (mention) {
-			updateMention();
-			return;
-		}
-		// An IME can commit its text as `insertCompositionText` with no further composition event.
-		if (event.isComposing || (event.inputType !== 'insertText' && event.inputType !== 'insertCompositionText')) {
-			return;
-		}
-		const caret = input.selectionStart;
-		const at = caret - 1;
-		if (event.data === '@' || event.data === '＠') {
-			if (
-				at >= 0 &&
-				(input.value[at] === '@' || input.value[at] === '＠') &&
-				mentionBoundary(at === 0 ? undefined : input.value[at - 1]) &&
-				input.value[at + 1] !== '"' &&
-				input.value[at + 1] !== '＂'
-			) {
-				openMention('categories', at, caret);
-			}
-			return;
-		}
-		// A slash starts a command only at the start of the prompt, where `slashName()` looks for it.
-		if (
-			(event.data === '/' || event.data === '／') &&
-			at >= 0 &&
-			(input.value[at] === '/' || input.value[at] === '／') &&
-			!input.value.slice(0, at).trim()
-		) {
-			openMention('command', at, caret);
-		}
-	});
-	input.addEventListener('compositionstart', () => {
-		if (mention) {
-			mention.composing = true;
-		}
-	});
-	input.addEventListener('compositionend', () => {
-		if (mention) {
-			mention.composing = false;
-			updateMention();
-			// Committing the raw pinyin the IME had already put in the field leaves the query
-			// unchanged, so `changed` is false and no request would ever be sent otherwise.
-			requestMention(false);
-			return;
-		}
-		// Some IMEs commit a full-width ＠ as composition text rather than as insertText.
-		const caret = input.selectionStart;
-		const at = caret - 1;
-		if (at >= 0 && input.value[at] === '＠' && mentionBoundary(at === 0 ? undefined : input.value[at - 1])) {
-			openMention('categories', at, caret);
-		}
-	});
+	// Every key, paste and drop in the composer arrives through the host callbacks above: the editor
+	// consumes Enter, Shift+Enter, paste and drop itself, and `composerKey` gives the picker its keys
+	// first. Nothing here listens to the mount: its content is the composer's DOM.
 	document.addEventListener('keydown', (event) => {
 		if (event.key !== 'Escape') {
 			return;
@@ -6227,7 +6566,7 @@
 			return;
 		}
 		if (mention) {
-			closeMention();
+			dismissMention();
 			return;
 		}
 		if (planMenuState) {
@@ -6325,6 +6664,6 @@
 	document.addEventListener('visibilitychange', () => reportFocus(document.hasFocus() && document.visibilityState === 'visible'));
 
 	vscode.postMessage({ type: 'ready' });
-	input.focus();
+	composer.focus();
 	reportFocus(document.hasFocus());
 })();

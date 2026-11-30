@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
+import { referenceKey } from './reference-format';
 import { TOKENS_PADDING, countRaw, estimateAttachments, estimateMessages, suffixTokens } from './tokens';
 import type { AttachmentPart, Message, ModelContext } from './types';
 
@@ -20,8 +21,15 @@ export function applyContextForm(transcript: Message[], form: ContextForm, toolL
 		return transcript
 			.filter((message) => message.role === 'user' || message.role === 'assistant')
 			// A prompt's attachments are part of the prompt, not tool traffic: an image-only message must
-			// not become an empty one just because this form drops everything else.
-			.map((message) => ({ role: message.role, content: message.content, reasoning: message.reasoning, attachments: message.attachments }) as Message);
+			// not become an empty one just because this form drops everything else. The pills do too:
+			// `referenceSpans` is what says which parts of the text are picks.
+			.map((message) => ({
+				role: message.role,
+				content: message.content,
+				reasoning: message.reasoning,
+				attachments: message.attachments,
+				referenceSpans: message.referenceSpans,
+			}) as Message);
 	}
 	if (form === 'raw') {
 		return transcript.map((message) => ({ ...message }));
@@ -70,6 +78,16 @@ export function modelContextDigest(messages: readonly Message[]): string {
 							: `${part.kind}\u0002${part.id}`,
 					)
 					.join('\u0003'),
+				// Pills are part of the prompt: where each pick sits and what it stands for. A message
+				// without any projects exactly as it did before this field existed, so a stored summary
+				// written by an older build still verifies.
+				...(message.referenceSpans?.length
+					? [
+							`spans\u0003${message.referenceSpans
+								.map((span) => `${span.start}\u0002${span.end}\u0002${referenceKey(span.request)}`)
+								.join('\u0003')}`,
+						]
+					: []),
 			].join('\u0000'),
 		)
 		.join('\u0001');
