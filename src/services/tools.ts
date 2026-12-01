@@ -47,7 +47,7 @@ export type PostToolDecision = { kind: 'accept'; content?: ToolContent } | { kin
 
 /**
  * Whether the sandbox mode rules a tool out before approval: an unsandboxed tool outside the
- * explicit full-access mode, or a tool whose contract needs a write the mode refuses.
+ * explicit No sandbox mode, or a tool whose contract needs a write the mode refuses.
  */
 export function unavailableInSandbox(tool: ToolSpec, policy: Pick<SessionPolicy, 'sandboxMode'>): boolean {
 	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'danger-full-access') {

@@ -15,6 +15,7 @@ import {
 	type SandboxKind,
 	type SandboxMode,
 } from '../lib/sandbox';
+import { sandboxName } from '../lib/policy';
 import { BrokerError, brokerFromEnv, runBrokerExec } from '../lib/broker-client';
 import { creationTargets, directoryTargets, rmTargets } from '../lib/shell';
 import { objectSchema, type SessionPolicy, type ToolContext } from '../lib/types';
@@ -133,13 +134,13 @@ async function run(
 	broker?: { socket: string; token: string },
 ): Promise<string> {
 	// The same precondition the gate applies, repeated here so a direct caller cannot run a
-	// read-only shell — or any shell outside the full-access mode — with no OS sandbox at all.
+	// read-only shell — or any shell outside the No sandbox mode — with no OS sandbox at all.
 	if (sandboxKind() === 'none' && (write === 'none' || ctx.policy.sandboxMode !== 'danger-full-access' || !ctx.policy.network)) {
 		return `Error: ${
 			write === 'none'
 				? 'a read-only shell needs an OS sandbox'
 				: ctx.policy.sandboxMode !== 'danger-full-access'
-					? 'shell commands need an OS sandbox outside sandbox mode danger-full-access'
+					? `shell commands need an OS sandbox outside the ${sandboxName('danger-full-access')} mode`
 					: 'shell commands need an OS sandbox to enforce the network access policy'
 		}`;
 	}
@@ -287,7 +288,7 @@ export function sandboxStatus(mode: SandboxMode, kind: SandboxKind = sandboxKind
 	const reads = sandboxConfinesReads(mode) ? 'workspace reads' : 'all reads';
 	const scope = sandboxWrites(mode);
 	const writes = scope === 'none' ? 'no writes' : scope === 'workspace' ? 'workspace writes' : 'all writes';
-	return `${engine} · ${mode}: ${reads}, ${writes}`;
+	return `${engine} · ${sandboxName(mode)}: ${reads}, ${writes}`;
 }
 
 /** The optional per-call deadline both foreground tools share. */
@@ -310,7 +311,7 @@ export const shellTools = toolset([
 	{
 		name: 'run_shell_readonly',
 		description:
-			'Run a shell command in a read-only sandbox of the workspace. Use for inspection: git, ls, tests that do not write. For a test or build that needs temp space, use run_shell_test. Pass timeout (seconds) to give a slow command more time; the maximum is 300.',
+			'Run a shell command in a read-only sandbox. Use for inspection: git, ls, tests that do not write. For a test or build that needs temp space, use run_shell_test. Pass timeout (seconds) to give a slow command more time; the maximum is 300.',
 		capability: 'shell_ro',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -342,7 +343,7 @@ export const shellTools = toolset([
 				return 'Error: run_shell_test needs an OS sandbox (sandbox-exec on macOS, bwrap on Linux); none is available';
 			}
 			if (!sandboxAllowsWrites(ctx.policy.sandboxMode)) {
-				return `Error: run_shell_test needs a writable scratch tree; sandbox mode ${ctx.policy.sandboxMode} refuses every write`;
+				return `Error: run_shell_test needs a writable scratch tree; the ${sandboxName(ctx.policy.sandboxMode)} sandbox refuses every write`;
 			}
 			if (!ctx.scratchDirectory?.trim()) {
 				return 'Error: no scratch directory is configured for this session';
@@ -373,7 +374,7 @@ export const shellTools = toolset([
 	{
 		name: 'run_shell',
 		description:
-			'Run a shell command in a sandbox that can write inside the workspace. Use for builds, tests and formatters. Pass timeout (seconds) for a slow command; the maximum is 300. Use start_shell for servers and watchers that should keep running.',
+			'Run a shell command in the session sandbox; the sandbox mode sets the writable range. Use for builds, tests and formatters. Pass timeout (seconds) for a slow command; the maximum is 300. Use start_shell for servers and watchers that should keep running.',
 		capability: 'shell_rw',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -401,7 +402,7 @@ export const shellTools = toolset([
 			}
 			if (sandboxKind() === 'none' && (ctx.policy.sandboxMode !== 'danger-full-access' || !ctx.policy.network)) {
 				return `Error: background shell commands need an OS sandbox ${
-					ctx.policy.sandboxMode !== 'danger-full-access' ? 'outside sandbox mode danger-full-access' : 'to enforce the network access policy'
+					ctx.policy.sandboxMode !== 'danger-full-access' ? `outside the ${sandboxName('danger-full-access')} mode` : 'to enforce the network access policy'
 				}`;
 			}
 			const task = await ctx.tasks.start(command, ctx.policy.workingDirectory, shellOptions(ctx));

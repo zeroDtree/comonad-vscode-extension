@@ -2028,8 +2028,8 @@
 	let planMenuEl = null;
 
 	const PLAN_MODE_FALLBACK = [
-		{ id: 'sw', label: 'Edit', description: 'edit the workspace; tests run in a scratch shell' },
-		{ id: 'aw', label: 'Execute', description: 'edit the workspace; any shell command' },
+		{ id: 'sw', label: 'Edit', description: 'change files; tests run in a scratch shell' },
+		{ id: 'aw', label: 'Execute', description: 'change files; any shell command' },
 	];
 
 	function planModeChoices() {
@@ -5062,13 +5062,13 @@
 		syncPlanCards();
 		const noSandbox = state.sandbox === 'none';
 		environmentChip.hidden = !noSandbox;
-		environmentChip.textContent = noSandbox ? (state.remote ? 'remote · no sandbox' : 'no OS sandbox') : '';
+		environmentChip.textContent = noSandbox ? (state.remote ? 'remote · no OS sandbox' : 'no OS sandbox') : '';
 		environmentChip.dataset.tip = noSandbox
 			? state.sandboxMode === 'danger-full-access'
 				? state.network
-					? 'No OS sandbox on this host; the full-access sandbox mode runs shell commands unconfined.'
-					: 'No OS sandbox on this host, so the network access policy cannot be enforced.\nShell commands are refused until network is on; then full access runs them unconfined.'
-				: 'No OS sandbox on this host — shell commands are refused.\nChoose danger-full-access with network on to run them unconfined.'
+					? 'No OS sandbox on this host; the No sandbox mode runs shell commands unconfined.'
+					: 'No OS sandbox on this host, so the network access policy cannot be enforced.\nShell commands are refused until network is on; then the No sandbox mode runs them unconfined.'
+				: 'No OS sandbox on this host — shell commands are refused.\nChoose No sandbox with network on to run them unconfined.'
 			: '';
 		refreshTip();
 		renderStatus();

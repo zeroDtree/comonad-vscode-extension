@@ -62,7 +62,7 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`resume` 用新�
 ## Shell 工具
 
 - `run_shell_readonly` 没有任何写权限，且需要 OS 沙箱；`run_shell` 遵循 Sandbox mode，在
-  `workspace-write` 下可在工作区内写入。
+  `workspace-write` 下可在工作区内写入，在 No sandbox（`danger-full-access`）下可写任意位置。
 - `run_shell_test` 保持工作区其余部分只读，只写会话的短私有 scratch 树，暴露为 `COMONAD_SCRATCH`（且
   `TMPDIR`、`HOME`、`XDG_CACHE_HOME` 都指向其中）。它需要 OS 沙箱和允许写入的 Sandbox mode。
 - 沙箱内的嵌套 Comonad 通过 extension host 的 capability broker 继续调用 shell。broker 从外层

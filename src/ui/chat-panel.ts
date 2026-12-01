@@ -2227,7 +2227,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		if (!sandboxAllowsWrites(ctx.settings.get().sandboxMode)) {
-			post({ type: 'notice', text: 'The sandbox is read-only — switch it to Workspace write before building the plan.' }, source);
+			post({ type: 'notice', text: 'The sandbox is Read only — switch it to Workspace write before building the plan.' }, source);
 			return;
 		}
 		try {

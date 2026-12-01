@@ -225,7 +225,7 @@ suite('Subagent contracts', () => {
 			role,
 			contract,
 			network: false,
-			sandbox: 'workspace-write',
+			sandbox: 'Workspace write — write inside the workspace, read anywhere',
 			capabilities: ['ro', 'rw'],
 		});
 

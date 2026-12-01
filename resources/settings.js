@@ -829,10 +829,11 @@
 		if (note) {
 			const where = environment.remote ? `Remote window (${environment.remote})` : 'Local window';
 			const sandbox = environment.sandbox === 'none' ? 'no OS sandbox' : `sandbox: ${environment.sandbox}`;
-			const mode = config.sandboxMode ? ` · mode: ${config.sandboxMode}` : '';
+			const shortName = (id) => ((state.labels.sandboxes && state.labels.sandboxes[id]) || id).split(' — ')[0];
+			const mode = config.sandboxMode ? ` · mode: ${shortName(config.sandboxMode)}` : '';
 			note.textContent =
 				environment.sandbox === 'none'
-					? `${where} · ${sandbox}${mode} — shell commands are refused unless the sandbox mode is danger-full-access and network access is on.`
+					? `${where} · ${sandbox}${mode} — shell commands are refused unless the sandbox mode is ${shortName('danger-full-access')} and network access is on.`
 					: `${where} · ${sandbox}${mode}`;
 		}
 	}

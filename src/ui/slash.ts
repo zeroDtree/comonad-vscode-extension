@@ -154,7 +154,7 @@ export function slashCommands(ctx: Context): void {
 				`**Tool approval:** ${config.approval} — ${APPROVAL_LABELS[config.approval]}`,
 				`**Approval response:** ${config.approvalResponse} — ${APPROVAL_RESPONSE_LABELS[config.approvalResponse]}`,
 				`**Network access:** ${config.network ? 'on' : 'off'}`,
-				`**Sandbox mode:** ${config.sandboxMode} — ${SANDBOX_LABELS[config.sandboxMode]}`,
+				`**Sandbox mode:** ${SANDBOX_LABELS[config.sandboxMode]} (\`${config.sandboxMode}\`)`,
 				'',
 				'Permission rules (settings `comonad.permissions`):',
 				`- allow: ${config.permissions.allow.join(', ') || '(none)'}`,
@@ -295,8 +295,8 @@ async function statusText(ctx: Context): Promise<string> {
 	if (sandbox === 'none') {
 		lines.push(
 			config.sandboxMode === 'danger-full-access' && config.network
-				? '- No OS sandbox: shell commands run unconfined under the full-access sandbox mode.'
-				: '- No OS sandbox: shell commands are refused; use danger-full-access with network access on to run them unconfined.',
+				? '- No OS sandbox: shell commands run unconfined under the No sandbox mode.'
+				: '- No OS sandbox: shell commands are refused; use No sandbox with network access on to run them unconfined.',
 		);
 	}
 	const loopback = remote

@@ -26,6 +26,7 @@ import {
 	presetPolicy,
 	PRESET_LABELS,
 	ruleMatches,
+	SANDBOX_LABELS,
 	suggestAllowRule,
 	type GateEnvironment,
 } from '../lib/policy';
@@ -356,9 +357,13 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(caps('plan'), ['ro', 'ro_plan', 'rw_plan', 'shell_ro']);
 		assert.match(MODE_LABELS.chat, /^Chat — no tools; plain conversation$/);
 		assert.match(MODE_LABELS.ro, /^Read — read files, read-only shell$/);
-		assert.match(MODE_LABELS.sw, /^Edit — edit the workspace; tests run in a scratch shell$/);
-		assert.match(MODE_LABELS.aw, /^Execute — edit the workspace; any shell command$/);
+		assert.match(MODE_LABELS.sw, /^Edit — change files; tests run in a scratch shell$/);
+		assert.match(MODE_LABELS.aw, /^Execute — change files; any shell command$/);
 		assert.match(MODE_LABELS.plan, /^Plan — research, then write a plan; everything else read-only$/);
+		assert.ok(!MODE_LABELS.sw.includes('workspace'), 'the Edit label names the capability, not a range');
+		assert.ok(!MODE_LABELS.aw.includes('workspace'), 'the Execute label names the capability, not a range');
+		assert.strictEqual(SANDBOX_LABELS['danger-full-access'], 'No sandbox — read and write anywhere (careful)');
+		assert.ok(Object.values(SANDBOX_LABELS).every((label) => !label.startsWith('Full access')), 'the old sandbox label is gone');
 		for (const label of Object.values(MODE_LABELS)) {
 			assert.ok(label.includes(' — '), `the picker splits on an em dash: ${label}`);
 		}
@@ -2034,7 +2039,7 @@ suite('Comonad domain', () => {
 		// A tool that runs outside the OS sandbox cannot satisfy a sandboxed mode.
 		const refused = gateCalls([call('run_shell_unsandboxed', { command: 'ls' })], lookup, accepted, rules, gateEnv());
 		assert.strictEqual(refused.decision, 'reject');
-		assert.match(refused.reason, /danger-full-access/);
+		assert.match(refused.reason, /No sandbox/);
 		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'danger-full-access' as const });
 		assert.strictEqual(gateCalls([call('run_shell_unsandboxed', { command: 'ls' })], lookup, full, rules, gateEnv()).decision, 'allow');
 	});
@@ -2159,9 +2164,9 @@ suite('Comonad domain', () => {
 		assert.match(sandboxStatus('workspace-write', 'bwrap'), /sandbox: bwrap/);
 		assert.match(sandboxStatus('workspace-write', 'macos'), /sandbox: sandbox-exec/);
 		assert.match(sandboxStatus('workspace-read', 'none'), /no OS sandbox available/);
-		assert.match(sandboxStatus('workspace-read', 'bwrap'), /workspace-read: workspace reads, no writes/);
+		assert.match(sandboxStatus('workspace-read', 'bwrap'), /Workspace read: workspace reads, no writes/);
 		assert.match(sandboxStatus('workspace-write', 'bwrap'), /all reads, workspace writes/);
-		assert.match(sandboxStatus('danger-full-access', 'bwrap'), /all reads, all writes/);
+		assert.match(sandboxStatus('danger-full-access', 'bwrap'), /No sandbox: all reads, all writes/);
 	});
 
 	test('sensitive environment variables are filtered', () => {
@@ -9802,7 +9807,7 @@ suite('Explicit references', () => {
 		const js = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.js'), 'utf8');
 		assert.ok(panel.includes('id="environment"'), 'the chip is in the document');
 		assert.ok(panel.includes('sandbox: ctx.host.sandboxKind()'), 'the state carries the sandbox kind');
-		assert.ok(js.includes("state.sandbox === 'none'") && js.includes('remote · no sandbox'), 'the guest renders it');
+		assert.ok(js.includes("state.sandbox === 'none'") && js.includes('remote · no OS sandbox'), 'the guest renders it');
 		assert.ok(css.includes('#environment'), 'and it is styled');
 	});
 

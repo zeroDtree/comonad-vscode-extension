@@ -80,10 +80,10 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `approval` | `manual` | Tool approval policy：`manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
 | `approvalResponse` | `ask` | Approval response policy：`ask` 交给应答方并失败关闭；`never` 直接拒绝 |
 | `network` | `false` | Network access policy：网络工具与 shell 内网络；回环仍可用 |
-| `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`、`read-only`、`workspace-write`、`danger-full-access` |
+| `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`（Workspace read）、`read-only`（Read only）、`workspace-write`（Workspace write）、`danger-full-access`（No sandbox） |
 | `workingDirectory` | 工作区根目录 | 文件与 shell 工具的工作目录 |
 | `planDirectory` | `.comonad/plans` | 计划文件的工作区相对目录 |
-| `allowFullAccess` | `true` | 提供 unrestricted 预设 |
+| `allowFullAccess` | `true` | 提供 Unrestricted 预设 |
 | `commandTimeout` | `60` | shell 超时回退值（秒） |
 | `commandTimeoutOverride` | `false` | 始终使用该值，忽略模型选择的超时 |
 | `budget` | `{turns:0, tools:0, tokens:0, milliseconds:0}` | 主 Agent 的四维原生硬预算；`0` 表示无限制 |

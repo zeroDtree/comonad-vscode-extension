@@ -35,8 +35,8 @@ flowchart TB
 | --- | --- |
 | Chat（`chat`） | 没有工具；纯对话 |
 | Read（`ro`） | 读文件、只读 shell |
-| Edit（`sw`） | + 编辑工作区，+ 测试 shell（工作区只读、仅 scratch 可写） |
-| Execute（`aw`） | + 工作区内完整 shell |
+| Edit（`sw`） | + 修改文件，+ 测试 shell（工作区只读、仅 scratch 可写） |
+| Execute（`aw`） | + 完整 shell |
 | Plan（`plan`） | 读文件、只读 shell，读写计划文件 |
 
 模式是硬上限：显式能力集只能收窄它。Plan 会话即使显式给了 `rw`，也不能写项目文件。模式是一个设置；
@@ -97,22 +97,23 @@ fetch_url(domain:example.com)
 Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每次调用时解析它，由文件工具和 OS 沙箱
 （macOS 的 `sandbox-exec`、Linux 的 `bwrap`）强制执行。
 
-| 模式 | 读取 | 写入 |
-| --- | --- | --- |
-| `workspace-read` | 工作区 + 系统运行时 | 无 |
-| `read-only` | 任意位置 | 无 |
-| `workspace-write` | 任意位置 | 仅工作区 |
-| `danger-full-access` | 任意位置 | 任意位置 |
+| 模式 | 名称 | 读取 | 写入 |
+| --- | --- | --- | --- |
+| `workspace-read` | Workspace read | 工作区 + 系统运行时 | 无 |
+| `read-only` | Read only | 任意位置 | 无 |
+| `workspace-write` | Workspace write | 任意位置 | 仅工作区 |
+| `danger-full-access` | No sandbox | 任意位置 | 任意位置 |
 
 调用可以收窄模式，但不能放宽：只读 shell 不写任何东西，测试 shell 只写自己的 scratch 目录，`run_task`
-运行的是编辑器自己的进程，因此只在 `danger-full-access` 下可用。
+运行的是编辑器自己的进程，因此只在 No sandbox（`danger-full-access`）下可用。
 
 ### 没有 OS 沙箱
 
-在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，可写 shell 只能在 `danger-full-access` 且
-Network access policy 为 **on** 时运行；其它组合一律拒绝，因为文件与网络限制都无法强制执行。只读
-shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。聊天底部和 `/status` 会显示
-宿主机没有 OS 沙箱。
+在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，可写 shell 只能在 No sandbox
+（`danger-full-access`）且 Network access policy 为 **on** 时运行；其它组合一律拒绝，因为文件与网络
+限制都无法强制执行。只读 shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。
+聊天底部和 `/status` 会显示宿主机没有 OS 沙箱。（`No sandbox` 是一种模式；没有 OS 沙箱指宿主机没有
+`sandbox-exec`/`bwrap`。）
 
 ### 工作区边界细节
 
@@ -197,16 +198,18 @@ scratch 和工作区 `.comonad/tmp` —— 时，目标才算本会话所有。`
 
 ## 预设
 
-这些层可组合为预设：**Ask**、**Auto**、**Read only** 和 **Full access**。预设是快捷方式，不是新的层：
+这些层可组合为预设：**Ask**、**Auto**、**Read only** 和 **Unrestricted**。预设是快捷方式，不是新的层：
 五个字段仍可独立配置，Plan 模式不是预设。预设位于模式和审批控件中。
-`comonad.allowFullAccess: false` 会隐藏 unrestricted 预设。
+`comonad.allowFullAccess: false` 会隐藏 Unrestricted 预设。
 
 | 预设 | Work mode | Tool approval | Network | Sandbox mode |
 | --- | --- | --- | --- | --- |
 | Ask | `sw` | `manual` | off | `workspace-write` |
 | Auto | `aw` | `universal_accept` | off | `workspace-write` |
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
-| Full access | `aw` | `universal_accept` | on | `danger-full-access` |
+| Unrestricted | `aw` | `universal_accept` | on | `danger-full-access` |
+
+`Unrestricted` 使用 No sandbox 模式（`danger-full-access`）。
 
 ## 决策轨迹
 

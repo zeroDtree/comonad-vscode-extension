@@ -85,10 +85,10 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | `approval` | `manual` | Tool approval policy: `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
 | `approvalResponse` | `ask` | Approval response policy: `ask` sends the request to a surface and fails closed; `never` denies without asking |
 | `network` | `false` | Network access policy: network tools and network inside the shell sandbox; loopback stays available |
-| `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read`, `read-only`, `workspace-write`, `danger-full-access` |
+| `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read` (Workspace read), `read-only` (Read only), `workspace-write` (Workspace write), `danger-full-access` (No sandbox) |
 | `workingDirectory` | workspace root | Working directory for file and shell tools |
 | `planDirectory` | `.comonad/plans` | Workspace-relative folder for plan files |
-| `allowFullAccess` | `true` | Offer the unrestricted preset |
+| `allowFullAccess` | `true` | Offer the Unrestricted preset |
 | `commandTimeout` | `60` | Fallback shell timeout in seconds |
 | `commandTimeoutOverride` | `false` | Always use that value and ignore the model's timeout |
 | `budget` | `{turns:0, tools:0, tokens:0, milliseconds:0}` | Four independent hard budgets for the main agent; `0` means no limit |

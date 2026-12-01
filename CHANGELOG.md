@@ -12,6 +12,9 @@ context
 
 ### Breaking changes
 
+- **The sandbox mode label Full access is now No sandbox.** The settings value stays
+  `danger-full-access`; the mode label, status copy and docs use the new name. Work mode labels no
+  longer say 'the workspace': the mode names a capability, and the sandbox mode names the range.
 - **A pick is an inline pill in the prompt, not a chip above the input.** The composer writes a
   pick's notation where you typed the `@query` — `@src/auth.ts:9-13`, `@src/lib/`,
   `@symbol:src/auth.ts:AuthService` — and keeps the structured request beside it; a pill is one

@@ -3407,7 +3407,7 @@ export class Agent extends Service {
 			memory,
 			skills,
 			network: policy.network,
-			sandbox: policy.sandboxMode,
+			sandbox: SANDBOX_LABELS[policy.sandboxMode],
 			capabilities: [...capabilitiesOf(policy)],
 			budget: budgetLimits,
 		});
@@ -3707,7 +3707,7 @@ export class Agent extends Service {
 		push(
 			COMONAD_BLOCK.identity,
 			[
-				`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${session.policy.sandboxMode}.`,
+				`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}.`,
 				`Today: ${new Date().toISOString().slice(0, 10)}.`,
 			].join('\n'),
 		);

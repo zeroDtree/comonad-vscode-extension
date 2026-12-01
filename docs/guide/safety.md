@@ -36,7 +36,7 @@ The mode decides which capabilities exist at all.
 | --- | --- |
 | Chat (`chat`) | No tools; plain conversation |
 | Read (`ro`) | Read files, read-only shell |
-| Edit (`sw`) | + edit the workspace, + test shell (workspace read-only, scratch writable) |
+| Edit (`sw`) | + change files, + test shell (workspace read-only, scratch writable) |
 | Execute (`aw`) | + full shell |
 | Plan (`plan`) | Read files, read-only shell, reads and writes plan files |
 
@@ -105,24 +105,25 @@ with `stop_shell`.
 The sandbox mode is the file range every approved call runs under. The executor resolves it per
 call, and the file tools plus the OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) enforce it.
 
-| Mode | Reads | Writes |
-| --- | --- | --- |
-| `workspace-read` | workspace + system runtime | none |
-| `read-only` | anywhere | none |
-| `workspace-write` | anywhere | workspace only |
-| `danger-full-access` | anywhere | anywhere |
+| Mode | Name | Reads | Writes |
+| --- | --- | --- | --- |
+| `workspace-read` | Workspace read | workspace + system runtime | none |
+| `read-only` | Read only | anywhere | none |
+| `workspace-write` | Workspace write | anywhere | workspace only |
+| `danger-full-access` | No sandbox | anywhere | anywhere |
 
 A call can narrow the mode but never widen it: the read-only shell writes nothing, the test shell
 writes only its scratch tree, and `run_task` runs the editor's own process, so it is available only
-under `danger-full-access`.
+under No sandbox (`danger-full-access`).
 
 ### No OS sandbox
 
-On Windows, or a host without `sandbox-exec`/`bwrap`, a writable shell can only run under
-`danger-full-access` with the network access policy **on**; every other combination refuses it,
-because the file and network limits could not be enforced. The read-only shell and the test shell
-always need an OS sandbox, because their promises cannot be kept without one. The chat footer and
-`/status` say when the host has no OS sandbox.
+On Windows, or a host without `sandbox-exec`/`bwrap`, a writable shell can only run under the No
+sandbox mode (`danger-full-access`) with the network access policy **on**; every other combination
+refuses it, because the file and network limits could not be enforced. The read-only shell and the
+test shell always need an OS sandbox, because their promises cannot be kept without one. The chat
+footer and `/status` say when the host has no OS sandbox. (`No sandbox` is a mode; `no OS sandbox`
+means the host has no `sandbox-exec`/`bwrap`.)
 
 ### Workspace boundary details
 
@@ -232,17 +233,19 @@ its fixed prefix. Everything the scanner cannot place under an owned root still 
 
 ## Presets
 
-The layers can be combined into presets: **Ask**, **Auto**, **Read only** and **Full access**.
+The layers can be combined into presets: **Ask**, **Auto**, **Read only** and **Unrestricted**.
 A preset is a shortcut, not a layer: the five fields stay independently configurable, and Plan mode
 is not a preset. Presets live in the mode and approval controls.
-`comonad.allowFullAccess: false` hides the unrestricted preset.
+`comonad.allowFullAccess: false` hides the Unrestricted preset.
 
 | Preset | Work mode | Tool approval | Network | Sandbox mode |
 | --- | --- | --- | --- | --- |
 | Ask | `sw` | `manual` | off | `workspace-write` |
 | Auto | `aw` | `universal_accept` | off | `workspace-write` |
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
-| Full access | `aw` | `universal_accept` | on | `danger-full-access` |
+| Unrestricted | `aw` | `universal_accept` | on | `danger-full-access` |
+
+`Unrestricted` uses the No sandbox mode (`danger-full-access`).
 
 ## Decision trace
 

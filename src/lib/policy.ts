@@ -26,8 +26,8 @@ export const MODE_CAPS: Record<WorkMode, ReadonlySet<Capability>> = {
 export const MODE_LABELS: Record<WorkMode, string> = {
 	chat: 'Chat — no tools; plain conversation',
 	ro: 'Read — read files, read-only shell',
-	sw: 'Edit — edit the workspace; tests run in a scratch shell',
-	aw: 'Execute — edit the workspace; any shell command',
+	sw: 'Edit — change files; tests run in a scratch shell',
+	aw: 'Execute — change files; any shell command',
 	plan: 'Plan — research, then write a plan; everything else read-only',
 };
 
@@ -58,8 +58,14 @@ export const SANDBOX_LABELS: Record<SandboxMode, string> = {
 	'workspace-read': 'Workspace read — read the workspace and system runtime, write nothing',
 	'read-only': 'Read only — read anywhere, write nothing',
 	'workspace-write': 'Workspace write — write inside the workspace, read anywhere',
-	'danger-full-access': 'Full access — no file sandbox (careful)',
+	'danger-full-access': 'No sandbox — read and write anywhere (careful)',
 };
+
+/** The short display name of a sandbox mode: the label before the em dash. */
+export function sandboxName(mode: SandboxMode): string {
+	const [name] = SANDBOX_LABELS[mode].split(' — ');
+	return name;
+}
 
 /** A mode from a setting or a patch: a value outside the map falls back to the caller's default,
  *  rather than reaching a gate that indexes the map and crashes. Own keys only: `in` would also
@@ -435,7 +441,7 @@ export function gateCall(
 		return decide('reject', 'capability', 'capability', 'deny', 'working-directory', `tool ${call.name} needs a working directory`);
 	}
 	// A shell capability is only honest when the sandbox can enforce it. Without an OS sandbox the
-	// only mode that can run a command is the explicit full-access mode; every other mode refuses.
+	// only mode that can run a command is the explicit No sandbox mode; every other mode refuses.
 	if (isShellCapability(tool.capability) && env.sandbox === 'none' && policy.sandboxMode !== 'danger-full-access') {
 		return decide(
 			'reject',
@@ -443,10 +449,10 @@ export function gateCall(
 			'capability',
 			'deny',
 			`sandbox:${policy.sandboxMode}`,
-			`${call.name} needs an OS sandbox; only sandbox mode danger-full-access can run commands on this host`,
+			`${call.name} needs an OS sandbox; only the ${sandboxName('danger-full-access')} mode can run commands on this host`,
 		);
 	}
-	// A read-only shell promises an OS-enforced read-only view. The full-access mode may run a
+	// A read-only shell promises an OS-enforced read-only view. The No sandbox mode may run a
 	// writable shell unconfined, but it cannot make that promise.
 	if (tool.capability === 'shell_ro' && env.sandbox === 'none') {
 		return decide(
@@ -477,7 +483,7 @@ export function gateCall(
 			'capability',
 			'deny',
 			`sandbox:${policy.sandboxMode}`,
-			`${call.name} needs a writable scratch tree; sandbox mode ${policy.sandboxMode} refuses every write`,
+			`${call.name} needs a writable scratch tree; the ${sandboxName(policy.sandboxMode)} sandbox refuses every write`,
 		);
 	}
 	// With no OS sandbox, the network access policy would be unenforceable for an unconfined shell.
@@ -498,10 +504,10 @@ export function gateCall(
 			'capability',
 			'deny',
 			tool.capability,
-			`${call.name} writes files; sandbox mode ${policy.sandboxMode} refuses every write`,
+			`${call.name} writes files; the ${sandboxName(policy.sandboxMode)} sandbox refuses every write`,
 		);
 	}
-	// A tool that runs outside the OS sandbox cannot satisfy any mode but the explicit full access
+	// A tool that runs outside the OS sandbox cannot satisfy any mode but the explicit No sandbox
 	// one; no rule or policy can make it sandboxed after the fact.
 	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'danger-full-access') {
 		return decide(
@@ -510,7 +516,7 @@ export function gateCall(
 			'capability',
 			'deny',
 			'unsandboxed',
-			`${call.name} runs outside the OS sandbox; only sandbox mode danger-full-access can run it`,
+			`${call.name} runs outside the OS sandbox; only the ${sandboxName('danger-full-access')} mode can run it`,
 		);
 	}
 	pass('capability', tool.capability, `mode ${policy.workMode} grants ${tool.capability}`);

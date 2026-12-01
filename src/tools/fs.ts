@@ -81,7 +81,7 @@ async function walk(dir: string, visit: (file: string) => Promise<void>): Promis
 export const fsTools = toolset([
 	{
 		name: 'list_dir',
-		description: 'List files and directories inside the workspace.',
+		description: 'List files and directories. A relative path resolves against the workspace.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -100,7 +100,7 @@ export const fsTools = toolset([
 	{
 		name: 'read_file',
 		description:
-			'Read a workspace file. Text is returned as UTF-8; PNG, JPEG, GIF and WebP images are attached to the model as image content; PDFs are read as page-marked text (install the PDF plugin), optionally with a page range. Optionally start at a line and limit the number of lines for text files.',
+			'Read a file. A relative path resolves against the workspace; the sandbox mode sets what is readable. Text is returned as UTF-8; PNG, JPEG, GIF and WebP images are attached to the model as image content; PDFs are read as page-marked text (install the PDF plugin), optionally with a page range. Optionally start at a line and limit the number of lines for text files.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -170,7 +170,7 @@ export const fsTools = toolset([
 	},
 	{
 		name: 'grep_files',
-		description: 'Search workspace files with a regular expression. Returns path:line:text matches.',
+		description: 'Search files with a regular expression. A relative path resolves against the workspace. Returns path:line:text matches.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -218,7 +218,7 @@ export const fsTools = toolset([
 	},
 	{
 		name: 'write_file',
-		description: 'Create or replace a UTF-8 file inside the workspace.',
+		description: 'Create or replace a UTF-8 file. A relative path resolves against the workspace; the sandbox mode sets what is writable.',
 		capability: 'rw',
 		trackedWrite: true,
 		needsNetwork: false,
@@ -257,7 +257,7 @@ export const fsTools = toolset([
 	},
 	{
 		name: 'edit_text',
-		description: 'Replace the first occurrence of exact text in a workspace file. Use read_file first to copy the text precisely.',
+		description: 'Replace the first occurrence of exact text in a file. A relative path resolves against the workspace. Use read_file first to copy the text precisely.',
 		capability: 'rw',
 		trackedWrite: true,
 		needsNetwork: false,
