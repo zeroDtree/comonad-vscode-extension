@@ -5,6 +5,7 @@ import { reactions } from './plugins/reactions';
 import { harnessCompat } from './plugins/harness';
 import { agentPlugin } from './services/agent';
 import { approvalPlugin } from './services/approval';
+import { brokerPlugin } from './services/broker';
 import { attachmentsPlugin } from './services/attachments';
 import { auditPlugin } from './services/audit';
 import { catalogPlugin } from './services/catalog';
@@ -79,6 +80,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	references: referencesPlugin,
 	checkpoints: checkpointsPlugin,
 	usage: usagePlugin,
+	broker: brokerPlugin,
 	tasks: tasksPlugin,
 	tools: toolsPlugin,
 	catalog: catalogPlugin,
@@ -141,6 +143,8 @@ export const ROWS: PluginRow[] = [
 	// a write again.
 	{ id: 'checkpoints', group: 'kernel' },
 	{ id: 'usage', group: 'kernel' },
+	// The capability broker: the only process that may apply a new OS sandbox for a nested shell.
+	{ id: 'broker', group: 'kernel' },
 	{ id: 'tasks', group: 'kernel' },
 	{ id: 'tools', group: 'kernel' },
 	{ id: 'catalog', group: 'kernel' },

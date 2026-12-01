@@ -32,6 +32,7 @@ import { commandsPlugin } from '../services/commands';
 import { modelPlugin } from '../services/model';
 import { hooksPlugin } from '../services/hooks';
 import { approvalPlugin } from '../services/approval';
+import { brokerPlugin } from '../services/broker';
 import { graphPlugin } from '../services/graph';
 import { mailboxPlugin } from '../services/mailbox';
 import { orchestratorPlugin } from '../services/orchestrator';
@@ -259,6 +260,7 @@ export async function createTestKernel(
 		'catalog',
 		'tokenizers',
 		'usage',
+		'broker',
 		'tasks',
 		'approval',
 		'audit',
@@ -283,6 +285,7 @@ export async function createTestKernel(
 			child.plugin(Checkpoints);
 		}
 		child.plugin(usagePlugin);
+		child.plugin(brokerPlugin);
 		child.plugin(tasksPlugin);
 		child.plugin(toolsPlugin);
 		child.plugin(catalogPlugin);

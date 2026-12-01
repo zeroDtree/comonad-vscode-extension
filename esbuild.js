@@ -184,6 +184,7 @@ async function main() {
 					// under `packages/comonad-model/tests`).
 					entryPoints: {
 						'extension.test': 'src/test/extension.test.ts',
+						'broker.test': 'src/test/broker.test.ts',
 						'activation.test': 'src/test/activation.test.ts',
 						'agent-output.test': 'src/test/agent-output.test.ts',
 						'authorization.test': 'src/test/authorization.test.ts',

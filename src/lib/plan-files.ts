@@ -143,8 +143,8 @@ export function buildPlanPrompt(relativePath: string, content: string, mode: Bui
 	const body = content.trim();
 	const shell =
 		mode === 'aw'
-			? 'This build runs in Full Access: use `run_shell` for commands that change the workspace; `run_shell_test` can only write `.comonad/scratch`.'
-			: 'This build runs in Semi-Write: change the workspace with the file tools, not the shell; `run_shell_test` can only write `.comonad/scratch`.';
+			? 'This build runs in Full Access: use `run_shell` for commands that change the workspace; `run_shell_test` can only write `$COMONAD_SCRATCH`.'
+			: 'This build runs in Semi-Write: change the workspace with the file tools, not the shell; `run_shell_test` can only write `$COMONAD_SCRATCH`.';
 	if (!body || body.length > MAX_BUILD_PLAN_CHARS) {
 		return `Read the plan at \`${relativePath}\` and implement it. Carry out the changes and verify them.\n\n${shell}`;
 	}

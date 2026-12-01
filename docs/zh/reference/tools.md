@@ -63,8 +63,11 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`resume` 用新�
 
 - `run_shell_readonly` 没有任何写权限，且需要 OS 沙箱；`run_shell` 遵循 Sandbox mode，在
   `workspace-write` 下可在工作区内写入。
-- `run_shell_test` 保持工作区其余部分只读，只写 `.comonad/scratch/<root-session>`（子级为 `<root-session>/<child-session>`）（`COMONAD_SCRATCH`，且
+- `run_shell_test` 保持工作区其余部分只读，只写会话的短私有 scratch 树，暴露为 `COMONAD_SCRATCH`（且
   `TMPDIR`、`HOME`、`XDG_CACHE_HOME` 都指向其中）。它需要 OS 沙箱和允许写入的 Sandbox mode。
+- 沙箱内的嵌套 Comonad 通过 extension host 的 capability broker 继续调用 shell。broker 从外层
+  capability 派生 profile，拒绝更宽的请求（`BrokerCapabilityDenied`）；没有 broker 则返回
+  `NestedSandboxUnsupported`。
 - `start_shell` 启动长时间运行的命令；用 `shell_output` 读取，用 `stop_shell` 停止。
 - 前台调用可带 `timeout`（秒），限制在 1–300。
 - 有 OS 沙箱时，每个 shell 都在沙箱中运行。见[安全](/zh/guide/safety)。

@@ -90,6 +90,24 @@
 			}
 		},
 		{
+			"label": "host-tests-log",
+			"type": "shell",
+			"command": "npm test > .comonad/host-tests.log 2>&1",
+			"problemMatcher": [],
+			"presentation": {
+				"reveal": "silent"
+			}
+		},
+		{
+			"label": "nested-e2e",
+			"type": "shell",
+			"command": "COMONAD_RUN_NESTED_E2E=1 npm test -- --grep \"minimal VS Code test\" > .comonad/nested-e2e.log 2>&1",
+			"problemMatcher": [],
+			"presentation": {
+				"reveal": "silent"
+			}
+		},
+		{
 			"label": "verify",
 			"type": "shell",
 			"command": "npm run check-types && npm run lint && npm run compile-tests && npx mocha --ui tdd out/test/extension.test.js",

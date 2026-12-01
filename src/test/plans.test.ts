@@ -193,7 +193,7 @@ suite('Plan paths', () => {
 		assert.match(prompt, /Carry out the plan now/);
 		assert.match(prompt, /Full Access/);
 		assert.match(prompt, /`run_shell`/);
-		assert.match(prompt, /`run_shell_test` can only write `\.comonad\/scratch`/);
+		assert.match(prompt, /`run_shell_test` can only write `\$COMONAD_SCRATCH`/);
 
 		const semi = buildPlanPrompt('a.md', '# Plan', 'sw');
 		assert.match(semi, /Semi-Write/);

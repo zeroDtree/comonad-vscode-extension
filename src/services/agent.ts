@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { abortable, linkAbort } from '../lib/cancel';
@@ -55,6 +55,7 @@ import {
 } from '../lib/policy';
 import { issueAuthorization, verifyAuthorization, type ToolAuthorization } from '../lib/authorization';
 import { sandboxReads, workspaceTempDir, writeScopeFor } from '../lib/sandbox';
+import { scratchDirectory } from '../lib/scratch';
 import {
 	buildSubagentPolicy,
 	parentFacts,
@@ -418,7 +419,7 @@ declare module 'cordis' {
  * `ctx.agent.runTurn()` and watch `agent/*` events.
  */
 export class Agent extends Service {
-	static inject = ['host', 'settings', 'graphs', 'sessions', 'attachments', 'references', 'tools', 'model', 'hooks', 'catalog', 'commands', 'tokenizers', 'usage', 'tasks', 'approval', 'audit', 'decisions', 'orchestrator', 'log'];
+	static inject = ['host', 'settings', 'graphs', 'sessions', 'attachments', 'references', 'tools', 'model', 'hooks', 'catalog', 'commands', 'tokenizers', 'usage', 'broker', 'tasks', 'approval', 'audit', 'decisions', 'orchestrator', 'log'];
 
 	private readonly turns = new Map<string, Turn>();
 	/** Session → the model that refused images there. A different model gets to try them again. */
@@ -3059,6 +3060,7 @@ export class Agent extends Service {
 			scratchDirectory: state.policy.workingDirectory.trim()
 				? scratchDirectory(state.policy.workingDirectory, state.rootSessionId, state.sessionId)
 				: undefined,
+			broker: this.ctx.broker,
 			resolveReference: (path, options) => this.ctx.references.resolvePath(path, scopeOf(state.policy), signal, options),
 			log: (text) => this.notice(state.ref, text),
 			ask: async (question, options, multi) => {
@@ -3791,26 +3793,7 @@ export function promptText(blocks: readonly PromptBlock[]): string {
 
 export const agentPlugin = Agent;
 
-/**
- * The test shell's scratch tree. It sits inside the workspace so a workspace-write sandbox can
- * permit it while every read outside the workspace's mode stays refused; `run_shell_test` still
- * narrows the call to this one writable subpath. The real path is checked because a workspace can
- * ship `.comonad` (or the session folder) as a symlink: the scratch must not become a writable hole
- * outside the workspace. A path that escapes, or cannot be created, disables the test shell instead.
- */
-export function scratchDirectory(workspace: string, rootSessionId: string, sessionId?: string): string | undefined {
-	const leaf = sessionId && sessionId !== rootSessionId ? sessionId.replace(/[^A-Za-z0-9._-]/g, '_') : '';
-	const dir = leaf
-		? join(workspace, '.comonad', 'scratch', rootSessionId, leaf)
-		: join(workspace, '.comonad', 'scratch', rootSessionId);
-	try {
-		mkdirSync(dir, { recursive: true });
-		const root = realpathSync(workspace);
-		return isInside(root, realpathSync(dir)) ? dir : undefined;
-	} catch {
-		return undefined;
-	}
-}
+export { scratchDirectory } from '../lib/scratch';
 
 /** Whether a path lies inside the workspace; anything outside is not journaled. */
 function isInside(workspace: string, path: string): boolean {

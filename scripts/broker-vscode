@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * A transparent VS Code launcher for a brokered test shell.
+ *
+ * `@vscode/test-cli` spawns this file as if it were the VS Code executable. The script forwards the
+ * real executable, argv, cwd and environment to the unsandboxed extension host's sandbox broker,
+ * which starts VS Code under the scratch-write profile. The test runner never sees the difference.
+ */
+'use strict';
+
+const net = require('node:net');
+const path = require('node:path');
+
+const socketPath = process.env.COMONAD_BROKER_SOCKET;
+const token = process.env.COMONAD_BROKER_TOKEN;
+const executable = process.env.COMONAD_VSCODE_EXECUTABLE;
+const scratch = process.env.COMONAD_SCRATCH;
+
+function fail(message) {
+	process.stderr.write(`broker-vscode: ${message}\n`);
+	process.exit(1);
+}
+
+if (!socketPath || !token) {
+	fail('COMONAD_BROKER_SOCKET/COMONAD_BROKER_TOKEN are not set');
+}
+if (!executable) {
+	fail('COMONAD_VSCODE_EXECUTABLE is not set');
+}
+if (!scratch) {
+	fail('COMONAD_SCRATCH is not set');
+}
+
+const args = process.argv.slice(2);
+
+function argValue(name) {
+	const prefix = `--${name}=`;
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = args[index];
+		if (arg.startsWith(prefix)) {
+			return arg.slice(prefix.length);
+		}
+		if (arg === `--${name}` && index + 1 < args.length) {
+			return args[index + 1];
+		}
+	}
+	return undefined;
+}
+
+const userData = path.resolve(argValue('user-data-dir') || path.join(scratch, 'ud'));
+const extensions = path.resolve(argValue('extensions-dir') || path.join(scratch, 'ext'));
+const development = argValue('extensionDevelopmentPath');
+const workspace = path.resolve(development || process.cwd());
+
+const request = {
+	type: 'vscodeTest',
+	executable,
+	args,
+	cwd: process.cwd(),
+	workspace,
+	scratch,
+	userData,
+	extensions,
+	env: process.env,
+};
+
+const socket = net.connect(socketPath);
+let buffer = '';
+let settled = false;
+
+function finish(code) {
+	if (settled) {
+		return;
+	}
+	settled = true;
+	socket.destroy();
+	process.exit(code);
+}
+
+function send(message) {
+	if (!socket.destroyed) {
+		socket.write(`${JSON.stringify(message)}\n`);
+	}
+}
+
+socket.setEncoding('utf8');
+socket.on('connect', () => send({ type: 'auth', token }));
+socket.on('data', (chunk) => {
+	buffer += chunk;
+	for (;;) {
+		const end = buffer.indexOf('\n');
+		if (end < 0) {
+			break;
+		}
+		const line = buffer.slice(0, end).trim();
+		buffer = buffer.slice(end + 1);
+		if (!line) {
+			continue;
+		}
+		let message;
+		try {
+			message = JSON.parse(line);
+		} catch {
+			fail('the broker sent invalid JSON');
+		}
+		if (message.type === 'ready') {
+			send(request);
+		} else if (message.type === 'stdout') {
+			process.stdout.write(message.data);
+		} else if (message.type === 'stderr') {
+			process.stderr.write(message.data);
+		} else if (message.type === 'exit') {
+			finish(message.code ?? 1);
+		} else if (message.type === 'error') {
+			process.stderr.write(`broker-vscode: ${message.code}: ${message.message}\n`);
+			finish(1);
+		}
+	}
+});
+socket.on('error', (error) => {
+	fail(error.message);
+});
+socket.on('close', () => {
+	if (!settled) {
+		fail('the broker closed the connection before VS Code exited');
+	}
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+	process.on(signal, () => {
+		send({ type: 'cancel' });
+		setTimeout(() => finish(1), 2_000).unref();
+	});
+}

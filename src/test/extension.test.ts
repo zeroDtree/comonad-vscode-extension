@@ -2,7 +2,7 @@
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -126,6 +126,7 @@ import { mergeBudget, normalizeBudget, resolveSubagentBudget, RunBudget, sealPar
 import { toolset } from '../services/tools';
 import { askTools } from '../tools/misc';
 import { promptText, scratchDirectory } from '../services/agent';
+import { cleanupScratch } from '../lib/scratch';
 import { PLUGINS, ROWS } from '../app';
 import type { Plugins, PluginState } from '../services/plugins';
 import { pluginNodeStatus, pluginTree, type PluginNode } from '../lib/plugins';
@@ -825,23 +826,28 @@ suite('Comonad domain', () => {
 			}
 		});
 
-		test('the test shell scratch cannot escape the workspace through a symlink', () => {
+		test('the test shell scratch is a private short directory outside the workspace', () => {
 			const root = mkdtempSync(join(tmpdir(), 'comonad-scratch-'));
-			const outside = mkdtempSync(join(tmpdir(), 'comonad-scratch-out-'));
 			try {
 				const workspace = join(root, 'ws');
 				mkdirSync(workspace);
 				const inside = scratchDirectory(workspace, 'session');
-				assert.ok(inside?.startsWith(workspace), 'a normal workspace gets a scratch tree');
+				assert.ok(inside, 'a normal workspace gets a scratch tree');
+				if (process.platform !== 'win32') {
+					assert.ok(!inside!.startsWith(workspace), 'the scratch is outside the workspace');
+					assert.strictEqual(statSync(inside!).mode & 0o777, 0o700, 'the scratch is private');
+				}
 				assert.ok(existsSync(inside!), 'and the tree exists before the shell runs');
-				// A workspace that ships .comonad as a symlink must not create a writable hole outside.
-				const linked = join(root, 'linked');
-				mkdirSync(linked);
-				symlinkSync(outside, join(linked, '.comonad'));
-				assert.strictEqual(scratchDirectory(linked, 'session'), undefined);
+				assert.strictEqual(scratchDirectory(workspace, 'session'), inside, 'the path is stable for a session');
+				const child = scratchDirectory(workspace, 'session', 'child');
+				assert.ok(child, 'a child session gets its own subtree');
+				assert.strictEqual(dirname(child!), inside, 'the child scratch sits directly under the root scratch');
+				if (process.platform !== 'win32') {
+					cleanupScratch(workspace, 'session');
+					assert.ok(!existsSync(inside!), 'cleanup removes the session scratch');
+				}
 			} finally {
 				cleanup(root);
-				cleanup(outside);
 			}
 		});
 
@@ -1079,7 +1085,18 @@ suite('Comonad domain', () => {
 		assert.strictEqual(testEnv?.HOME, join(testScratch, 'home'));
 		assert.strictEqual(testEnv?.XDG_CACHE_HOME, join(testScratch, 'cache'));
 		assert.strictEqual(testEnv?.COMONAD_SCRATCH, testScratch);
+		assert.strictEqual(testEnv?.COMONAD_SANDBOX_ACTIVE, '1');
+		assert.strictEqual(testEnv?.COMONAD_SANDBOX_BACKEND, 'seatbelt');
 		assert.ok(existsSync(join(testScratch, 'tmp')), 'the test scratch tree exists before the command starts');
+
+		const brokered = sandboxEnv(
+			{ ...base, write: 'scratch', scratch: testScratch, broker: { socket: '/tmp/broker.sock', token: 't' } },
+			'macos',
+			'/login/bin',
+			ws,
+		);
+		assert.strictEqual(brokered?.COMONAD_BROKER_SOCKET, '/tmp/broker.sock');
+		assert.strictEqual(brokered?.COMONAD_BROKER_TOKEN, 't');
 		rmSync(root, { recursive: true, force: true });
 	});
 
@@ -1728,7 +1745,13 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('run_shell notes files its command creates and proves removals', async () => {
+	test('run_shell notes files its command creates and proves removals', async function (this: { skip(): void }) {
+		// A brokered child may only ask for its outer capability; a full-access request is wider than
+		// the test shell that hosts this suite. The host run still exercises the direct path.
+		if (process.env.COMONAD_BROKER_SOCKET) {
+			this.skip();
+			return;
+		}
 		// This exercises provenance, not the sandbox: run it under the explicit full-access mode so a
 		// Linux host with no bwrap can still execute the command.
 		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
@@ -1837,7 +1860,11 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('run_shell kills a command that outlives the model-chosen timeout', async () => {
+	test('run_shell kills a command that outlives the model-chosen timeout', async function (this: { skip(): void }) {
+		if (process.env.COMONAD_BROKER_SOCKET) {
+			this.skip();
+			return;
+		}
 		// As above: this checks the deadline, and full access keeps it runnable without an OS sandbox.
 		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
 		try {

@@ -589,7 +589,8 @@
     "pretest": "npm run compile && npm run compile-tests",
     "check-types": "tsc --noEmit && tsc --noEmit --project src/webview/tsconfig.json",
     "lint": "eslint src packages",
-    "test": "vscode-test"
+    "test": "vscode-test",
+    "test:broker": "vscode-test --grep \"Sandbox broker\""
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",

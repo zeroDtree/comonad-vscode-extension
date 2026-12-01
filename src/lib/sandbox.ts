@@ -213,6 +213,22 @@ export interface SandboxOptions {
 	signal?: AbortSignal;
 	/** Remove secret-shaped environment variables before spawning. Defaults to true. */
 	filterEnv?: boolean;
+	/**
+	 * The sandbox broker this command may call back into. The endpoint is injected into the child's
+	 * environment; a nested Comonad uses it instead of trying to apply a second OS sandbox.
+	 */
+	broker?: { socket: string; token: string };
+	/** Extra environment merged over the sandbox environment, after the broker endpoint is set. */
+	extraEnv?: NodeJS.ProcessEnv;
+	/**
+	 * Further writable roots a brokered request needs beyond the mode's own scope. The broker has
+	 * already checked each root is inside the caller's capability; the OS sandbox is the enforcement.
+	 */
+	extraWriteRoots?: readonly string[];
+	/** Further read-only roots a brokered request needs. */
+	extraReadRoots?: readonly string[];
+	/** Variables removed after every merge; the Electron-as-Node marker must not reach a VS Code child. */
+	dropEnv?: readonly string[];
 }
 
 /** The write scope a call actually gets: the sandbox mode, narrowed by what the tool promises. */
@@ -278,6 +294,38 @@ export function sandboxKind(): SandboxKind {
 		return 'bwrap';
 	}
 	return 'none';
+}
+
+let nestedProbe: boolean | undefined;
+
+/**
+ * Whether this process is already inside a sandbox that refuses another one. macOS makes a sandbox
+ * one-way: a confined process cannot apply a second profile, so `sandbox-exec` here fails with
+ * `sandbox_apply: Operation not permitted`. The environment marker is the fast path for a shell
+ * Comonad itself spawned; the probe catches a host sandboxed by something else. The probe runs once.
+ */
+export function sandboxNested(): boolean {
+	if (process.env.COMONAD_SANDBOX_ACTIVE === '1') {
+		return true;
+	}
+	if (platform() !== 'darwin') {
+		return false;
+	}
+	if (nestedProbe !== undefined) {
+		return nestedProbe;
+	}
+	const exe = findExecutable('sandbox-exec');
+	if (!exe) {
+		nestedProbe = false;
+		return nestedProbe;
+	}
+	const result = spawnSync(exe, ['-p', '(version 1)(allow default)', '--', '/usr/bin/true'], {
+		encoding: 'utf8',
+		timeout: 2_000,
+	});
+	nestedProbe =
+		result.status === 71 && /sandbox_apply|Operation not permitted/i.test(`${result.stderr ?? ''}${result.stdout ?? ''}`);
+	return nestedProbe;
 }
 
 export function shellArgv(command: string): string[] {
@@ -467,7 +515,15 @@ export function sandboxEnv(
 	if (workspaceScratch) {
 		createScratch(workspaceScratch, false);
 	}
-	if (options.filterEnv === false && !loginPath && !wantsTmp && !workspaceScratch && !testScratch) {
+	if (
+		options.filterEnv === false &&
+		!loginPath &&
+		!wantsTmp &&
+		!workspaceScratch &&
+		!testScratch &&
+		!options.broker &&
+		!options.extraEnv
+	) {
 		return undefined;
 	}
 	const env = options.filterEnv === false ? { ...process.env } : sanitizedEnv();
@@ -476,10 +532,29 @@ export function sandboxEnv(
 	}
 	if (testScratch) {
 		Object.assign(env, testScratchEnvironment(testScratch));
+		if (cwd?.trim()) {
+			env.COMONAD_WORKSPACE = cwd;
+		}
 	} else if (workspaceScratch) {
 		env.TMPDIR = workspaceScratch;
 	} else if (wantsTmp) {
 		env.TMPDIR = '/tmp';
+	}
+	if (options.extraEnv) {
+		Object.assign(env, options.extraEnv);
+	}
+	if (options.broker) {
+		env.COMONAD_BROKER_SOCKET = options.broker.socket;
+		env.COMONAD_BROKER_TOKEN = options.broker.token;
+	}
+	if (sandboxed) {
+		const depth = Number(process.env.COMONAD_SANDBOX_DEPTH ?? '0');
+		env.COMONAD_SANDBOX_ACTIVE = '1';
+		env.COMONAD_SANDBOX_BACKEND = kind === 'macos' ? 'seatbelt' : kind;
+		env.COMONAD_SANDBOX_DEPTH = String((Number.isFinite(depth) && depth > 0 ? depth : 0) + 1);
+	}
+	for (const key of options.dropEnv ?? []) {
+		delete env[key];
 	}
 	return env;
 }
@@ -736,6 +811,24 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 	if (write === 'scratch' && scratch) {
 		lines.push(`(allow file-write* (subpath "${quote(scratch)}"))`);
 	}
+	// A brokered request may need the workspace and the session scratch at once (a nested
+	// workspace-write command still wants HOME/TMPDIR in scratch). The broker checked both roots
+	// against the caller's capability before building this profile.
+	if (write !== 'none' && write !== 'all') {
+		for (const root of options.extraWriteRoots ?? []) {
+			const path = canonicalPath(root);
+			if (path) {
+				lines.push(`(allow file-write* (subpath "${quote(path)}"))`);
+			}
+		}
+	}
+	if (options.broker) {
+		const socket = canonicalPath(options.broker.socket);
+		const dir = canonicalPath(dirname(socket));
+		// The client may connect to the socket, but must not be able to unlink or replace it.
+		lines.push(`(deny file-write* (subpath "${quote(dir)}"))`);
+		lines.push(`(allow file-write* (literal "${quote(socket)}"))`);
+	}
 	lines.push('(allow file-write* (literal "/dev/null"))');
 	if (sandboxConfinesReads(options.sandboxMode)) {
 		// Reads start closed, so the boundary is the allow-list below rather than a deny-list.
@@ -745,6 +838,12 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 	// Test output is meant to be read back, even when reads are confined to the workspace.
 	if (scratch) {
 		lines.push(`(allow file-read* (subpath "${quote(scratch)}"))`);
+	}
+	for (const root of options.extraReadRoots ?? []) {
+		const path = canonicalPath(root);
+		if (path) {
+			lines.push(`(allow file-read* (subpath "${quote(path)}"))`);
+		}
 	}
 	for (const denyPath of options.denyReadPaths) {
 		if (denyPath && denyPath.includes('/')) {
@@ -826,6 +925,20 @@ export function bwrapArguments(bwrap: string, command: string[], cwd: string, op
 	// make a workspace-writable tree read-only again.
 	if (scratch && scratch !== root && scratchWrite) {
 		args.push('--bind', scratch, scratch);
+	}
+	if (!openWrite) {
+		for (const extra of options.extraWriteRoots ?? []) {
+			const path = canonicalPath(extra);
+			if (path && existsSync(path)) {
+				args.push('--bind', path, path);
+			}
+		}
+		for (const extra of options.extraReadRoots ?? []) {
+			const path = canonicalPath(extra);
+			if (path && existsSync(path)) {
+				args.push('--ro-bind', path, path);
+			}
+		}
 	}
 	for (const denyPath of options.denyReadPaths) {
 		if (existsSync(denyPath)) {

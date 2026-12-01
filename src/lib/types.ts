@@ -267,6 +267,8 @@ export interface ToolContext {
 	taskGraph?: TaskGraphAccess;
 	/** The session's private scratch directory: the only place a test shell may write. */
 	scratchDirectory?: string;
+	/** The capability broker a nested shell can call; absent in a kernel that does not mount it. */
+	broker?: import('./broker-protocol').BrokerApi;
 	/** Resolve a path through the same guards and format resolvers `@` uses. */
 	resolveReference?(path: string, options?: { range?: SourceRange }): Promise<ReferenceResolution | undefined>;
 	/** Remove secret-shaped environment variables from spawned commands. Defaults to true. */

@@ -128,9 +128,12 @@ always need an OS sandbox, because their promises cannot be kept without one. Th
 
 - A workspace-write shell gets a temp directory at `<working directory>/.comonad/tmp` with
   `TMPDIR` pointing at it.
-- The test shell uses its own tree, `<working directory>/.comonad/scratch/<session>`, exposed as
-  `$COMONAD_SCRATCH`; `TMPDIR`, `TMP`, `TEMP`, `HOME`, `XDG_CACHE_HOME` and `PYTHONPYCACHEPREFIX`
-  point into it. The rest of the workspace stays read-only.
+- The test shell uses a short private tree outside the workspace (`/private/tmp/comonad-<session>`
+  on macOS, `/tmp/...` on Linux), exposed as `$COMONAD_SCRATCH`; `TMPDIR`, `TMP`, `TEMP`, `HOME`,
+  `XDG_CACHE_HOME` and `PYTHONPYCACHEPREFIX` point into it. The rest of the workspace stays read-only.
+- A nested Comonad cannot apply a second seatbelt. It asks the extension host's capability broker;
+  the broker can only narrow the outer capability, and a request wider than the outer sandbox is
+  refused with `BrokerCapabilityDenied`.
 - `.env` files are denied to reading and writing; `.git` is never writable by file tools.
 - Symlinks are resolved before the containment check.
 - Secrets (keys, tokens, passwords) are stripped from the environment unless

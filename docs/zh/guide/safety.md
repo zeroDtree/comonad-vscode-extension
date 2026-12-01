@@ -117,9 +117,11 @@ shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没
 ### 工作区边界细节
 
 - `workspace-write` 的 shell 会得到 `<working directory>/.comonad/tmp` 作为临时目录，`TMPDIR` 指向它。
-- 测试 shell 使用自己的目录 `<working directory>/.comonad/scratch/<session>`，暴露为
-  `$COMONAD_SCRATCH`；`TMPDIR`、`TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和 `PYTHONPYCACHEPREFIX`
-  都指向其中。工作区的其余部分保持只读。
+- 测试 shell 使用工作区之外的短私有目录（macOS 为 `/private/tmp/comonad-<session>`，Linux 为
+  `/tmp/...`），暴露为 `$COMONAD_SCRATCH`；`TMPDIR`、`TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和
+  `PYTHONPYCACHEPREFIX` 都指向其中。工作区的其余部分保持只读。
+- 嵌套的 Comonad 不能自己再套一层 seatbelt；它通过 extension host 的 capability broker 请求，
+  broker 只能收紧外层权限，超出外层沙箱的请求会以 `BrokerCapabilityDenied` 拒绝。
 - `.env` 读写都被拒绝；文件工具永远不能写 `.git`。
 - 符号链接在包含检查前解析。
 - 除非关闭 `comonad.filterSensitiveEnv`，密钥、token、密码会从命令环境中移除。

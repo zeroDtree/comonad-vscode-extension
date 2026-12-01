@@ -82,11 +82,13 @@ accepted plans in the root.
 
 - `run_shell_readonly` runs with no write permission and needs an OS sandbox; `run_shell` follows the
   sandbox mode and can write inside the workspace under `workspace-write`.
-- `run_shell_test` keeps the rest of the workspace read-only and writes only to the agent's scratch
-  subtree: `.comonad/scratch/<root-session>` for the root and
-  `.comonad/scratch/<root-session>/<child-session>` for a child, exposed as `COMONAD_SCRATCH` (with
-  `TMPDIR`, `HOME` and `XDG_CACHE_HOME` pointing into it). Parallel test runs therefore do not share
-  a build or temp tree. It needs an OS sandbox and a sandbox mode that permits writes.
+- `run_shell_test` keeps the rest of the workspace read-only and writes only to the agent's short
+  private scratch tree, exposed as `COMONAD_SCRATCH` (with `TMPDIR`, `HOME` and `XDG_CACHE_HOME`
+  pointing into it). Parallel test runs therefore do not share a build or temp tree. It needs an OS
+  sandbox and a sandbox mode that permits writes.
+- A nested Comonad inside a sandbox uses the extension host's capability broker for further shell
+  calls. The broker derives the profile from the outer capability and refuses anything wider
+  (`BrokerCapabilityDenied`); no broker means `NestedSandboxUnsupported`.
 - `start_shell` starts a long-running command; read it with `shell_output`, stop it with `stop_shell`.
 - Foreground calls take an optional `timeout` in seconds, clamped to 1–300.
 - Every shell runs under the OS sandbox when one is available. See [Safety](/guide/safety#_6-sandbox-mode).

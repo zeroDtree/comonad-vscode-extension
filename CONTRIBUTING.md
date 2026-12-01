@@ -43,6 +43,15 @@ tool schema or a settings key needs a test.
 - Settings are declared in `package.json`, read in `src/services/settings.ts`, and tested against each
   other; a key added on one side only fails the suite.
 
+## Testing in a sandbox
+
+A test shell is itself sandboxed, so it cannot apply a second seatbelt. The extension host exposes a
+capability broker instead; `run_shell*` and `scripts/broker-vscode` use it. To run the VS Code suite
+inside a test shell, copy the repository into `$COMONAD_SCRATCH/repo`, keep `node_modules` a
+read-only link, and run `npm test` there. `.vscode-test.mjs` uses `COMONAD_WORKSPACE` to find the
+host install and puts `ud`/`ext` in the short scratch. See `docs/internal/test-runtime.md` for the
+protocol, capability rules and failure modes.
+
 ## Docs
 
 The public docs are VitePress pages under `docs/`. English is the root locale; `docs/zh/` is the

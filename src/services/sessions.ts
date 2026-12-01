@@ -947,7 +947,7 @@ declare module 'cordis' {
  * `sessions/changed` events so every surface refreshes without being wired together.
  */
 export class Sessions extends Service {
-	static inject = ['host', 'settings', 'log'];
+	static inject = ['host', 'settings', 'log', 'broker'];
 
 	private _store: SessionStore | undefined;
 	private _activeId: string | null = null;
@@ -1182,6 +1182,8 @@ export class Sessions extends Service {
 	}
 
 	remove(id: string): void {
+		// A removed chat must not leave a broker listener or a running nested child behind.
+		this.ctx.broker?.closeSession(id);
 		// A subagent's conversation has no life of its own: removing its parent removes it too.
 		this.removeChildren(id);
 		if (this._draft?.id === id) {
@@ -1199,6 +1201,7 @@ export class Sessions extends Service {
 	/** Removes a session's descendants, deepest first: a removed chat cannot leave a child behind. */
 	private removeChildren(id: string): void {
 		for (const child of this.store.list().filter((session) => session.parentId === id)) {
+			this.ctx.broker?.closeSession(child.id);
 			this.removeChildren(child.id);
 			this.store.remove(child.id);
 		}
