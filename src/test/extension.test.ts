@@ -126,7 +126,7 @@ import { mergeBudget, normalizeBudget, resolveSubagentBudget, RunBudget, sealPar
 import { toolset } from '../services/tools';
 import { askTools } from '../tools/misc';
 import { promptText, scratchDirectory } from '../services/agent';
-import { cleanupScratch } from '../lib/scratch';
+import { cleanupScratch, isInsideReal } from '../lib/scratch';
 import { PLUGINS, ROWS } from '../app';
 import type { Plugins, PluginState } from '../services/plugins';
 import { pluginNodeStatus, pluginTree, type PluginNode } from '../lib/plugins';
@@ -841,7 +841,12 @@ suite('Comonad domain', () => {
 				assert.strictEqual(scratchDirectory(workspace, 'session'), inside, 'the path is stable for a session');
 				const child = scratchDirectory(workspace, 'session', 'child');
 				assert.ok(child, 'a child session gets its own subtree');
-				assert.strictEqual(dirname(child!), inside, 'the child scratch sits directly under the root scratch');
+				if (process.env.COMONAD_SANDBOX_ACTIVE === '1' && process.env.COMONAD_SCRATCH) {
+					// A nested Comonad keeps its compact n<hash> roots inside the outer scratch.
+					assert.ok(isInsideReal(process.env.COMONAD_SCRATCH, child!), 'the child scratch stays inside the outer scratch');
+				} else {
+					assert.strictEqual(dirname(child!), inside, 'the child scratch sits directly under the root scratch');
+				}
 				if (process.platform !== 'win32') {
 					cleanupScratch(workspace, 'session');
 					assert.ok(!existsSync(inside!), 'cleanup removes the session scratch');
@@ -1855,6 +1860,25 @@ suite('Comonad domain', () => {
 			const denied = await kernel.ctx.tools.invoke(command(`printf no > ${JSON.stringify(join(workspace, 'blocked.txt'))}`), context);
 			assert.match(denied.content, /exit_code: [1-9]/);
 			assert.ok(!existsSync(join(workspace, 'blocked.txt')), 'the workspace stayed read-only');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('run_shell writes its workspace through the broker', async () => {
+		if (sandboxKind() === 'none') {
+			return;
+		}
+		const kernel = await createTestKernel({ config: { sandboxMode: 'workspace-write', network: true } });
+		try {
+			await kernel.ctx.plugin(shellTools);
+			const spec = kernel.ctx.tools.get('run_shell');
+			assert.ok(spec);
+			const workspace = kernel.host.workspace();
+			const result = await spec.execute({ command: 'printf hi > made.txt' }, directToolContext(kernel));
+			const content = typeof result === 'string' ? result : result.content;
+			assert.match(content, /exit_code: 0/, content);
+			assert.strictEqual(readFileSync(join(workspace, 'made.txt'), 'utf8'), 'hi');
 		} finally {
 			await kernel.dispose();
 		}

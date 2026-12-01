@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
@@ -333,6 +345,7 @@ suite('Sandbox broker', () => {
 		assert.ok(scratch, 'the outer session gets a scratch tree');
 		const smoke = join(scratch!, 'smoke');
 		try {
+			rmSync(smoke, { recursive: true, force: true });
 			mkdirSync(join(smoke, 'scripts'), { recursive: true });
 			cpSync(join(source, 'scripts', 'broker-vscode'), join(smoke, 'scripts', 'broker-vscode'));
 			chmodSync(join(smoke, 'scripts', 'broker-vscode'), 0o755);
@@ -352,7 +365,7 @@ suite('Sandbox broker', () => {
 			);
 			writeFileSync(
 				join(smoke, 'nested-smoke.mjs'),
-				`import { fileURLToPath } from 'node:url';\nimport { defineConfig } from '@vscode/test-cli';\nconst wrapper = fileURLToPath(new URL('./scripts/broker-vscode', import.meta.url));\nexport default defineConfig({\n\tfiles: 'nested-smoke.test.js',\n\tuseInstallation: { fromPath: wrapper },\n\tlaunchArgs: [\n\t\t\`--user-data-dir=\${process.env.COMONAD_SCRATCH}/ud\`,\n\t\t\`--extensions-dir=\${process.env.COMONAD_SCRATCH}/ext\`,\n\t\t'--disable-gpu',\n\t\t'--disable-workspace-trust',\n\t\t'--skip-welcome',\n\t\t'--skip-release-notes',\n\t\t'--disable-telemetry',\n\t],\n});\n`,
+				`import { fileURLToPath } from 'node:url';\nimport { defineConfig } from '@vscode/test-cli';\nconst wrapper = fileURLToPath(new URL('./scripts/broker-vscode', import.meta.url));\nexport default defineConfig({\n\tfiles: 'nested-smoke.test.js',\n\tuseInstallation: { fromPath: wrapper },\n\tlaunchArgs: [\n\t\t\`--user-data-dir=\${process.env.COMONAD_SCRATCH}/ud\`,\n\t\t\`--extensions-dir=\${process.env.COMONAD_SCRATCH}/ext\`,\n\t\t'--disable-gpu',\n\t\t'--use-mock-keychain',\n\t\t'--disable-workspace-trust',\n\t\t'--skip-welcome',\n\t\t'--skip-release-notes',\n\t\t'--disable-telemetry',\n\t],\n});\n`,
 			);
 			const policy = { ...kernel.ctx.agent.policyFor(), workingDirectory: source };
 			const signal = new AbortController().signal;
@@ -429,9 +442,28 @@ suite('Sandbox broker', () => {
 		const source = resolve(__dirname, '..', '..');
 		const kernel = await createTestKernel();
 		await kernel.ctx.plugin(shellTools);
+		const platformName =
+			process.platform === 'darwin'
+				? process.arch === 'arm64'
+					? 'darwin-arm64'
+					: 'darwin'
+				: process.platform === 'win32'
+					? process.arch === 'arm64'
+						? 'win32-arm64-archive'
+						: 'win32-x64-archive'
+					: process.arch === 'arm64'
+						? 'linux-arm64'
+						: 'linux-x64';
+		const hostCode = [
+			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Visual Studio Code.app', 'Contents', 'MacOS', 'Code'),
+			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'code'),
+			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Code.exe'),
+		].find((candidate) => existsSync(candidate));
+		assert.ok(hostCode, 'the host VS Code install is available');
 		const scratch = scratchDirectory(source, 'broker-e2e');
 		assert.ok(scratch, 'the outer session gets a scratch tree');
 		const copy = join(scratch!, 'repo');
+		const installBefore = statSync(hostCode!).mtimeMs;
 		try {
 			cpSync(source, copy, {
 				recursive: true,
@@ -505,6 +537,10 @@ suite('Sandbox broker', () => {
 			const log = existsSync(nestedLog) ? readFileSync(nestedLog, 'utf8') : '';
 			assert.strictEqual(result.isError, false, result.content);
 			assert.match(result.content, /exit_code: 0/, `${result.content}\n--- nested log tail ---\n${log.slice(-12_000)}`);
+			assert.strictEqual(statSync(hostCode!).mtimeMs, installBefore, 'the VS Code install stayed read-only');
+			const logs = join(scratch!, 'ud', 'logs');
+			assert.ok(existsSync(logs), 'the nested VS Code wrote its user-data logs');
+			assert.ok(readdirSync(logs).length > 0, 'the nested VS Code log directory is not empty');
 		} finally {
 			await kernel.dispose();
 			rmSync(scratch!, { recursive: true, force: true });

@@ -442,7 +442,12 @@ suite('Cancellation', () => {
 		}
 	});
 
-	test('run_shell stops a command when the turn signal aborts', async () => {
+	test('run_shell stops a command when the turn signal aborts', async function (this: { skip(): void }) {
+		if (process.env.COMONAD_BROKER_SOCKET) {
+			// A nested test shell cannot grant full access; the abort path is covered on the host.
+			this.skip();
+			return;
+		}
 		// This checks the abort path, not the sandbox; full access keeps it runnable without bwrap.
 		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
 		try {

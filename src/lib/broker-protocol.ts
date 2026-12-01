@@ -174,6 +174,9 @@ const ENV_KEYS = new Set([
 	'LANG',
 	'LC_ALL',
 	'TERM',
+	// The VS Code test runner's own payload: the files, Mocha options and preloads. Without it the
+	// nested extension host starts but the runner has nothing to run.
+	'VSCODE_TEST_OPTIONS',
 ]);
 
 function within(roots: readonly string[], target: string): boolean {
