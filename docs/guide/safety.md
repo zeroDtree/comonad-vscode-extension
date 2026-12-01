@@ -34,10 +34,10 @@ The mode decides which capabilities exist at all.
 
 | Mode | Capabilities |
 | --- | --- |
-| Chat Only (`chat`) | No tools; plain conversation |
-| Read-Only (`ro`) | Read files, read-only shell |
-| Semi-Write (`sw`) | + write files, + test shell (workspace read-only, scratch writable) |
-| Full Access (`aw`) | + full shell |
+| Chat (`chat`) | No tools; plain conversation |
+| Read (`ro`) | Read files, read-only shell |
+| Edit (`sw`) | + edit the workspace, + test shell (workspace read-only, scratch writable) |
+| Execute (`aw`) | + full shell |
 | Plan (`plan`) | Read files, read-only shell, reads and writes plan files |
 
 The mode is a hard ceiling: an explicit capability set can only narrow it. A Plan session with an

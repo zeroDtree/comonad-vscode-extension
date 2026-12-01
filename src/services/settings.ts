@@ -9,7 +9,7 @@ import {
 } from '@comonad/model';
 import { BUILTIN_ROLES, READ_ONLY_GRANT, type AgentRole, type SubagentGrant } from '../lib/agents';
 import { normalizeBudget, type BudgetLimits, type SubagentBudgetMode } from '../lib/budget';
-import { asApproval, asApprovalResponse, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
+import { asApproval, asApprovalResponse, asStoredWorkMode, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
 import {
 	DEFAULT_COMPACTION_HEADROOM,
 	DEFAULT_COMPACTION_RETAIN_PERCENT,
@@ -838,7 +838,7 @@ export class Settings extends Service {
 		};
 		const permissions = value('permissions', undefined as unknown as PermissionsConfig);
 		return {
-			mode: asWorkMode(raw.mode),
+			mode: asStoredWorkMode(raw.mode),
 			approval: asApproval(raw.approval),
 			approvalResponse: oneOf('approvalResponse', APPROVAL_RESPONSES, 'ask'),
 			network: flag('network', false),

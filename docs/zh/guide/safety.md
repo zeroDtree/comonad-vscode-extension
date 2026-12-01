@@ -33,10 +33,10 @@ flowchart TB
 
 | 模式 | 能力 |
 | --- | --- |
-| Chat Only（`chat`） | 没有工具；纯对话 |
-| Read-Only（`ro`） | 读文件、只读 shell |
-| Semi-Write（`sw`） | + 写文件，+ 测试 shell（工作区只读、仅 scratch 可写） |
-| Full Access（`aw`） | + 工作区内完整 shell |
+| Chat（`chat`） | 没有工具；纯对话 |
+| Read（`ro`） | 读文件、只读 shell |
+| Edit（`sw`） | + 编辑工作区，+ 测试 shell（工作区只读、仅 scratch 可写） |
+| Execute（`aw`） | + 工作区内完整 shell |
 | Plan（`plan`） | 读文件、只读 shell，读写计划文件 |
 
 模式是硬上限：显式能力集只能收窄它。Plan 会话即使显式给了 `rw`，也不能写项目文件。模式是一个设置；

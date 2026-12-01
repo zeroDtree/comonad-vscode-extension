@@ -81,7 +81,7 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
   带各自耗时与 token 的 chip。点击 chip 打开对应的只读子会话，**← Back** 回到任务图。胶囊与弹窗都随
   `orchestrator/changed` 实时更新。
 - `write_plan` 调用渲染一张 **Plan ready** 卡片；`edit_plan` 调用渲染 **Plan updated** 卡片。两者都带
-  **Preview** 与 **Build plan**。Build plan 把聊天切到 Semi-Write 或 Full Access，归档研究任务图并发送
+  **Preview** 与 **Build plan**。Build plan 把聊天切到 Edit 或 Execute，归档研究任务图并发送
   新的实现轮次；新轮次从空任务图开始，以计划文件作为交接物。
 - **委派可以打开子会话。** `delegate`/`resume` 工具卡带任务状态、按 worker 角色命名的 **Open**（例如
   **Open coder**）和指向当前 verifier 的 **Verify**；也可以从 Task Graph 里每个子会话的 chip 打开。

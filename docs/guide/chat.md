@@ -99,8 +99,8 @@ its shape.
   duration and tokens. A child chip opens that read-only session; **← Back** returns to the map.
   The pill and the map follow `orchestrator/changed` while the turn runs.
 - A `write_plan` call renders a **Plan ready** card; an `edit_plan` call renders a **Plan updated**
-  card. Both carry **Preview** and **Build plan**. Build plan switches the chat to Semi-Write or Full
-  Access, archives the research task graph and sends a new implementation turn; the build turn starts
+  card. Both carry **Preview** and **Build plan**. Build plan switches the chat to Edit or
+  Execute, archives the research task graph and sends a new implementation turn; the build turn starts
   with a fresh graph and the plan file as its handoff.
 - **A delegation opens its conversations.** A `delegate`/`resume` card carries the task's state
   plus an **Open** link named for the worker's role (for example **Open coder**) and **Verify** for

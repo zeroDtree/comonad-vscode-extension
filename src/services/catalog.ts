@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { BUILTIN_ROLES, roleRisk, type AgentRole } from '../lib/agents';
 import { booleanField, numberField, parseFrontmatter, stringField, stringListField } from '../lib/frontmatter';
-import { asWorkMode, MODE_CAPS } from '../lib/policy';
+import { asStoredWorkMode, MODE_CAPS } from '../lib/policy';
 import { SUBAGENT_CAPABILITIES } from '../lib/subagent';
 import type { Capability } from '../lib/types';
 
@@ -171,7 +171,7 @@ async function loadAgents(roots: { project?: string; user?: string }): Promise<A
 				if (!/^[a-z0-9][a-z0-9._-]*$/.test(id) || id.length > 64) {
 					continue;
 				}
-				const workMode = asWorkMode(stringField(data, 'mode') ?? stringField(data, 'workMode'), 'ro');
+				const workMode = asStoredWorkMode(stringField(data, 'mode') ?? stringField(data, 'workMode'), 'ro');
 				const declared = stringListField(data, 'capabilities');
 				const capabilities: Capability[] = declared?.length
 					? declared.filter((capability): capability is Capability =>

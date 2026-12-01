@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
-import { asWorkMode, capabilitiesOf, evaluatePolicy, type PolicyInput } from '../lib/policy';
+import { asStoredWorkMode, asWorkMode, capabilitiesOf, evaluatePolicy, type PolicyInput } from '../lib/policy';
 import { DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
 import type { SessionPolicy, ToolCall, ToolSpec } from '../lib/types';
 
@@ -142,9 +142,12 @@ suite('Tool policy', () => {
 		assert.match(result.reason, /subagent approval response policy denies/);
 	});
 
-	test('a stored pl mode keeps its plan ceiling', () => {
-		assert.strictEqual(asWorkMode('pl'), 'plan');
-		assert.strictEqual(asWorkMode('bogus'), 'sw');
+	test('an unknown stored mode falls back to read-only', () => {
+		assert.strictEqual(asStoredWorkMode('pl'), 'ro');
+		assert.strictEqual(asStoredWorkMode('bogus'), 'ro');
+		assert.strictEqual(asStoredWorkMode(undefined), 'sw');
+		assert.strictEqual(asStoredWorkMode('plan'), 'plan');
+		assert.strictEqual(asWorkMode('bogus', 'sw'), 'sw', 'a patch keeps its caller fallback');
 	});
 
 	test('the mode caps explicit capabilities', () => {

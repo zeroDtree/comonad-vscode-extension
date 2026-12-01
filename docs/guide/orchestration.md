@@ -167,7 +167,7 @@ An accepted node is history: a later mode switch keeps it, and only new or revis
 
 Create the implementation plan with `write_plan`, or revise an existing plan with `edit_plan`. When a
 plan writer is offered, the recorded plan is the deliverable: the turn stops and summarizes it, and
-the plan card's **Build plan** switches to Semi-Write or Full Access and sends a new turn. When the
+the plan card's **Build plan** switches to Edit or Execute and sends a new turn. When the
 sandbox or the Prompts switch hides both writers, the same turn asks for the plan in its final
 summary instead. The current sandbox, Prompts switch and approval policy decide whether a writer is
 offered and whether the call runs.

@@ -45,7 +45,7 @@ A read-only session runs read-only tasks only: `task_graph`, `delegate` and `res
 revised task whose effective capabilities include `rw` or whose acceptance needs a `command`
 criterion; accepted nodes are history and stay. In Plan mode the implementation plan is created or
 replaced with `write_plan`, or revised in place with `edit_plan`, and the turn stops; write delegation
-is available after **Build plan** switches to Semi-Write or Full Access. Build archives the research
+is available after **Build plan** switches to Edit or Execute. Build archives the research
 graph, so the build turn starts fresh with the plan file as its handoff.
 
 A task whose effective capabilities include `rw` must carry at least one `review` or `command`

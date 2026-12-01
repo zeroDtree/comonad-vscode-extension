@@ -61,6 +61,11 @@ context
   rather than a pill, and its `@` signs stay text.
 - The one-time wire reorder changes the first prompt after upgrading, so that request misses the
   provider's prompt cache once; later requests are stable again.
+- **Work modes are named after what they let the agent do.** Chat, Read, Edit, Execute and Plan
+  replace Chat Only, Read-Only, Semi-Write, Full Access and Plan; the one-line descriptions say
+  which shell the mode allows. Mode ids, settings keys and the stored format are unchanged. The old
+  `pl` alias is gone: a mode value the build does not know now reads as `ro`, never as a mode that
+  can write.
 
 ## [0.3.1] — 2026-11-29
 

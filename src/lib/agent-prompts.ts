@@ -158,7 +158,7 @@ export function buildOrchestratorBody(input: OrchestratorBodyInput): string {
 		? ''
 		: rules.capabilities.has('rw')
 			? 'The tracked write tools are switched off in Prompts; enable write_file, edit_text or edit_ranges to run write tasks.'
-			: 'This session is read-only: delegate only read-only tasks; tell the user to switch to Semi-Write or Full Access for writes.';
+			: 'This session is read-only: delegate only read-only tasks; tell the user to switch to Edit or Execute for writes.';
 	const protocol = rules.planMode
 		? [
 				agent,

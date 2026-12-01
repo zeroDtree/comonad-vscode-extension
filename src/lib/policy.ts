@@ -24,11 +24,11 @@ export const MODE_CAPS: Record<WorkMode, ReadonlySet<Capability>> = {
 };
 
 export const MODE_LABELS: Record<WorkMode, string> = {
-	chat: 'Chat Only — no tools, plain conversation',
-	ro: 'Read-Only — read files, read-only shell',
-	sw: 'Semi-Write — write files, run tests in a scratch shell',
-	aw: 'Full Access — write files, full shell',
-	plan: 'Plan — read files, read-only shell, reads and writes plan files',
+	chat: 'Chat — no tools; plain conversation',
+	ro: 'Read — read files, read-only shell',
+	sw: 'Edit — edit the workspace; tests run in a scratch shell',
+	aw: 'Execute — edit the workspace; any shell command',
+	plan: 'Plan — research, then write a plan; everything else read-only',
 };
 
 /** Every capability that runs a command. Kept in one place so the gate, rules and the parser agree. */
@@ -61,14 +61,18 @@ export const SANDBOX_LABELS: Record<SandboxMode, string> = {
 	'danger-full-access': 'Full access — no file sandbox (careful)',
 };
 
-/** A mode or approval read from a settings file or a session on disk: a value outside these maps
- *  falls back, rather than reaching a gate that indexes them and crashes. Own keys only: `in` would
- *  also accept `toString` and friends off the prototype. */
+/** A mode from a setting or a patch: a value outside the map falls back to the caller's default,
+ *  rather than reaching a gate that indexes the map and crashes. Own keys only: `in` would also
+ *  accept `toString` and friends off the prototype. */
 export function asWorkMode(value: unknown, fallback: WorkMode = 'sw'): WorkMode {
-	// A stored Plan chat keeps its read-only ceiling when the mode key was renamed. Falling back
-	// to `sw` here would silently grant `rw` to a chat that was read-only.
-	const mode = value === 'pl' ? 'plan' : value;
-	return typeof mode === 'string' && Object.hasOwn(MODE_CAPS, mode) ? (mode as WorkMode) : fallback;
+	return typeof value === 'string' && Object.hasOwn(MODE_CAPS, value) ? (value as WorkMode) : fallback;
+}
+
+/** A mode stored on disk. An absent key takes the caller's default; a value the build does not know
+ *  reads as `ro`, never as a mode that can write. `asWorkMode` keeps the caller's fallback because a
+ *  patch that carries a bad mode must leave the current mode alone. */
+export function asStoredWorkMode(value: unknown, fallback: WorkMode = 'sw'): WorkMode {
+	return value === undefined || value === null ? fallback : asWorkMode(value, 'ro');
 }
 
 export function asApproval(value: unknown, fallback: Approval = 'manual'): Approval {

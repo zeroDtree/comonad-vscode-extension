@@ -354,11 +354,14 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(caps('sw'), ['ro', 'rw', 'shell_ro', 'shell_test']);
 		assert.deepStrictEqual(caps('aw'), ['ro', 'rw', 'shell_ro', 'shell_rw', 'shell_test']);
 		assert.deepStrictEqual(caps('plan'), ['ro', 'ro_plan', 'rw_plan', 'shell_ro']);
-		assert.match(MODE_LABELS.chat, /Chat Only — no tools/);
-		assert.match(MODE_LABELS.ro, /Read-Only — read files, read-only shell/);
-		assert.match(MODE_LABELS.sw, /Semi-Write — write files, run tests in a scratch shell/);
-		assert.match(MODE_LABELS.aw, /Full Access — write files, full shell/);
-		assert.match(MODE_LABELS.plan, /Plan — read files, read-only shell, reads and writes plan files/);
+		assert.match(MODE_LABELS.chat, /^Chat — no tools; plain conversation$/);
+		assert.match(MODE_LABELS.ro, /^Read — read files, read-only shell$/);
+		assert.match(MODE_LABELS.sw, /^Edit — edit the workspace; tests run in a scratch shell$/);
+		assert.match(MODE_LABELS.aw, /^Execute — edit the workspace; any shell command$/);
+		assert.match(MODE_LABELS.plan, /^Plan — research, then write a plan; everything else read-only$/);
+		for (const label of Object.values(MODE_LABELS)) {
+			assert.ok(label.includes(' — '), `the picker splits on an em dash: ${label}`);
+		}
 	});
 
 	test('deny rules win over accept policies', () => {

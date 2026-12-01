@@ -2186,7 +2186,7 @@ export function chatPanel(ctx: Context): void {
 		// The card always names its mode; anything else is a client bug, never silently narrowed to sw.
 		const buildMode = asBuildMode(mode);
 		if (!buildMode) {
-			post({ type: 'notice', text: 'Choose Semi-Write or Full Access before building.' }, source);
+			post({ type: 'notice', text: 'Choose Edit or Execute before building.' }, source);
 			return;
 		}
 		const target = planTargetOf(session, name, relative);

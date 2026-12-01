@@ -6,7 +6,7 @@ import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
 import { RunBudget } from '../lib/budget';
 import { asReasoningEffort } from '../lib/effort';
-import { asApproval, asApprovalResponse, asCapabilities, asRuleSet, asWorkMode } from '../lib/policy';
+import { asApproval, asApprovalResponse, asCapabilities, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
@@ -564,7 +564,7 @@ export class SessionStore {
 			// names a mode, approval or sandbox the gates do not know falls back to the safe value.
 			policy: {
 				...session.policy,
-				workMode: asWorkMode(session.policy?.workMode),
+				workMode: asStoredWorkMode(session.policy?.workMode),
 				capabilities,
 				// A delegated session cannot fall back to the live settings for rules: that could grant
 				// an allow it never held. Empty rules are the fail-closed snapshot.

@@ -78,7 +78,7 @@ suite('Plan paths', () => {
 		assert.strictEqual(planTargetFor('  ', undefined, 'chat-1', 'plan.md'), null);
 	});
 
-	test('only Semi-Write and Full Access can start a build', () => {
+	test('only Edit and Execute can start a build', () => {
 		assert.deepStrictEqual([...BUILD_MODES], ['sw', 'aw']);
 		assert.strictEqual(asBuildMode('sw'), 'sw');
 		assert.strictEqual(asBuildMode('aw'), 'aw');
@@ -191,19 +191,19 @@ suite('Plan paths', () => {
 		assert.match(prompt, /`\.comonad\/plans\/chat-1\/plan\.md`/);
 		assert.match(prompt, /# Plan/);
 		assert.match(prompt, /Carry out the plan now/);
-		assert.match(prompt, /Full Access/);
+		assert.match(prompt, /Execute/);
 		assert.match(prompt, /`run_shell`/);
 		assert.match(prompt, /`run_shell_test` can only write `\$COMONAD_SCRATCH`/);
 
 		const semi = buildPlanPrompt('a.md', '# Plan', 'sw');
-		assert.match(semi, /Semi-Write/);
+		assert.match(semi, /Edit/);
 		assert.match(semi, /file tools/);
-		assert.ok(!semi.includes('Full Access'));
+		assert.ok(!semi.includes('Execute'));
 
 		const fallback = buildPlanPrompt('a.md', 'x'.repeat(MAX_BUILD_PLAN_CHARS + 1), 'sw');
 		assert.match(fallback, /Read the plan at `a\.md`/);
 		assert.ok(!fallback.includes('xxxx'));
-		assert.match(fallback, /Semi-Write/, 'the fallback still names the shell rule');
+		assert.match(fallback, /Edit/, 'the fallback still names the shell rule');
 
 		assert.match(buildPlanPrompt('a.md', '   ', 'aw'), /Read the plan at `a\.md`/);
 	});

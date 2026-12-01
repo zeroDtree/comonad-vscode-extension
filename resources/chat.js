@@ -2028,8 +2028,8 @@
 	let planMenuEl = null;
 
 	const PLAN_MODE_FALLBACK = [
-		{ id: 'sw', label: 'Semi-Write', description: 'write files, run tests in a scratch shell' },
-		{ id: 'aw', label: 'Full Access', description: 'write files, full shell' },
+		{ id: 'sw', label: 'Edit', description: 'edit the workspace; tests run in a scratch shell' },
+		{ id: 'aw', label: 'Execute', description: 'edit the workspace; any shell command' },
 	];
 
 	function planModeChoices() {
@@ -2095,7 +2095,7 @@
 
 	function planModeLabel(id) {
 		const item = planModeChoices().find((choice) => choice.id === id);
-		return (item && item.label) || (id === 'aw' ? 'Full Access' : 'Semi-Write');
+		return (item && item.label) || (id === 'aw' ? 'Execute' : 'Edit');
 	}
 
 	function planTrigger(field, label, tip) {

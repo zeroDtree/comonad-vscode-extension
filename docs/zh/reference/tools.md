@@ -36,7 +36,7 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`resume` 用新�
 
 只读会话只运行只读任务：`task_graph`、`delegate`、`resume` 拒绝新的或修订过的、有效能力含 `rw` 或验收
 需要 `command` 的任务；`accepted` 节点是历史，会保留。Plan 模式下用 `write_plan` 创建或整体替换实现计划，用 `edit_plan` 增量修订已记录的计划，然后停止本轮；
-**Build plan** 切到 Semi-Write 或 Full Access 后才恢复写委派。Build 会归档研究任务图，因此构建轮次从空
+**Build plan** 切到 Edit 或 Execute 后才恢复写委派。Build 会归档研究任务图，因此构建轮次从空
 任务图开始，以计划文件作为交接物。
 
 有效能力含 `rw` 的任务必须至少有一条 `review` 或 `command` 验收标准。worker 批次结束后，运行时派生

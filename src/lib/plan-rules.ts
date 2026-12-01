@@ -89,7 +89,7 @@ export function planRules(input: PlanRulesInput): PlanRules {
 			return `${id} needs rw, but Plan mode delegates only read-only research; put the implementation plan in your summary and let the user switch to a write mode`;
 		}
 		if (!capabilities.has('rw')) {
-			return `${id} writes, but this session has no rw capability; switch to Semi-Write/Full Access to run it`;
+			return `${id} writes, but this session has no rw capability; switch to Edit/Execute to run it`;
 		}
 		if (!canWrite) {
 			return `${id} writes, but the tracked write tools are switched off in Prompts; enable write_file, edit_text or edit_ranges`;

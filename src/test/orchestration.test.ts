@@ -635,7 +635,7 @@ suite('Orchestrator task loop', () => {
 		}
 	});
 
-	test('Read-Only mode keeps delegation and adds the read-only rule', async () => {
+	test('Read mode keeps delegation and adds the read-only rule', async () => {
 		const kernel = await createTestKernel({ config: { mode: 'ro' } });
 		try {
 			await kernel.ctx.plugin(orchestrateTools);
