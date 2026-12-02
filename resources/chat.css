@@ -966,7 +966,8 @@ button.chat.is-active {
 }
 
 /* A quiet reply: the answer to a turn that is never written down. It is not a message of the
-   chat, so it is labelled, copyable and dismissible; every transcript redraw draws it again. */
+   chat, so it is labelled, copyable and dismissible; every transcript redraw draws it again where
+   the quiet turn happened — after the turn it followed, before the next one. */
 .msg.quiet-reply {
 	border-left: 3px solid var(--vscode-textBlockQuote-border, rgba(128, 128, 128, 0.4));
 	background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.08));

@@ -132,13 +132,18 @@ export function inWorkspace(session: Session, workspace: string): boolean {
 }
 
 /**
- * One quiet reply card: a card the panel draws beside the transcript. Presentation only — never part
- * of `transcript`, the model context, the turn index, export or search. `steps` is the bounded
- * thought/tool trace the card showed; `text` is the answer.
+ * One quiet reply card: a card the panel draws at its own place in the chat. Presentation only —
+ * never part of `transcript`, the model context, the turn index, export or search. `steps` is the
+ * bounded thought/tool trace the card showed; `text` is the answer.
  */
 export interface QuietReply {
 	/** Stable within the chat, so one card can be dismissed without touching the others. */
 	id: string;
+	/**
+	 * Canonical transcript length when the quiet turn ended: the card's place in the chat, the same
+	 * coordinate a `TurnNote` uses. Never a turn of its own — `turnIndex` does not move for it.
+	 */
+	anchor: number;
 	text: string;
 	at?: number;
 	steps?: Step[];
@@ -296,7 +301,6 @@ export function createdDirsInWorkspace(session: Session, workspace: string): Rea
 }
 
 /** A quiet card read back from disk: bound every field so the session stays a JSON file. */
-const MAX_QUIET_REPLIES = 100;
 const MAX_QUIET_TEXT = 200_000;
 const MAX_QUIET_STEPS = 200;
 const MAX_QUIET_STEP_TEXT = 40_000;
@@ -722,7 +726,7 @@ export class SessionStore {
 			lastInputModel: typeof session.lastInputModel === 'string' && session.lastInputModel ? session.lastInputModel : undefined,
 			instructions: session.instructions ?? [],
 			// The `...rest` above carried any raw value; this is the only quiet field the panel may draw.
-			quietReplies: sanitizeQuietReplies(session.quietReplies, _legacyQuiet),
+			quietReplies: sanitizeQuietReplies(session.quietReplies, transcript.length, _legacyQuiet),
 		};
 	}
 }
@@ -771,11 +775,11 @@ function sanitizeMessages(messages: unknown): Message[] {
 }
 
 /** A quiet card read back from disk: only the two step kinds the card draws, every string bounded. */
-function sanitizeQuietReply(value: unknown, fallbackId?: string): QuietReply | undefined {
+function sanitizeQuietReply(value: unknown, transcriptLength: number, fallbackId?: string): QuietReply | undefined {
 	if (!value || typeof value !== 'object') {
 		return undefined;
 	}
-	const raw = value as { id?: unknown; text?: unknown; at?: unknown; steps?: unknown };
+	const raw = value as { id?: unknown; text?: unknown; at?: unknown; anchor?: unknown; steps?: unknown };
 	const text = typeof raw.text === 'string' ? raw.text.slice(0, MAX_QUIET_TEXT) : '';
 	const steps = sanitizeQuietSteps(raw.steps);
 	if (!text && !steps) {
@@ -785,8 +789,16 @@ function sanitizeQuietReply(value: unknown, fallbackId?: string): QuietReply | u
 	if (!id) {
 		return undefined;
 	}
+	// A card with no stored anchor (the single-card build, or a file written before anchors) sits at
+	// the end — where that build drew it. One naming a position past the transcript is clamped to the
+	// end, so a transcript cut by an edit never leaves a card with nowhere to go.
+	const anchor =
+		typeof raw.anchor === 'number' && Number.isInteger(raw.anchor) && raw.anchor >= 0
+			? Math.min(raw.anchor, transcriptLength)
+			: transcriptLength;
 	return {
 		id,
+		anchor,
 		text,
 		at: typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : undefined,
 		steps,
@@ -794,10 +806,10 @@ function sanitizeQuietReply(value: unknown, fallbackId?: string): QuietReply | u
 }
 
 /** The cards of one chat, oldest first; a legacy single card becomes a history of one. */
-function sanitizeQuietReplies(value: unknown, legacy?: unknown): QuietReply[] | undefined {
+function sanitizeQuietReplies(value: unknown, transcriptLength: number, legacy?: unknown): QuietReply[] | undefined {
 	const replies: QuietReply[] = [];
 	for (const entry of Array.isArray(value) ? value : []) {
-		const reply = sanitizeQuietReply(entry);
+		const reply = sanitizeQuietReply(entry, transcriptLength);
 		if (reply) {
 			replies.push(reply);
 		}
@@ -806,12 +818,12 @@ function sanitizeQuietReplies(value: unknown, legacy?: unknown): QuietReply[] | 
 	// deterministic id, so dismissing it stays stable across reloads.
 	if (!replies.length && legacy) {
 		const at = (legacy as { at?: unknown }).at;
-		const reply = sanitizeQuietReply(legacy, `legacy-${typeof at === 'number' && Number.isFinite(at) ? at : 0}`);
+		const reply = sanitizeQuietReply(legacy, transcriptLength, `legacy-${typeof at === 'number' && Number.isFinite(at) ? at : 0}`);
 		if (reply) {
 			replies.push(reply);
 		}
 	}
-	return replies.length ? replies.slice(-MAX_QUIET_REPLIES) : undefined;
+	return replies.length ? replies : undefined;
 }
 
 /** Image metadata only; the bytes stay in the content-addressed attachment store. */
@@ -1123,20 +1135,20 @@ export class Sessions extends Service {
 	}
 
 	/**
-	 * Appends a quiet card. The service assigns its id; the panel draws the returned one. Sanitised
-	 * here, so an oversized trace from a caller cannot grow the session file; `transcript` is never
-	 * touched.
+	 * Appends a quiet card at the chat's current end. The service owns both its id and its anchor:
+	 * the transcript length quiet never moved, which is the card's place in the chat. Sanitised here,
+	 * so an oversized trace from a caller cannot grow the session file; `transcript` is never touched.
 	 */
-	addQuietReply(id: string, reply: Omit<QuietReply, 'id'> & { id?: string }): QuietReply | undefined {
+	addQuietReply(id: string, reply: Omit<QuietReply, 'id' | 'anchor'> & { id?: string }): QuietReply | undefined {
 		const session = this.get(id);
 		if (!session) {
 			return undefined;
 		}
-		const clean = sanitizeQuietReply(reply, randomUUID());
+		const clean = sanitizeQuietReply(reply, session.transcript.length, randomUUID());
 		if (!clean) {
 			return undefined;
 		}
-		session.quietReplies = [...(session.quietReplies ?? []), clean].slice(-MAX_QUIET_REPLIES);
+		session.quietReplies = [...(session.quietReplies ?? []), clean];
 		this.save(session);
 		this.changed(id);
 		return clean;

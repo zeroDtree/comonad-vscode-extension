@@ -898,11 +898,29 @@ suite('Idle chat panel', () => {
 		assert.match(quiet, /Array\.isArray\(message\.steps\)/, 'the host trace wins over the live harvest');
 		assert.match(quiet, /pendingQuiet\.get\(id\)/, 'and the bubble harvest stays as the fallback');
 		assert.match(quiet, /entry\.id !== replyId/, 'a card already carried by `turns` is replaced, not duplicated');
+		assert.match(quiet, /anchor: Number\(message\.anchor\)/, 'the live reply brings its place into the history');
 		assert.match(quiet, /renderQuietReplies\(id\)/, 'the whole history is redrawn');
 		assert.match(guest, /type: 'quiet-dismiss', sessionId: id, id: entry\.id/, 'Dismiss asks the host to forget one stored card');
 		const dismissed = guest.slice(guest.indexOf("case 'quiet-dismissed':"), guest.indexOf("case 'compaction':"));
 		assert.match(dismissed, /message\.id/, 'the broadcast names the card it removed');
 		assert.match(dismissed, /renderQuietReplies\(id\)/);
+
+		// The card is drawn where the quiet turn happened: before the first turn past its anchor, or
+		// inside the folded originals when a summary covers that boundary.
+		const place = guest.slice(guest.indexOf('function placeQuietCard('), guest.indexOf('function renderQuietReplies('));
+		assert.match(place, /child\._turn && child\._turn\.at\) > anchor/, 'the first turn past the anchor is the boundary');
+		assert.match(place, /holder\.insertBefore\(el, next \|\| null\)/, 'the card is inserted there, not appended to #messages');
+		assert.match(place, /\.summary-originals/, 'a covered card goes into the folded originals');
+		assert.match(place, /anchor > 0 && anchor <= covers/, 'with the same coverage test the turns use');
+		const draw = guest.slice(guest.indexOf('function renderQuietReplies('), guest.indexOf('/* ------------------------------------------------------------------ turns */'));
+		assert.match(draw, /placeQuietCard\(el, entry\)/, 'every redraw puts each card back at its boundary');
+		assert.match(draw, /classList\.add\('no-anim'\)/, 'a rebuild is not an arrival');
+		const fold = guest.slice(guest.indexOf('function updateSummaryDetails('), guest.indexOf('function renderLoadOlder('));
+		assert.match(fold, /renderQuietReplies\(state && state\.sessionId\)/, 'a fold takes the covered cards with its turns');
+		const summary = guest.slice(guest.indexOf('function updateSummary('), guest.indexOf('function prependTurns('));
+		assert.match(summary, /renderQuietReplies\(state && state\.sessionId\)/, 'dropping a summary draws back the cards it took');
+		const prepend = guest.slice(guest.indexOf('function prependTurns('), guest.indexOf('function renderTurns('));
+		assert.match(prepend, /renderQuietReplies\(state && state\.sessionId\)/, 'a loaded page re-places the cards it moved');
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.match(panel, /let quietTrace: QuietTrace \| null/);
@@ -915,6 +933,8 @@ suite('Idle chat panel', () => {
 		assert.match(panel, /case 'quiet-dismiss':/, 'a dismiss deletes one stored card');
 		assert.match(panel, /dismissQuietReply\(id, replyId\)/);
 		assert.match(panel, /type: 'quiet-dismissed', sessionId: id, id: replyId/, 'the broadcast names the card');
+		assert.match(panel, /anchor: reply\.anchor/, 'publishTurns hands the place back with the history');
+		assert.match(panel, /id: stored\.id, anchor: stored\.anchor/, 'a live reply carries the stored anchor too');
 
 		const sessions = readFileSync(join(root, 'src', 'services', 'sessions.ts'), 'utf8');
 		assert.match(sessions, /quietReplies\?: QuietReply\[\]/);
@@ -928,6 +948,12 @@ suite('Idle chat panel', () => {
 		assert.match(sessions, /quietReplies: undefined/, 'a fork starts without the source history');
 		const attachments = sessions.slice(sessions.indexOf('attachmentIds(): Set<string>'), sessions.indexOf('private sweepAttachments'));
 		assert.match(attachments, /session\.quietReplies/, 'quiet images are kept alive for the sweep');
-		assert.match(sessions, /MAX_QUIET_REPLIES/);
+		assert.match(sessions, /anchor: number/, 'the card names its place in the chat');
+		assert.match(sessions, /sanitizeQuietReply\(reply, session\.transcript\.length, randomUUID\(\)\)/, 'the service writes the anchor itself');
+		assert.match(sessions, /sanitizeQuietReplies\(session\.quietReplies, transcript\.length, _legacyQuiet\)/, 'a stored anchor is read against the transcript it names');
+		assert.match(sessions, /Math\.min\(raw\.anchor, transcriptLength\)/, 'a position past the transcript is clamped to its end');
+		assert.match(sessions, /return replies\.length \? replies : undefined;/, 'every stored card survives a reload');
+		assert.match(sessions, /session\.quietReplies = \[\.\.\.\(session\.quietReplies \?\? \[\]\), clean\];/, 'a new card is appended, never trimmed');
+		assert.doesNotMatch(sessions, /MAX_QUIET_REPLIES/, 'the history is not capped: a card is never dropped for being old');
 	});
 });

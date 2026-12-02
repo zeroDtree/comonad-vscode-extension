@@ -19,15 +19,22 @@
   keeps delegation fail-closed. Usage is counted in the daily totals, not the run budget. The
   policy snapshot moves to version 3; no migration is written for old settings, sessions or
   traces.
-- **Quiet replies are a persisted history beside the chat, not in it.** The cards existed only in
-  the webview's `quietReplies` map, so a reload, a reopened panel or a window restart lost them; a
-  quiet turn that finished while the view was hidden could not be recovered at all. The session now
-  stores every quiet reply as `quietReplies` (`id`, `text`, `at`, bounded `steps`, image metadata),
-  and every `turns` payload carries the history, so `renderTurns` rehydrates the guest after a reload
-  or a chat switch. New replies are appended (the oldest are dropped past 100 cards) and each card
-  keeps its stable `id`, so Dismiss deletes exactly that card and broadcasts `quiet-dismissed` with
-  the id. The panel accumulates the turn's thoughts and tool calls from the agent events
-  (`quietTrace`) and sends them with both the appended reply and the live `quiet-reply`; a hidden
+- **Quiet replies are a persisted history of the chat, each card at its own place in it.** The cards
+  existed only in the webview's `quietReplies` map, so a reload, a reopened panel or a window restart
+  lost them; a quiet turn that finished while the view was hidden could not be recovered at all. The
+  session now stores every quiet reply as `quietReplies` (`id`, `anchor`, `text`, `at`, bounded
+  `steps`, image metadata), and every `turns` payload carries the history, so `renderTurns`
+  rehydrates the guest after a reload or a chat switch. `anchor` is the canonical transcript length
+  the quiet turn ended at — the coordinate a `TurnNote` already uses — and `Sessions.addQuietReply()`
+  writes it, so no caller can place a card anywhere else. The guest inserts a card before the first
+  turn whose `at` is past that anchor, and a card a summary covers moves into the folded originals
+  with those turns, so a fold no longer leaves it floating above the summary card; a card with no
+  anchor reads as the end of the transcript, and one past it is clamped. A rebuild re-places every
+  card and marks it `no-anim`, so a new reply no longer restarts the other cards' rise animation. The
+  history is not capped: a card is never dropped for being old. Each card keeps its stable `id`, so
+  Dismiss deletes exactly that card and broadcasts `quiet-dismissed` with the id. The panel
+  accumulates the turn's thoughts and tool calls from the agent events
+  (`quietTrace`) and sends them with both the stored reply and the live `quiet-reply`; a hidden
   view or a webview reload mid-turn therefore keeps the process, while the bubble harvest remains
   the fallback. `Sessions.addQuietReply()` sanitises each card (200k text, 200 steps, 40k thought /
   2k args / 30k result per step, 8 images per step); tool images persist as id/mime/name/width/height

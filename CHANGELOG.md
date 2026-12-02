@@ -23,6 +23,14 @@ context
   overrides a hard denial, a user `ask` rule or the sandbox; a subagent always stays `ask`.
   Decision traces gain a `danger-review` layer, and `PolicySnapshot` is version 3.
 
+### Fixed
+
+- **Quiet replies stay where they were asked.** A quiet turn writes no transcript, so the card is
+  now anchored by the transcript length it ended at (`QuietReply.anchor`, written by
+  `Sessions.addQuietReply()`) and redrawn at that boundary instead of piling up at the end of the
+  chat; a summary that covers the boundary folds the card into "Show original messages" with its
+  turns. The 100-card cap is gone: a card is never dropped for being old.
+
 ### Breaking changes
 
 - **The system prompt is now stable; each turn's policy, todos, task board and context travel as a

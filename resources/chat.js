@@ -887,6 +887,7 @@
 	 * the transcript on its own (a resync, a chat switch, a display change) and `renderTurns` empties
 	 * `#messages`. The authoritative copy is the host's `session.quietReplies`, replayed with every
 	 * `turns` payload; this map only keeps the cards of chats visited in this webview, oldest first.
+	 * Each entry's `anchor` is the transcript length the quiet turn ended at — its place in the chat.
 	 */
 	const quietReplies = new Map();
 
@@ -943,7 +944,7 @@
 		const label = document.createElement('div');
 		label.className = 'quiet-label';
 		label.textContent = 'Quiet · not added to the chat';
-		label.dataset.tip = 'A quiet reply is never written to the transcript; it is kept beside the chat until you dismiss it.';
+		label.dataset.tip = 'A quiet reply is never written to the transcript; it is kept at its place in the chat until you dismiss it.';
 		// The thoughts and tool calls that led to the reply are the process behind it: they are drawn
 		// with the same builders a written turn uses, from the steps harvested before the bubble went.
 		// They are a snapshot, not a transcript, so they carry no live clock of their own.
@@ -980,12 +981,35 @@
 		return el;
 	}
 
-	/** Draws the shown chat's quiet history, oldest first: called after every transcript redraw. */
+	/**
+	 * Puts a card where the quiet turn happened: after every turn that had already ended at or before
+	 * its anchor, before the next one. A summary that covers that boundary takes the card into the
+	 * folded originals with those turns, so a fold never leaves it floating above the summary.
+	 * A card with no finite anchor (an old file, or a reply the host could not store) is appended to
+	 * the end, which is where it was drawn before anchors existed.
+	 */
+	function placeQuietCard(el, entry) {
+		const anchor = Number(entry.anchor);
+		const covers = Number(summaryInfo && summaryInfo.covers) || 0;
+		const folded = messagesEl.querySelector('.summary-originals');
+		const holder = folded && anchor > 0 && anchor <= covers ? folded : messagesEl;
+		const next = Array.from(holder.children).find(
+			(child) => child.classList.contains('turn') && Number(child._turn && child._turn.at) > anchor,
+		);
+		holder.insertBefore(el, next || null);
+	}
+
+	/** Draws the shown chat's quiet history, each card at its own boundary: after every redraw. */
 	function renderQuietReplies(sessionId) {
 		messagesEl.querySelectorAll('.msg.quiet-reply').forEach((el) => el.remove());
 		const id = String(sessionId || '');
-		for (const entry of (id && quietReplies.get(id)) || []) {
-			messagesEl.appendChild(quietCard(id, entry));
+		// Newest first: two cards on the same boundary keep the older one above, because each insert
+		// lands before the turn the previous one anchored to.
+		for (const entry of [...((id && quietReplies.get(id)) || [])].reverse()) {
+			const el = quietCard(id, entry);
+			// A rebuild is not an arrival: the streamed bubble already showed this reply rise into place.
+			el.classList.add('no-anim');
+			placeQuietCard(el, entry);
 		}
 	}
 
@@ -3311,6 +3335,12 @@
 		}
 		const count = details.querySelectorAll('.turn').length;
 		details.querySelector('summary').textContent = 'Show original messages' + (count ? ' (' + count + ')' : '');
+		// A quiet card anchored inside the coverage is folded with the turns around it, and comes back
+		// out when the coverage shrinks. A redraw draws the cards after this, so only a set already on
+		// screen has to move here.
+		if (messagesEl.querySelector('.msg.quiet-reply')) {
+			renderQuietReplies(state && state.sessionId);
+		}
 	}
 
 	function renderLoadOlder() {
@@ -3355,6 +3385,8 @@
 				details.remove();
 			}
 			renderLoadOlder();
+			// The details took every card folded into it with them: draw them again among the turns.
+			renderQuietReplies(state && state.sessionId);
 			return;
 		}
 		if (!card) {
@@ -3398,6 +3430,9 @@
 			updateSummary(summaryInfo);
 		}
 		renderLoadOlder();
+		// The older turns landed before the first `.turn`; a card anchored inside the range just
+		// loaded has to move down with its boundary instead of staying at the top of the page.
+		renderQuietReplies(state && state.sessionId);
 		for (const messageEl of messagesEl.querySelectorAll('.msg')) {
 			messageEl.classList.add('no-anim');
 		}
@@ -5353,7 +5388,9 @@
 					const list = quietReplies.get(id) || [];
 					quietReplies.set(id, [
 						...list.filter((entry) => entry.id !== replyId),
-						{ id: replyId, text: String(message.text || '(no reply)'), steps },
+						// The anchor rides with the reply: the card keeps its place even before the next
+						// `turns` payload replaces this map with the host's copy.
+						{ id: replyId, anchor: Number(message.anchor), text: String(message.text || '(no reply)'), steps },
 					]);
 					if (!state || id === state.sessionId) {
 						renderQuietReplies(id);

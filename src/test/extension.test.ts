@@ -3479,7 +3479,7 @@ suite('Cordis kernel', () => {
 		}
 	});
 
-	test('quiet replies are kept as a history beside the chat, images included', async () => {
+	test('quiet replies are kept as a history of the chat, images included', async () => {
 		const kernel = await createTestKernel();
 		try {
 			kernel.ctx.sessions.save(kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'quiet-store'));
@@ -3515,7 +3515,7 @@ suite('Cordis kernel', () => {
 						],
 					},
 				],
-			} as unknown as Omit<QuietReply, 'id'>);
+			} as unknown as Omit<QuietReply, 'id' | 'anchor'>);
 			const second = kernel.ctx.sessions.addQuietReply('quiet-store', {
 				text: 'second',
 				at: 2,
@@ -3524,6 +3524,8 @@ suite('Cordis kernel', () => {
 
 			assert.ok(first?.id, 'the service assigns an id');
 			assert.ok(second?.id && second.id !== first?.id, 'each card has its own id');
+			assert.strictEqual(first?.anchor, 0, 'a card asked in an empty chat names the start');
+			assert.strictEqual(second?.anchor, 0, 'and so does the next one');
 			const stored = kernel.ctx.sessions.require('quiet-store');
 			assert.deepStrictEqual(stored.quietReplies?.map((reply) => reply.text), ['first', 'second'], 'oldest first');
 			assert.deepStrictEqual(stored.quietReplies?.map((reply) => reply.id), [first?.id, second?.id]);
@@ -3560,6 +3562,42 @@ suite('Cordis kernel', () => {
 			assert.ok(!JSON.stringify(seen).includes('first') && !JSON.stringify(seen).includes('second'), 'the cards never reach the model');
 			assert.strictEqual(kernel.ctx.sessions.require('quiet-store').quietReplies?.length, 2, 'a normal turn leaves the history in place');
 
+			// The place a card names is the transcript length quiet left alone: it does not move when
+			// later turns arrive, and a hand-edited position past the end reads as the end.
+			const anchored = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'quiet-anchor');
+			anchored.transcript = [
+				{ role: 'user', content: 'q' },
+				{ role: 'assistant', content: 'a' },
+			];
+			kernel.ctx.sessions.save(anchored);
+			const placed = kernel.ctx.sessions.addQuietReply('quiet-anchor', { text: 'after one turn' });
+			assert.strictEqual(placed?.anchor, 2, 'the card sits at the transcript length the quiet turn ended at');
+			const grown = kernel.ctx.sessions.require('quiet-anchor');
+			grown.transcript.push({ role: 'user', content: 'q2' }, { role: 'assistant', content: 'a2' });
+			kernel.ctx.sessions.save(grown);
+			assert.strictEqual(
+				kernel.ctx.sessions.require('quiet-anchor').quietReplies?.[0]?.anchor,
+				2,
+				'a later turn does not move a card that is already placed',
+			);
+			const clamped = kernel.ctx.sessions.require('quiet-anchor');
+			clamped.quietReplies = [{ ...clamped.quietReplies![0]!, anchor: 99 }];
+			kernel.ctx.sessions.save(clamped);
+			assert.strictEqual(
+				kernel.ctx.sessions.require('quiet-anchor').quietReplies?.[0]?.anchor,
+				4,
+				'a position past the transcript is clamped to its end',
+			);
+
+			// No cap: a card is never dropped for being old, and a reload keeps the order.
+			kernel.ctx.sessions.save(kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'quiet-many'));
+			for (let index = 0; index < 130; index += 1) {
+				kernel.ctx.sessions.addQuietReply('quiet-many', { text: `card ${index}` });
+			}
+			const kept = kernel.ctx.sessions.require('quiet-many').quietReplies ?? [];
+			assert.strictEqual(kept.length, 130, 'a card is never dropped for being old');
+			assert.deepStrictEqual([kept[0]?.text, kept[129]?.text], ['card 0', 'card 129'], 'oldest first, both ends kept');
+
 			const fork = kernel.ctx.sessions.fork('quiet-store');
 			assert.strictEqual(fork.quietReplies, undefined, 'a fork starts without the source history');
 			assert.strictEqual(kernel.ctx.sessions.require('quiet-store').quietReplies?.length, 2, 'the source keeps it');
@@ -3582,6 +3620,7 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(migrated.quietReplies?.length, 1);
 			assert.strictEqual(migrated.quietReplies?.[0]?.text, 'old card');
 			assert.strictEqual(migrated.quietReplies?.[0]?.id, 'legacy-42', 'the migration id is deterministic');
+			assert.strictEqual(migrated.quietReplies?.[0]?.anchor, 0, 'a migrated card sits at the end of a chat with no transcript');
 			assert.ok(!('quietReply' in migrated), 'the legacy field is dropped on load');
 			const reloaded = kernel.ctx.sessions.require('legacy-quiet');
 			assert.strictEqual(reloaded.quietReplies?.[0]?.id, 'legacy-42', 'and stays stable across reloads');

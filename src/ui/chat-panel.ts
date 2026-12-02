@@ -574,10 +574,13 @@ export function chatPanel(ctx: Context): void {
 		at: step.at,
 	});
 
-	/** The chat's quiet history in the webview's step shape; already bounded by `addQuietReply`. */
+	/** The chat's quiet history in the webview's step shape; each card is already bounded by `addQuietReply`. */
 	const quietRepliesPayload = (session: Session | undefined): unknown[] =>
 		(session?.quietReplies ?? []).map((reply) => ({
 			id: reply.id,
+			// Where the card belongs in the transcript: the length quiet never moved. Drawn at that
+			// boundary after every repaint, instead of piling up at the end of the chat.
+			anchor: reply.anchor,
 			text: reply.text,
 			steps: (reply.steps ?? []).map((step) => stepPayload(step, session)),
 		}));
@@ -1722,7 +1725,7 @@ export function chatPanel(ctx: Context): void {
 						...settled,
 						sessionId: turnSession,
 						...(stored
-							? { id: stored.id, steps: quietSteps?.map((step) => stepPayload(step, settledSession)) }
+							? { id: stored.id, anchor: stored.anchor, steps: quietSteps?.map((step) => stepPayload(step, settledSession)) }
 							: {}),
 					});
 				} else {
@@ -1840,7 +1843,7 @@ export function chatPanel(ctx: Context): void {
 					post({
 						...settled,
 						sessionId: session.id,
-						...(stored ? { id: stored.id, steps: quietSteps?.map((step) => stepPayload(step, session)) } : {}),
+						...(stored ? { id: stored.id, anchor: stored.anchor, steps: quietSteps?.map((step) => stepPayload(step, session)) } : {}),
 					});
 				} else {
 					post(settled);
