@@ -69,10 +69,21 @@ suite('anthropic-messages conformance', () => {
 		const request = transport.requests[0];
 		assert.strictEqual(request?.url, 'https://api.anthropic.com/v1/messages');
 		assert.strictEqual(request?.headers['x-api-key'], 'sk-ant-test');
-		assert.strictEqual(request?.headers['anthropic-version'], '2023-06-01');
+		assert.strictEqual(request?.headers['anthropic-version'], '2026-10-21');
 		const body = JSON.parse(request?.body ?? '{}') as Record<string, unknown>;
 		assert.strictEqual(typeof body.max_tokens, 'number', 'the wire refuses a request without a cap');
 		assert.deepStrictEqual((body.tools as { input_schema?: unknown }[])[0]?.input_schema, { type: 'object', properties: {} });
+		assert.deepStrictEqual(body.cache_control, { type: 'ephemeral' }, 'automatic prompt caching is on by default');
+
+		const compact = setup([claudeToolUsage]);
+		await compact.runtime.stream({
+			model: 'claude:claude-sonnet-5-5',
+			messages: [{ role: 'user', content: 'hi' }],
+			tools: [],
+			ctx: { ...ctxOf(), attributes: { kind: 'compaction' } },
+		});
+		const compacted = JSON.parse(compact.transport.requests[0]?.body ?? '{}') as Record<string, unknown>;
+		assert.strictEqual(compacted.cache_control, undefined, 'a one-off summary does not pay for a cache write');
 	});
 
 	test('a refusal maps to content_filter; a bad key to auth', async () => {

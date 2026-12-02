@@ -10,7 +10,32 @@ context
 
 ## [Unreleased]
 
+### Added
+
+- **Dangerous commands can be auto-approved or reviewed by a second model.** `dangerousCommands`
+  stays `ask` by default; `allow` runs the command without the confirmation, and `llm_review`
+  sends the command to a separate one-shot LLM (`modelRoutes.dangerReview`, the chat's own model
+  when unset) and asks the user only when it declines or cannot answer. The reviewer never
+  overrides a hard denial, a user `ask` rule or the sandbox; a subagent always stays `ask`.
+  Decision traces gain a `danger-review` layer, and `PolicySnapshot` is version 3.
+
 ### Breaking changes
+
+- **The system prompt is now stable; each turn's policy, todos, task board and context travel as a
+  model-only runtime message before the user prompt.** The `Todos` and `Context` prompt blocks are
+  replaced by one `Runtime` block (`comonad-runtime`); old layout entries for `comonad-todos` and
+  `comonad-context` are ignored. The runtime is stored per chat in `session.runtime`, not in the
+  transcript, so the cached prefix survives a turn that changes the board or the todo list.
+- **Anthropic prompt caching is on by default.** The Messages request carries a top-level
+  `cache_control: {type: 'ephemeral'}`; summary/soft-route/hook calls opt out. Cache writes are
+  billed by the provider, so the 5-minute TTL is the default and `promptCacheTtl: '1h'` is opt-in.
+- **Cache statistics now separate the main conversation from summaries and show the last request.**
+  `SessionUsage` gains `last` and `summary`; `inputTokens`, `requests` and `cachedTokens` count only
+  the main conversation. The status line shows `cache <total> (<cumulative>%) · last <last>%` and
+  `/cost` lists summaries separately.
+- **A failed cache hit is diagnosable.** A request that reports zero cached tokens after an earlier
+  request logs the first changed system block, tool definition or message, or says the prefix was
+  unchanged (a provider/route/TTL miss).
 
 - **The sandbox mode label Full access is now No sandbox.** The settings value stays
   `danger-full-access`; the mode label, status copy and docs use the new name. Work mode labels no

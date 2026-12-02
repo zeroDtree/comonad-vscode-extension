@@ -4,7 +4,8 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { abortable, linkAbort } from '../lib/cancel';
-import type { TurnRef } from '../lib/types';
+import { cacheFingerprint, firstCacheChange, type CacheFingerprint } from '../lib/cache';
+import type { RuntimeSnapshot, TurnRef } from '../lib/types';
 import {
 	DEFAULT_OUTPUT_RESERVE,
 	MIN_INPUT_BUDGET,
@@ -44,6 +45,7 @@ import {
 	APPROVAL_LABELS,
 	callTarget,
 	capabilitiesOf,
+	dangerReviewable,
 	evaluatePolicy,
 	isShellCapability,
 	MODE_CAPS,
@@ -124,6 +126,7 @@ import {
 	createdInWorkspace,
 	createdPath,
 	MAX_CREATED_PATHS,
+	setRuntimeSnapshot,
 	threadTitle,
 	type Session,
 	type SwipeCarry,
@@ -256,6 +259,8 @@ interface RunState {
 	imagesOff?: string;
 	transcript: Message[];
 	messages: Message[];
+	/** Model-only runtime snapshots, keyed by their user message `at`; `buildModelHistory` inserts them. */
+	runtime: RuntimeSnapshot[];
 	/** The Context form used to build `messages`, so a rebuild applies the same filtering. */
 	contextForm: ContextForm;
 	/** Request-only messages appended after the history (the ask for a continue/impersonation). */
@@ -419,7 +424,7 @@ declare module 'cordis' {
  * `ctx.agent.runTurn()` and watch `agent/*` events.
  */
 export class Agent extends Service {
-	static inject = ['host', 'settings', 'graphs', 'sessions', 'attachments', 'references', 'tools', 'model', 'hooks', 'catalog', 'commands', 'tokenizers', 'usage', 'broker', 'tasks', 'approval', 'audit', 'decisions', 'orchestrator', 'log'];
+	static inject = ['host', 'settings', 'graphs', 'sessions', 'attachments', 'references', 'tools', 'model', 'hooks', 'catalog', 'commands', 'tokenizers', 'usage', 'broker', 'tasks', 'approval', 'dangerReview', 'audit', 'decisions', 'orchestrator', 'log'];
 
 	private readonly turns = new Map<string, Turn>();
 	/** Session → the model that refused images there. A different model gets to try them again. */
@@ -434,6 +439,8 @@ export class Agent extends Service {
 	private readonly systems = new Map<string, string>();
 	/** The blocks the last prompt build produced, so a pane can preview generated text synchronously. */
 	private readonly lastBlocks = new Map<string, readonly PromptBlock[]>();
+	/** The last request's cacheable-prefix fingerprint, for a one-line miss diagnosis. */
+	private readonly cacheProbes = new Map<string, CacheFingerprint>();
 	/** Whether the last turn's request offered tools, which decides `/context`'s tool overhead. */
 	private readonly toolModes = new Map<string, boolean>();
 	/** Sessions already told that their stored model profile is gone. */
@@ -479,6 +486,7 @@ export class Agent extends Service {
 			capabilities: [...MODE_CAPS[config.mode]],
 			rules: this.ctx.settings.rules(),
 			approval: config.approval,
+			dangerousCommands: config.dangerousCommands,
 			approvalResponse: config.approvalResponse,
 			network: config.network,
 			sandboxMode: config.sandboxMode,
@@ -907,8 +915,24 @@ export class Agent extends Service {
 				ask = impersonation;
 			}
 			const blocks = await abortable(turn.signal, this.promptBlocks(session, contexts, trigger));
-			// The user's block order and switches apply to the system prompt.
-			const system = promptText(applyPromptLayout(blocks, config.prompts));
+			// The user's block order and switches apply to both sections. The stable system keeps the
+			// cached prefix; the runtime block travels as a model-only message before the user prompt.
+			const laidOut = applyPromptLayout(blocks, config.prompts);
+			const system = promptText(laidOut.filter((block) => block.placement !== 'runtime'));
+			const runtimeText = promptText(laidOut.filter((block) => block.placement === 'runtime'));
+			const anchor = lastUserMessage(seeded);
+			if (anchor?.at !== undefined) {
+				if (runtimeText) {
+					setRuntimeSnapshot(session, anchor.at, runtimeText);
+				} else {
+					// The Runtime block is switched off: stop sending every snapshot, including old ones.
+					session.runtime = [];
+				}
+				this.ctx.sessions.save(session);
+			}
+			// The current snapshot is in `session.runtime` now; a disabled Runtime block sends none,
+			// including the snapshots retained from earlier turns.
+			const runtimeSnapshots = runtimeText ? (session.runtime ?? []) : [];
 			// The context budget and every counter in the panels read the same counter, so the model's own
 			// tokenizer is made exact before anything is measured with it.
 			await abortable(turn.signal, this.ctx.tokenizers.warm(this.ctx.model.modelName(session.policy.model)));
@@ -919,7 +943,7 @@ export class Agent extends Service {
 			const room = this.roomFor(budget);
 			const toolCost = this.toolTokens(tools);
 			const form = session.contextForm ?? config.contextForm;
-			let history = buildModelHistory(seeded, session.modelContext, form);
+			let history = buildModelHistory(seeded, session.modelContext, form, runtimeSnapshots);
 			const compaction: CompactionGuard = { attempts: 0, failed: false, notified: false, trimmed: false, blocked: false };
 			const model = session.policy.model;
 			const preview = (): Message[] => [{ role: 'system', content: system } as Message, ...history];
@@ -943,7 +967,7 @@ export class Agent extends Service {
 							(usage) => this.recordSummaryUsage(session, usage),
 						);
 						if (context) {
-							history = buildModelHistory(seeded, context, form);
+							history = buildModelHistory(seeded, context, form, runtimeSnapshots);
 							this.announceCompaction(session, ref, trigger, context, {
 								before,
 								after: pressure(),
@@ -992,7 +1016,7 @@ export class Agent extends Service {
 						(usage) => this.recordSummaryUsage(session, usage),
 					);
 					if (context) {
-						history = buildModelHistory(seeded, context, form);
+						history = buildModelHistory(seeded, context, form, runtimeSnapshots);
 					}
 				} catch (error) {
 					if (turn.signal.aborted) {
@@ -1031,6 +1055,7 @@ export class Agent extends Service {
 				policy: session.policy,
 				transcript: seeded,
 				messages,
+				runtime: runtimeSnapshots,
 				contextForm: form,
 				trailer,
 				modelContextVersion: session.modelContext?.version,
@@ -1118,6 +1143,7 @@ export class Agent extends Service {
 			return { sessionId, text: 'This session has no suspended turn.' };
 		}
 		const state = cursor.state as RunState;
+		state.runtime ??= session.runtime ?? [];
 		const ref: TurnRef = { sessionId, surface: options.surface ?? state.ref.surface };
 		const turn = this.beginTurn(session, ref, session.transcript[session.transcript.length - 1]?.content ?? '', options.signal);
 		if (!turn) {
@@ -1151,7 +1177,7 @@ export class Agent extends Service {
 				const systems = state.messages.filter((message) => message.role === 'system' && !message.summarized);
 				state.messages = [
 					...systems,
-					...buildModelHistory(state.transcript, session.modelContext, state.contextForm ?? this.ctx.settings.get().contextForm),
+					...buildModelHistory(state.transcript, session.modelContext, state.contextForm ?? this.ctx.settings.get().contextForm, state.runtime),
 					...(state.trailer ?? []),
 				];
 				state.modelContextVersion = session.modelContext?.version;
@@ -1377,18 +1403,21 @@ export class Agent extends Service {
 
 	/** A summary is a real request: count it, but never let it overwrite the chat's last input size. */
 	private recordSummaryUsage(session: Session, usage: UsageRecord): void {
-		session.usage.inputTokens += usage.input;
-		session.usage.outputTokens += usage.output;
-		session.usage.requests += 1;
+		const summary = (session.usage.summary ??= { input: 0, output: 0, requests: 0, cost: 0 });
+		summary.input += usage.input;
+		summary.output += usage.output;
+		summary.requests += 1;
 		if (usage.cached !== undefined && Number.isFinite(usage.cached)) {
-			session.usage.cachedTokens = (session.usage.cachedTokens ?? 0) + Math.min(Math.max(0, usage.cached), usage.input);
+			summary.cached = (summary.cached ?? 0) + Math.min(Math.max(0, usage.cached), usage.input);
 		}
 		if (usage.cacheWrite !== undefined && Number.isFinite(usage.cacheWrite)) {
-			session.usage.cacheWriteTokens = (session.usage.cacheWriteTokens ?? 0) + Math.max(0, usage.cacheWrite);
+			summary.cacheWrite = (summary.cacheWrite ?? 0) + Math.max(0, usage.cacheWrite);
 		}
 		this.ctx.usage.add(usage);
-		const cost = this.ctx.model.costFor(session.policy.model, usage);
+		const cost = this.ctx.model.costFor(this.ctx.settings.get().modelRoutes.compaction ?? session.policy.model, usage);
 		if (cost) {
+			summary.cost += cost;
+			// The budget alert follows the chat's total spend, summaries included.
 			session.usage.cost += cost;
 		}
 		this.ctx.sessions.save(session);
@@ -1459,7 +1488,7 @@ export class Agent extends Service {
 					return { messages: elided.messages };
 				}
 				state.modelContextVersion = context.version;
-				const history = buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm);
+				const history = buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm, state.runtime);
 				return { messages: [...systems, ...history, ...(state.trailer ?? [])] };
 			} catch (error) {
 				signal.throwIfAborted();
@@ -1500,7 +1529,7 @@ export class Agent extends Service {
 						const systems = state.messages.filter((message) => message.role === 'system' && !message.summarized);
 						messages = [
 							...systems,
-							...buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm),
+							...buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm, state.runtime),
 							...(state.trailer ?? []),
 						];
 						this.announceCompaction(session, state.ref, state.trigger, context, {
@@ -1576,8 +1605,15 @@ export class Agent extends Service {
 			...(state.ref.surface ? { surface: state.ref.surface } : {}),
 			...(state.agentName ? { agentName: state.agentName } : {}),
 		});
-		const call = (messages: Message[]): Promise<ChatResult> =>
-			this.ctx.model.chat({
+		let probe: CacheFingerprint | undefined;
+		const call = (messages: Message[]): Promise<ChatResult> => {
+			probe = cacheFingerprint({
+				system: this.systemText(messages),
+				tools,
+				blocks: this.lastBlocks.get(state.sessionId) ?? [],
+				messages,
+			});
+			return this.ctx.model.chat({
 				model: state.policy.model,
 				// The transcript keeps attachment metadata only; the request copy carries the bytes.
 				messages: this.ctx.attachments.resolveMessages(messages),
@@ -1602,6 +1638,7 @@ export class Agent extends Service {
 					}
 				},
 			});
+		};
 		arm();
 		const attempt = (messages: Message[]): Promise<ChatResult> => {
 			streamed = false;
@@ -1680,11 +1717,27 @@ export class Agent extends Service {
 			if (cacheWrite !== undefined && Number.isFinite(cacheWrite)) {
 				session.usage.cacheWriteTokens = (session.usage.cacheWriteTokens ?? 0) + Math.max(0, cacheWrite);
 			}
+			session.usage.last = {
+				input: completion.usage.input,
+				...(cached !== undefined && Number.isFinite(cached)
+					? { cached: Math.min(Math.max(0, cached), completion.usage.input) }
+					: {}),
+				...(cacheWrite !== undefined && Number.isFinite(cacheWrite) ? { cacheWrite: Math.max(0, cacheWrite) } : {}),
+				at: Date.now(),
+				model: state.policy.model,
+			};
 			session.lastInputTokens = completion.usage.input;
 			// The local estimate for the request whose size the provider just reported. Their ratio
 			// calibrates the next pressure check against the endpoint's own tokenizer.
 			session.lastEstimateTokens = estimateMessages(messages) + this.toolTokens(tools);
 			session.lastInputModel = state.policy.model;
+			if (probe && completion.usage.cached !== undefined) {
+				const previous = this.cacheProbes.get(state.sessionId);
+				if (previous && completion.usage.cached === 0) {
+					this.ctx.log.message(`cache [${state.sessionId.slice(0, 8)}]: ${firstCacheChange(previous, probe)}`);
+				}
+				this.cacheProbes.set(state.sessionId, probe);
+			}
 			this.ctx.usage.add(completion.usage);
 			// An unpriced model is null — cost stays untouched rather than pretending it is free.
 			const cost = this.ctx.model.costFor(state.policy.model, completion.usage);
@@ -1754,7 +1807,7 @@ export class Agent extends Service {
 				return fallback();
 			}
 			state.modelContextVersion = context.version;
-			const history = buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm);
+			const history = buildModelHistory(state.transcript, context, state.contextForm ?? this.ctx.settings.get().contextForm, state.runtime);
 			return [...system, ...history, ...(state.trailer ?? [])];
 		} catch (error) {
 			signal.throwIfAborted();
@@ -1884,7 +1937,8 @@ export class Agent extends Service {
 		const config = this.ctx.settings.get();
 		const form = session.contextForm ?? config.contextForm;
 		this.ctx.sessions.verifyModelContext(session);
-		const modelHistory = buildModelHistory(session.transcript, session.modelContext, form);
+		const runtimeEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.runtime)?.enabled !== false;
+		const modelHistory = buildModelHistory(session.transcript, session.modelContext, form, runtimeEnabled ? session.runtime : []);
 		const sum = (role: Message['role']) =>
 			modelHistory
 				.filter((message) => message.role === role)
@@ -2651,7 +2705,7 @@ export class Agent extends Service {
 			};
 		});
 
-		nodes.set('agent.gate', async (state) => {
+		nodes.set('agent.gate', async (state, runtime) => {
 			// A parent tightening lands before the gate reads the call, including while the approval
 			// was open: a grant the parent no longer allows must not run.
 			this.refreshSubagentPolicy(state);
@@ -2732,6 +2786,55 @@ export class Agent extends Service {
 			}
 			let outcome = result.outcome;
 			let reason = result.reason;
+			// A dangerous confirmation may be answered by the independent reviewer before it reaches
+			// a surface. Only a first-pass confirmation whose confirming calls are all dangerous is
+			// eligible: an ask rule in the same batch must still reach the user.
+			if (
+				outcome === 'confirm' &&
+				!state.approval &&
+				state.trigger !== 'quiet' &&
+				state.policy.dangerousCommands === 'llm_review' &&
+				dangerReviewable(result)
+			) {
+				const commands = result.calls
+					.map((call, index) => ({ call, index }))
+					.filter(({ call }) => call.decision === 'confirm' && call.dangerous === true)
+					.map(({ call, index }) => {
+						const toolCall = state.toolCalls[index];
+						return {
+							command: toolCall ? callTarget(toolCall, this.ctx.tools.get(toolCall.name)) : '',
+							why: call.traces.at(-1)?.reason ?? result.reason,
+						};
+					});
+				const verdict = await this.ctx.dangerReview.review({
+					commands,
+					workspace,
+					workMode: state.policy.workMode,
+					sandbox: state.policy.sandboxMode,
+					defaultModel: state.policy.model,
+					sessionId: state.sessionId,
+					turn: state.turn,
+					signal: runtime.signal,
+				});
+				if (verdict.kind === 'allow') {
+					outcome = 'allow';
+					reason = `${reason}; independent review approved: ${verdict.reason}`;
+				} else {
+					reason = `${reason}; independent review ${verdict.kind === 'decline' ? 'declined' : 'unavailable'}: ${verdict.reason}`;
+				}
+				for (let index = 0; index < result.calls.length; index += 1) {
+					const call = result.calls[index];
+					if (!call?.dangerous || call.decision !== 'confirm') {
+						continue;
+					}
+					this.appendTraceStep(state, index, {
+						layer: 'danger-review',
+						decision: verdict.kind === 'allow' ? 'allow' : 'ask',
+						matchedRule: 'independent-model',
+						reason: verdict.kind === 'allow' ? `approved: ${verdict.reason}` : `${verdict.kind}: ${verdict.reason}`,
+					});
+				}
+			}
 			if (state.approval) {
 				this.respondTraces(state, state.approval.allowed ? 'allow' : 'deny', state.approval.reason);
 			}
@@ -3477,6 +3580,7 @@ export class Agent extends Service {
 			policy,
 			transcript: subTranscript,
 			messages: [{ role: 'system', content: system }, ...subTranscript],
+			runtime: child.runtime ?? [],
 			contextForm: config.contextForm,
 			trailer: [],
 			toolCalls: [],
@@ -3696,21 +3800,26 @@ export class Agent extends Service {
 		const blocks: PromptBlock[] = [];
 		// Only a block with a body is part of this turn. Its static opening is the user's prefix; the
 		// dynamic part is what the agent just built.
-		const push = (id: ComonadBlockId, body: string, separator = '\n'): void => {
-			if (!body.trim()) {
+		const push = (
+			id: ComonadBlockId,
+			body: string,
+			separator = '\n',
+			placement: 'system' | 'runtime' = 'system',
+			prefixOnly = false,
+		): void => {
+			if (!body.trim() && !prefixOnly) {
 				return;
 			}
 			const prefix = prefixOf(id);
-			blocks.push({ id, name: blockName(id), prefix, body: body.trim(), text: composeBlockText(prefix, body, separator) });
+			const text = composeBlockText(prefix, body, separator);
+			if (!text.trim()) {
+				return;
+			}
+			blocks.push({ id, name: blockName(id), prefix, body: body.trim(), text, placement });
 		};
 
-		push(
-			COMONAD_BLOCK.identity,
-			[
-				`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}.`,
-				`Today: ${new Date().toISOString().slice(0, 10)}.`,
-			].join('\n'),
-		);
+		// The identity prefix is static; policy and date travel in the turn's runtime snapshot.
+		push(COMONAD_BLOCK.identity, '', '\n', 'system', true);
 		const toolBody: string[] = [];
 		if (has('edit_ranges') || has('write_file')) {
 			toolBody.push('Prefer edit_ranges for precise changes and write_file for new files or full rewrites.');
@@ -3756,10 +3865,6 @@ export class Agent extends Service {
 			push(COMONAD_BLOCK.memory, memory);
 		}
 		const todos = this.todoLists.get(session.id) ?? [];
-		if (todos.length) {
-			// The list travels with the rule that closes it: a turn must not leave work "in progress".
-			push(COMONAD_BLOCK.todos, `${formatTodos(todos)}\n\nBefore you finish, call todo_write: every item must end completed or pending.`);
-		}
 		// The indexes advertise a tool, so they only travel when that tool does.
 		if (config.skills && has('skill')) {
 			push(COMONAD_BLOCK.skills, skillLines(this.ctx.catalog.skills));
@@ -3767,9 +3872,25 @@ export class Agent extends Service {
 		if (has('delegate') && !session.parentId && !session.subagent) {
 			push(COMONAD_BLOCK.orchestrator, this.ctx.orchestrator.prompt(session, rules));
 		}
-		if (contexts.length) {
-			push(COMONAD_BLOCK.context, contexts.join('\n\n'));
+		// The stable prefix ends here. Everything below is turn-scoped and travels as one model-only
+		// runtime message before the user prompt, so a change cannot invalidate the cached history.
+		const runtime: string[] = [
+			`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; dangerous commands: ${session.policy.dangerousCommands}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}.`,
+			`Today: ${new Date().toISOString().slice(0, 10)}.`,
+		];
+		if (todos.length) {
+			runtime.push(`${formatTodos(todos)}\n\nBefore you finish, call todo_write: every item must end completed or pending.`);
 		}
+		if (has('delegate') && !session.parentId && !session.subagent) {
+			const state = this.ctx.orchestrator.state(session);
+			if (state) {
+				runtime.push(state);
+			}
+		}
+		if (contexts.length) {
+			runtime.push(`Context:\n${contexts.join('\n\n')}`);
+		}
+		push(COMONAD_BLOCK.runtime, runtime.join('\n\n'), '\n', 'runtime', true);
 		// The pane previews a generated block far more often than it starts a turn, and it cannot await:
 		// the last build is kept so `lastPromptBlocks()` can answer synchronously.
 		this.lastBlocks.set(session.id, blocks);
@@ -3789,6 +3910,17 @@ export class Agent extends Service {
 /** The wire text of a block list: the blocks separated by a blank line, as the model receives them. */
 export function promptText(blocks: readonly PromptBlock[]): string {
 	return blocks.map((block) => block.text).join('\n\n');
+}
+
+/** The newest user prompt with a timestamp; the runtime snapshot is keyed by it. */
+function lastUserMessage(messages: readonly Message[]): Message | undefined {
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const message = messages[index];
+		if (message?.role === 'user' && typeof message.at === 'number') {
+			return message;
+		}
+	}
+	return undefined;
 }
 
 export const agentPlugin = Agent;

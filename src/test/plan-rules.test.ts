@@ -9,6 +9,7 @@ import type { SessionPolicy } from '../lib/types';
 const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 	workMode: 'sw',
 	approval: 'manual',
+	dangerousCommands: 'ask',
 	approvalResponse: 'ask',
 	network: false,
 	sandboxMode: 'workspace-write',

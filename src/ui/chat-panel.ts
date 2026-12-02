@@ -120,8 +120,12 @@ function cacheDetail(usage: SessionUsage | undefined): string {
 		return '';
 	}
 	const share = Math.min(100, Math.round((usage.cachedTokens / usage.inputTokens) * 100));
+	const last =
+		usage.last && usage.last.input > 0 && usage.last.cached !== undefined
+			? ` · last ${Math.min(100, Math.round((usage.last.cached / usage.last.input) * 100))}%`
+			: '';
 	const written = usage.cacheWriteTokens ? ` · write ${formatTokens(usage.cacheWriteTokens)}` : '';
-	return `cache ${formatTokens(usage.cachedTokens)} (${share}%)${written}`;
+	return `cache ${formatTokens(usage.cachedTokens)} (${share}%)${last}${written}`;
 }
 
 /**

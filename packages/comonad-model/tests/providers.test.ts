@@ -20,6 +20,14 @@ const ctx: InvocationContext = {
 	attributes: { sessionId: 'sess-42', kind: 'chat' },
 };
 
+suite('provider request hooks', () => {
+	test('OpenAI stamps the session id as the prompt cache key', () => {
+		const body: Record<string, unknown> = {};
+		openaiProvider.requestHooks?.[0]?.(body, undefined as never, ctx);
+		assert.strictEqual(body.prompt_cache_key, 's1');
+	});
+});
+
 suite('google signatures', () => {
 	test('Gemini 3 and later demand one; 2.5 does not', () => {
 		assert.ok(demandsSignature('gemini-3.8-flash'));

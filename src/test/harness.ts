@@ -32,6 +32,7 @@ import { commandsPlugin } from '../services/commands';
 import { modelPlugin } from '../services/model';
 import { hooksPlugin } from '../services/hooks';
 import { approvalPlugin } from '../services/approval';
+import { dangerReviewPlugin } from '../services/danger-review';
 import { brokerPlugin } from '../services/broker';
 import { graphPlugin } from '../services/graph';
 import { mailboxPlugin } from '../services/mailbox';
@@ -294,6 +295,7 @@ export async function createTestKernel(
 		child.plugin(modelPlugin);
 		child.plugin(hooksPlugin);
 		child.plugin(approvalPlugin);
+		child.plugin(dangerReviewPlugin);
 		child.plugin(graphPlugin);
 		child.plugin(mailboxPlugin);
 		child.plugin(orchestratorPlugin);

@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { isPriced } from '@comonad/model';
 import { isLoopbackBase } from '../lib/endpoint';
-import { APPROVAL_LABELS, APPROVAL_RESPONSE_LABELS, MODE_CAPS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
+import { APPROVAL_LABELS, APPROVAL_RESPONSE_LABELS, DANGER_LABELS, MODE_CAPS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
 import type { CommandSpec } from '../services/commands';
 import { providersOf } from '../services/settings';
 import { formatUsage } from '../services/usage';
@@ -127,9 +127,23 @@ export function slashCommands(ctx: Context): void {
 			const cost = usage.cost > 0 ? `$${usage.cost.toFixed(3)}` : priced ? '$0.000' : '—';
 			const cache = usage.cachedTokens !== undefined ? ` · ${usage.cachedTokens} cached` : '';
 			const written = usage.cacheWriteTokens ? ` · ${usage.cacheWriteTokens} cache-write` : '';
+			const last =
+				usage.last && usage.last.input > 0 && usage.last.cached !== undefined
+					? ` · last ${Math.min(100, Math.round((usage.last.cached / usage.last.input) * 100))}%`
+					: '';
 			lines.push(
-				`**This session:** ${usage.requests} requests · ${usage.inputTokens + usage.outputTokens} tokens (${usage.inputTokens} in / ${usage.outputTokens} out)${cache}${written} · ${cost}`,
+				`**This session:** ${usage.requests} requests · ${usage.inputTokens + usage.outputTokens} tokens (${usage.inputTokens} in / ${usage.outputTokens} out)${cache}${last}${written} · ${cost}`,
 			);
+			if (usage.summary?.requests) {
+				const summary = usage.summary;
+				const summaryCache =
+					summary.cached !== undefined && summary.input > 0
+						? ` · ${Math.min(100, Math.round((summary.cached / summary.input) * 100))}% cached`
+						: '';
+				lines.push(
+					`**Summaries:** ${summary.requests} requests · ${summary.input + summary.output} tokens (${summary.input} in / ${summary.output} out)${summaryCache}${summary.cost ? ` · ${summary.cost.toFixed(3)}` : ''}`,
+				);
+			}
 		}
 		surface.markdown(lines.join('\n\n'));
 		return { done: true };
@@ -152,6 +166,7 @@ export function slashCommands(ctx: Context): void {
 				`**Mode:** ${MODE_LABELS[config.mode] ?? config.mode}`,
 				`Capabilities: ${[...MODE_CAPS[config.mode]].join(', ') || 'none'}`,
 				`**Tool approval:** ${config.approval} — ${APPROVAL_LABELS[config.approval]}`,
+				`**Dangerous commands:** ${config.dangerousCommands} — ${DANGER_LABELS[config.dangerousCommands]}`,
 				`**Approval response:** ${config.approvalResponse} — ${APPROVAL_RESPONSE_LABELS[config.approvalResponse]}`,
 				`**Network access:** ${config.network ? 'on' : 'off'}`,
 				`**Sandbox mode:** ${SANDBOX_LABELS[config.sandboxMode]} (\`${config.sandboxMode}\`)`,
@@ -258,7 +273,7 @@ export function auditText(ctx: Context, callId: string): string {
 		const policy = view.policy;
 		lines.push(
 			'',
-			`**Policy:** mode \`${policy.workMode}\` · tool approval \`${policy.approval}\` · response \`${policy.approvalResponse}\` · network \`${policy.network ? 'on' : 'off'}\` · sandbox \`${policy.sandboxMode}\``,
+			`**Policy:** mode \`${policy.workMode}\` · tool approval \`${policy.approval}\` · dangerous commands \`${policy.dangerousCommands}\` · response \`${policy.approvalResponse}\` · network \`${policy.network ? 'on' : 'off'}\` · sandbox \`${policy.sandboxMode}\``,
 			`**Capabilities:** ${(policy.capabilities ?? []).join(', ') || 'none'}`,
 			...(policy.tools ? [`**Tools:** ${policy.tools.join(', ') || '(none)'}`] : []),
 			`**Rules:** deny ${policy.rules.deny.length} · ask ${policy.rules.ask.length} · allow ${policy.rules.allow.length} · denied reads ${policy.denyReadPaths.length}`,
@@ -286,7 +301,7 @@ async function statusText(ctx: Context): Promise<string> {
 		'**Comonad status**',
 		'',
 		`- Model: ${ctx.model.describe(config.model)}`,
-		`- Mode: ${config.mode} · tool approval: ${config.approval} · approval response: ${config.approvalResponse} · network: ${config.network ? 'on' : 'off'}`,
+		`- Mode: ${config.mode} · tool approval: ${config.approval} · dangerous commands: ${config.dangerousCommands} · approval response: ${config.approvalResponse} · network: ${config.network ? 'on' : 'off'}`,
 		`- Host: ${remote ? `remote (${remote})` : 'local'} · ${sandboxStatus(config.sandboxMode, sandbox)}`,
 		`- Workspace: ${config.workingDirectory || '(none)'}`,
 		`- Tools available now: ${visible.length}`,

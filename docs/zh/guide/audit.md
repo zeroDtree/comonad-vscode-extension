@@ -28,14 +28,15 @@
 | `node_id` | 节点唯一标识 |
 | `parent_id` | 前一个节点；根节点为 `null` |
 | `call_id` | 审计用调用 id（UUID，不是供应商的 call id） |
-| `layer` | `capability`、`network`、`rules`、`approval`、`response`、`sandbox`、`hook` 或 `plugin` |
+| `layer` | `capability`、`network`、`rules`、`approval`、`danger-review`、`response`、`sandbox`、`hook` 或 `plugin` |
 | `decision` | `allow`、`ask`、`deny` 或 `no_match` |
 | `matched_rule` | 命中的用户规则或策略项；没有则为 `""` |
 | `policy_revision` | 本次决定所使用的有效策略版本 |
 | `reason` | 简短的人类可读说明 |
 
 只有实际到达的层才会出现。deny 规则在 `rules` 结束；能力不足在 `capability` 结束；allow 规则不会
-产生 `approval` 节点。
+产生 `approval` 节点。由独立 LLM 复核的危险确认会在 approval response 之前留下 `danger-review`
+节点（复核直接放行时则取代它）。
 
 ## 终态事件
 
@@ -85,7 +86,7 @@
 revision 是有效策略的短 SHA-256：
 
 - Work mode、有效能力集合和委派工具白名单；
-- Network access、Tool approval、Approval response 和 Sandbox mode；
+- Network access、Tool approval、危险命令策略、Approval response 和 Sandbox mode；
 - 三个用户规则列表，按实际生效顺序；
 - deny-read 路径，排序后。
 

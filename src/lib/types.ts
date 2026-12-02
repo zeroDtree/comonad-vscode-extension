@@ -54,6 +54,9 @@ export type Approval = 'manual' | 'universal_reject' | 'blacklist_reject' | 'whi
 /** The approval response policy: who answers the requests the approval policy raised. */
 export type ApprovalResponse = 'ask' | 'never';
 
+/** What a dangerous command confirmation becomes: ask the user, run it, or let a separate LLM decide. */
+export type DangerPolicy = 'ask' | 'allow' | 'llm_review';
+
 export type Capability = 'ro' | 'ro_plan' | 'rw' | 'rw_plan' | 'shell_ro' | 'shell_test' | 'shell_rw';
 
 export type AttachmentMime = ImageMime | 'application/pdf';
@@ -126,6 +129,14 @@ export interface ToolResult {
 	images?: ToolImage[];
 }
 
+/** One turn's model-only runtime context, inserted before the user message it belongs to. */
+export interface RuntimeSnapshot {
+	/** The `at` of the user message this snapshot precedes. */
+	at: number;
+	/** The turn's generated runtime text: policy, todos, orchestration state and turn context. */
+	text: string;
+}
+
 export interface SessionPolicy {
 	/** The selected mode. It caps the effective capability set; `capabilities` is the effective subset the gate enforces. */
 	workMode: WorkMode;
@@ -136,6 +147,8 @@ export interface SessionPolicy {
 	/** A delegated agent's tool allowlist. Absent means every visible tool is allowed. */
 	tools?: string[];
 	approval: Approval;
+	/** What a dangerous command confirmation becomes when the tool approval policy raises one. */
+	dangerousCommands: DangerPolicy;
 	/** Who answers an approval request: a surface (`ask`) or nobody (`never`). */
 	approvalResponse: ApprovalResponse;
 	network: boolean;

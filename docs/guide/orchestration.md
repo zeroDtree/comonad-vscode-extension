@@ -180,7 +180,9 @@ with a fresh task graph and the file as its handoff.
 A child inherits the parent's approval policy and its approval response is fixed `never`. A write
 task therefore runs only when the parent already runs writes without asking (`universal_accept`,
 `blacklist_reject`, or an allow rule). Under `manual` or `whitelist_accept`, do the write in the main
-thread where the user can approve it, and delegate read-only work plus independent review.
+thread where the user can approve it, and delegate read-only work plus independent review. A child's
+dangerous commands stay `ask` regardless of the parent's `dangerousCommands`, so the fixed `never`
+response denies them.
 
 Other limits: 32 nodes, 8 tasks per delegate or resume batch, 4 concurrent children, 6 replans, 2
 attempts per node and 3 resumes of a paused node by default. Stop aborts the root and its children;

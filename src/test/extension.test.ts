@@ -18,6 +18,7 @@ import {
 	APPROVAL_RESPONSE_LABELS,
 	gateCalls,
 	gateFlow,
+	inspectDanger,
 	isDangerous,
 	MODE_CAPS,
 	MODE_LABELS,
@@ -189,6 +190,7 @@ const gateEnv = (
 const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 	workMode: 'sw',
 	approval: 'manual',
+	dangerousCommands: 'ask',
 	approvalResponse: 'ask',
 	network: false,
 	sandboxMode: DEFAULT_SANDBOX_MODE,
@@ -1118,6 +1120,7 @@ suite('Comonad domain', () => {
 			model: 'auto',
 			mode: 'sw' as const,
 			approval: 'manual' as const,
+			dangerousCommands: 'ask' as const,
 			approvalResponse: 'ask' as const,
 			displayForm: 'rendered' as const,
 			toolCard: 'collapsed' as const,
@@ -1139,6 +1142,8 @@ suite('Comonad domain', () => {
 		};
 		assert.deepStrictEqual(normalizeAgentPatch({ sandboxMode: 'read-only' as const }, current), { sandboxMode: 'read-only' as const });
 		assert.deepStrictEqual(normalizeAgentPatch({ sandboxMode: 'nonsense' as const }, current), { sandboxMode: 'workspace-write' as const });
+		assert.deepStrictEqual(normalizeAgentPatch({ dangerousCommands: 'llm_review' }, current), { dangerousCommands: 'llm_review' });
+		assert.deepStrictEqual(normalizeAgentPatch({ dangerousCommands: 'nonsense' }, current), { dangerousCommands: 'ask' });
 		assert.deepStrictEqual(normalizeAgentPatch({ approvalResponse: 'never' }, current), { approvalResponse: 'never' });
 		assert.deepStrictEqual(normalizeAgentPatch({ approvalResponse: 'nonsense' }, current), { approvalResponse: 'ask' });
 		assert.deepStrictEqual(normalizeAgentPatch({ commandTimeoutOverride: true }, current), { commandTimeoutOverride: true });
@@ -1187,6 +1192,7 @@ suite('Comonad domain', () => {
 				'model',
 				'mode',
 				'approval',
+				'dangerousCommands',
 				'approvalResponse',
 				'displayForm',
 				'toolCard',
@@ -1260,6 +1266,25 @@ suite('Comonad domain', () => {
 			assert.deepStrictEqual(kernel.ctx.agent.policyFor().budget, { turns: 12, tools: 0, tokens: 0, milliseconds: 0 });
 		} finally {
 			await kernel.dispose();
+		}
+	});
+
+	test('dangerousCommands is read and sanitized, and its review route survives', async () => {
+		const kernel = await createTestKernel({
+			config: { dangerousCommands: 'llm_review', modelRoutes: { dangerReview: 'deepseek:probe' } },
+		});
+		try {
+			assert.strictEqual(kernel.ctx.settings.get().dangerousCommands, 'llm_review');
+			assert.strictEqual(kernel.ctx.settings.get().modelRoutes.dangerReview, 'deepseek:probe');
+			assert.strictEqual(kernel.ctx.agent.policyFor().dangerousCommands, 'llm_review');
+		} finally {
+			await kernel.dispose();
+		}
+		const bad = await createTestKernel({ config: { dangerousCommands: 'nonsense' } });
+		try {
+			assert.strictEqual(bad.ctx.settings.get().dangerousCommands, 'ask');
+		} finally {
+			await bad.dispose();
 		}
 	});
 
@@ -1409,6 +1434,12 @@ suite('Comonad domain', () => {
 		assert.ok(isDangerous(call('run_shell', { command: 'git reset --hard HEAD~1' }), shellTool));
 		assert.ok(!isDangerous(call('run_shell', { command: 'npm run build' }), shellTool));
 		assert.ok(!isDangerous(call('write_file', { path: 'a.ts' }), writeTool));
+		assert.strictEqual(
+			inspectDanger(call('run_shell', { command: 'rm -rf /' }), shellTool),
+			"it deletes paths outside the session's own files",
+		);
+		assert.strictEqual(inspectDanger(call('run_shell', { command: 'sudo true' }), shellTool), 'it escalates privileges');
+		assert.strictEqual(inspectDanger(call('run_shell', { command: 'npm run build' }), shellTool), undefined);
 	});
 
 	test('an rm inside the session-owned trees is not dangerous', () => {
@@ -1702,6 +1733,49 @@ suite('Comonad domain', () => {
 			assert.deepStrictEqual(kernel.ctx.sessions.require(replayed).notes?.map((entry) => entry.anchor), [2], 'the stored record follows the cut');
 		} finally {
 			await kernel.dispose();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('runtime snapshots survive with their prompts and drop orphans', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'comonad-runtime-'));
+		try {
+			const store = new SessionStore(dir);
+			const session = store.build(policy());
+			session.transcript = [{ role: 'user', content: 'hello', at: 42 }];
+			session.runtime = [{ at: 42, text: 'Runtime state' }];
+			store.save(session);
+			const loaded = store.get(session.id);
+			assert.ok(loaded);
+			assert.deepStrictEqual(loaded.runtime, [{ at: 42, text: 'Runtime state' }]);
+			loaded.runtime = [...(loaded.runtime ?? []), { at: 99, text: 'orphan' }];
+			store.save(loaded);
+			assert.deepStrictEqual(store.get(session.id)?.runtime, [{ at: 42, text: 'Runtime state' }]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('last-request and summary usage survive the session store', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'comonad-cache-usage-'));
+		try {
+			const store = new SessionStore(dir);
+			const session = store.build(policy());
+			session.usage = {
+				inputTokens: 100,
+				outputTokens: 5,
+				requests: 1,
+				cost: 0.1,
+				cachedTokens: 80,
+				last: { input: 100, cached: 80, at: 123, model: 'test' },
+				summary: { input: 10, output: 2, requests: 1, cached: 5, cost: 0.01 },
+			};
+			store.save(session);
+			const loaded = store.get(session.id);
+			assert.ok(loaded);
+			assert.deepStrictEqual(loaded.usage.last, { input: 100, cached: 80, at: 123, model: 'test' });
+			assert.deepStrictEqual(loaded.usage.summary, { input: 10, output: 2, requests: 1, cached: 5, cost: 0.01 });
+		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -2044,6 +2118,204 @@ suite('Comonad domain', () => {
 		assert.strictEqual(gateCalls([call('run_shell_unsandboxed', { command: 'ls' })], lookup, full, rules, gateEnv()).decision, 'allow');
 	});
 
+	test('llm_review lets an independent model answer a dangerous confirmation', async () => {
+		const kernel = await createTestKernel({
+			config: { mode: 'aw', approval: 'universal_accept', dangerousCommands: 'llm_review', checkpoints: false },
+		});
+		try {
+			let ran = 0;
+			kernel.ctx.tools.register({
+				name: 'run_shell',
+				description: 'test shell',
+				capability: 'shell_rw',
+				needsNetwork: false,
+				needsWorkspace: true,
+				parameters: objectSchema({ command: { type: 'string' } }, ['command']),
+				execute: async () => {
+					ran += 1;
+					return 'ok';
+				},
+			});
+			let approvals = 0;
+			let reviews = 0;
+			kernel.ctx.on('approval/request', () => {
+				approvals += 1;
+				return 'deny';
+			});
+			useFakeModel(kernel, {
+				name: 'danger-review-allow',
+				async chat(request) {
+					if (request.messages[0]?.content.includes('independent safety reviewer')) {
+						reviews += 1;
+						return { message: { role: 'assistant', content: '{"allow":true,"reason":"a build scratch path"}' } };
+					}
+					if (request.messages[request.messages.length - 1]?.role === 'tool') {
+						return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
+					}
+					const toolCall: ToolCall = {
+						id: 'r',
+						name: 'run_shell',
+						arguments: JSON.stringify({ command: 'rm -rf probe' }),
+					};
+					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
+				},
+			});
+			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			assert.strictEqual(reviews, 1, 'the reviewer was asked once');
+			assert.strictEqual(approvals, 0, 'the reviewer answered without a surface');
+			assert.strictEqual(ran, 1, 'the approved command ran');
+			const recent = kernel.ctx.decisions.recent(1)[0];
+			const view = recent ? kernel.ctx.decisions.reconstruct(recent.call_id) : undefined;
+			assert.ok(view?.nodes.some((node) => node.layer === 'danger-review' && node.decision === 'allow'), 'the trace records the reviewer');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('an llm_review decline falls back to the user with the reviewer reason', async () => {
+		const kernel = await createTestKernel({
+			config: { mode: 'aw', approval: 'universal_accept', dangerousCommands: 'llm_review', checkpoints: false },
+		});
+		try {
+			let ran = 0;
+			kernel.ctx.tools.register({
+				name: 'run_shell',
+				description: 'test shell',
+				capability: 'shell_rw',
+				needsNetwork: false,
+				needsWorkspace: true,
+				parameters: objectSchema({ command: { type: 'string' } }, ['command']),
+				execute: async () => {
+					ran += 1;
+					return 'ok';
+				},
+			});
+			let asked: string | undefined;
+			kernel.ctx.on('approval/request', (request) => {
+				asked = request.reason;
+				return 'deny';
+			});
+			useFakeModel(kernel, {
+				name: 'danger-review-decline',
+				async chat(request) {
+					if (request.messages[0]?.content.includes('independent safety reviewer')) {
+						return {
+							message: { role: 'assistant', content: '{"allow":false,"reason":"it deletes a path I cannot verify"}' },
+						};
+					}
+					if (request.messages[request.messages.length - 1]?.role === 'tool') {
+						return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
+					}
+					const toolCall: ToolCall = { id: 'r', name: 'run_shell', arguments: JSON.stringify({ command: 'rm -rf probe' }) };
+					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
+				},
+			});
+			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			assert.strictEqual(ran, 0, 'a declined command does not run');
+			assert.match(asked ?? '', /independent review declined/);
+			assert.match(asked ?? '', /cannot verify/);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('an unavailable reviewer falls back to the user', async () => {
+		const kernel = await createTestKernel({
+			config: { mode: 'aw', approval: 'universal_accept', dangerousCommands: 'llm_review', checkpoints: false },
+		});
+		try {
+			let ran = 0;
+			kernel.ctx.tools.register({
+				name: 'run_shell',
+				description: 'test shell',
+				capability: 'shell_rw',
+				needsNetwork: false,
+				needsWorkspace: true,
+				parameters: objectSchema({ command: { type: 'string' } }, ['command']),
+				execute: async () => {
+					ran += 1;
+					return 'ok';
+				},
+			});
+			let asked: string | undefined;
+			kernel.ctx.on('approval/request', (request) => {
+				asked = request.reason;
+				return 'deny';
+			});
+			useFakeModel(kernel, {
+				name: 'danger-review-unavailable',
+				async chat(request) {
+					if (request.messages[0]?.content.includes('independent safety reviewer')) {
+						throw new Error('review exploded');
+					}
+					if (request.messages[request.messages.length - 1]?.role === 'tool') {
+						return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
+					}
+					const toolCall: ToolCall = { id: 'r', name: 'run_shell', arguments: JSON.stringify({ command: 'rm -rf probe' }) };
+					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
+				},
+			});
+			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			assert.strictEqual(ran, 0);
+			assert.match(asked ?? '', /independent review unavailable/);
+			assert.match(asked ?? '', /review exploded/);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('dangerous-command allow and never skip the reviewer and the surface', async () => {
+		for (const [dangerousCommands, approvalResponse, runExpected] of [
+			['allow', 'ask', 1],
+			['llm_review', 'never', 0],
+		] as const) {
+			const kernel = await createTestKernel({
+				config: { mode: 'aw', approval: 'universal_accept', dangerousCommands, approvalResponse, checkpoints: false },
+			});
+			try {
+				let ran = 0;
+				let approvals = 0;
+				let reviews = 0;
+				kernel.ctx.tools.register({
+					name: 'run_shell',
+					description: 'test shell',
+					capability: 'shell_rw',
+					needsNetwork: false,
+					needsWorkspace: true,
+					parameters: objectSchema({ command: { type: 'string' } }, ['command']),
+					execute: async () => {
+						ran += 1;
+						return 'ok';
+					},
+				});
+				kernel.ctx.on('approval/request', () => {
+					approvals += 1;
+					return 'deny';
+				});
+				useFakeModel(kernel, {
+					name: `danger-${dangerousCommands}-${approvalResponse}`,
+					async chat(request) {
+						if (request.messages[0]?.content.includes('independent safety reviewer')) {
+							reviews += 1;
+							return { message: { role: 'assistant', content: '{"allow":false,"reason":"declined"}' } };
+						}
+						if (request.messages[request.messages.length - 1]?.role === 'tool') {
+							return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
+						}
+						const toolCall: ToolCall = { id: 'r', name: 'run_shell', arguments: JSON.stringify({ command: 'rm -rf probe' }) };
+						return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
+					},
+				});
+				await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+				assert.strictEqual(ran, runExpected, `${dangerousCommands}/${approvalResponse}: run count`);
+				assert.strictEqual(approvals, 0, `${dangerousCommands}/${approvalResponse}: no surface`);
+				assert.strictEqual(reviews, dangerousCommands === 'llm_review' ? 1 : 0, `${dangerousCommands}/${approvalResponse}: review count`);
+			} finally {
+				await kernel.dispose();
+			}
+		}
+	});
+
 	test('no OS sandbox refuses shell calls unless the full-access mode is chosen', () => {
 		const rules = { allow: [], ask: [], deny: [] };
 		const accepted = policy({ approval: 'universal_accept', workMode: 'aw' });
@@ -2349,6 +2621,32 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(buildModelHistory(transcript, undefined, 'token').map((message) => message.content), ['old', 'old reply', 'new']);
 	});
 
+	test('buildModelHistory inserts runtime before its user prompt and skips covered turns', () => {
+		const transcript: Message[] = [
+			{ role: 'user', content: 'one', at: 1 },
+			{ role: 'assistant', content: 'two' },
+			{ role: 'user', content: 'three', at: 3 },
+		];
+		const runtime = [
+			{ at: 1, text: 'R1' },
+			{ at: 3, text: 'R3' },
+		];
+		assert.deepStrictEqual(
+			buildModelHistory(transcript, undefined, 'rendered', runtime).map((message) => message.content),
+			['R1', 'one', 'two', 'R3', 'three'],
+		);
+		assert.deepStrictEqual(
+			buildModelHistory(transcript, undefined, 'token', runtime).map((message) => message.content),
+			['R1', 'one', 'two', 'R3', 'three'],
+			'the token form keeps the timestamps the runtime overlay is keyed by',
+		);
+		const covered: ModelContext = { summary: 'SUM', covers: 2, version: 2, at: 1 };
+		assert.deepStrictEqual(
+			buildModelHistory(transcript, covered, 'rendered', runtime).map((message) => message.content),
+			['Conversation summary (compacted):\n\nSUM', 'R3', 'three'],
+		);
+	});
+
 	test('the model context digest changes only when the covered prefix changes', () => {
 		const prefix: Message[] = [
 			{ role: 'user', content: 'one', at: 1 },
@@ -2518,8 +2816,13 @@ suite('Comonad domain', () => {
 			const identity = blocks[0].text.split('\n');
 			assert.strictEqual(identity[0], 'You are Comonad, an agentic coding assistant running inside VS Code.');
 			assert.strictEqual(identity[1], 'Never ask the user for permission in your reply; the host asks whenever a tool needs approval.');
-			assert.match(identity[2], /^Mode: .+; approval: .+; approval response: .+; network: (on|off); sandbox: .+\.$/);
-			assert.match(identity[3], /^Today: \d{4}-\d{2}-\d{2}\.$/);
+			assert.ok(!identity.some((line) => line.startsWith('Mode:')), 'policy lives in the runtime block');
+			const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
+			assert.ok(runtime, 'the runtime block is always present');
+			assert.strictEqual(runtime.placement, 'runtime');
+			assert.match(runtime.text, /^Runtime state for this turn \(not a new request; use it as context\):\n/);
+			assert.match(runtime.text, /Mode: .+; approval: .+; dangerous commands: ask; approval response: .+; network: (on|off); sandbox: .+\./);
+			assert.match(runtime.text, /Today: \d{4}-\d{2}-\d{2}\./);
 			// The tool guidance lives in its own block now, so a preset can place it like any other prompt.
 			assert.match(blocks[1].text, /Inspect the workspace with the provided tools/);
 			assert.match(blocks[1].text, /never write a tool call into your reply as text/);
@@ -2804,6 +3107,18 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(inject, used);
 	});
 
+	test('the settings panel exposes dangerous commands and the review route', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const js = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
+		for (const id of ['dangerous-commands', 'route-dangerReview-provider', 'route-dangerReview']) {
+			assert.ok(panel.includes(`id="${id}"`), `the panel has ${id}`);
+		}
+		assert.ok(panel.includes('DANGER_LABELS'), 'the policy labels are sent to the guest');
+		assert.ok(js.includes("fillSelect($('dangerous-commands')"), 'the guest fills the control');
+		assert.ok(js.includes("'dangerReview'"), 'the routing row is wired');
+	});
+
 	test('every UI surface injects the row services it reads', () => {
 		const root = join(__dirname, '..', '..');
 		const dir = join(root, 'src', 'ui');
@@ -2929,8 +3244,8 @@ suite('Cordis kernel', () => {
 			assert.match(continued[continued.length - 1]!.content, /Continue the last message/);
 			assert.strictEqual(continued[0]!.role, 'system');
 			assert.ok(
-				continued.some((message) => message.role === 'system' && /Continue the last message/.test(message.content)),
-				'the composed prompt keeps the standing instruction in its Context block',
+				continued.some((message) => message.role === 'user' && /Continue the last message/.test(message.content)),
+				'the runtime message keeps the standing instruction',
 			);
 
 			await kernel.ctx.agent.runTurn({ text: '', trigger: 'impersonate', sessionId: 'ask' });
@@ -4048,7 +4363,9 @@ suite('Cordis kernel', () => {
 						told = last.content;
 						return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
 					}
-					const asked = request.messages.filter((message) => message.role === 'user').length;
+					const asked = request.messages.filter(
+						(message) => message.role === 'user' && !message.content.startsWith('Runtime state for this turn'),
+					).length;
 					const call: ToolCall =
 						asked === 1
 							? { id: 'w', name: 'write_file', arguments: JSON.stringify({ path: 'sealed.txt', content: 'hacked\n' }) }
@@ -4580,6 +4897,8 @@ suite('Cordis kernel', () => {
 			'allow rule?',
 			'no rule matched',
 			'dangerous command?',
+			'dangerous commands policy?',
+			'independent LLM review',
 			'ask or never?',
 			'a surface answers?',
 			'approved?',
@@ -4594,8 +4913,8 @@ suite('Cordis kernel', () => {
 		// `call` and `end` are mermaid keywords: the source must not use them as node ids.
 		assert.ok(!/^\s*call[\s[(]/.test(flow) && !/^\s*end\[/m.test(flow), 'flow avoids mermaid keywords');
 
-		// Four frames: the capability preflight, the user's rules, the tool approval policy, and the
-		// approval response policy for the calls it left open.
+		// Five frames: the capability preflight, the user's rules, the tool approval policy, the
+		// dangerous-command policy, and the approval response policy for the calls it left open.
 		const box = (id: string): string => {
 			const start = flow.indexOf(`  subgraph ${id}[`);
 			assert.ok(start >= 0, `flow has a ${id} subgraph`);
@@ -4604,6 +4923,7 @@ suite('Cordis kernel', () => {
 		const cap = box('cap');
 		const rules = box('rules');
 		const policy = box('policy');
+		const danger = box('danger');
 		const response = box('response');
 		for (const gate of ['work mode grants it?', 'network allowed?', 'sandbox can enforce it?']) {
 			assert.ok(cap.includes(gate), `the capability frame holds ${gate}`);
@@ -4619,6 +4939,11 @@ suite('Cordis kernel', () => {
 		assert.strictEqual((policy.match(/^    which --> /gm) ?? []).length, 5, 'the policy question offers five policies');
 		assert.ok(policy.includes('whitelisted capability?') && policy.includes('blacklisted capability?'), 'the list questions sit inside the frame');
 		assert.ok(!policy.includes('deny rule'), 'the policy frame does not hold the rule gates');
+		assert.ok(
+			danger.includes('dangerous commands policy?') && danger.includes('independent LLM review'),
+			'the danger frame holds the policy question and the reviewer',
+		);
+		assert.ok(flow.includes('dangerWhich -- llm_review'), 'the reviewer branch is named after its policy value');
 		assert.ok(response.includes('ask or never?') && response.includes('a surface answers?'), 'the response frame holds its questions');
 		assert.ok(flow.includes('neverReject') && flow.includes('noResponder'), 'never and an unavailable surface both fail closed');
 
@@ -4893,6 +5218,20 @@ suite('Cordis kernel', () => {
 		assert.strictEqual(
 			statusDetail({ usage: { ...silent, cachedTokens: 50 }, turnIndex: 1 }, window),
 			'120 tokens · $0.000  ·  cache 50 (50%)  ·  turn 1',
+		);
+		assert.strictEqual(
+			statusDetail(
+				{
+					usage: {
+						...silent,
+						cachedTokens: 50,
+						last: { input: 40, cached: 30, at: 1 },
+					},
+					turnIndex: 1,
+				},
+				window,
+			),
+			'120 tokens · $0.000  ·  cache 50 (50%) · last 75%  ·  turn 1',
 		);
 		assert.strictEqual(
 			statusDetail({ usage: silent, turnIndex: 1, lastInputTokens: 306_049 }, 262_144),
@@ -6715,6 +7054,8 @@ suite('Cordis kernel', () => {
 			await kernel.ctx.agent.runTurn({ text: 'three', surface: 'test', sessionId: first.sessionId });
 			assert.strictEqual(session().usage.cachedTokens, 60, 'a reported zero adds nothing and keeps the field');
 			assert.strictEqual(session().usage.inputTokens, 300);
+			assert.strictEqual(session().usage.last?.input, 100);
+			assert.strictEqual(session().usage.last?.cached, 0, 'the last request keeps its own zero');
 		} finally {
 			await kernel.dispose();
 		}
@@ -7105,26 +7446,26 @@ suite('Generations and prompt layout', () => {
 		assert.deepStrictEqual(defaults.map((entry) => entry.id), COMONAD_BLOCKS.map((block) => block.id));
 		assert.ok(defaults.every((entry) => entry.enabled && entry.prefix), 'the canonical layout is on, with default prefixes');
 		const parsed = parsePromptLayout([
-			{ id: COMONAD_BLOCK.context, enabled: true, prefix: 'Context:' },
+			{ id: COMONAD_BLOCK.runtime, enabled: true, prefix: 'Runtime:' },
 			{ id: COMONAD_BLOCK.identity, enabled: false, prefix: '' },
 			{ id: 'nope', enabled: false },
-			{ id: COMONAD_BLOCK.context, enabled: false, prefix: 'duplicate' },
+			{ id: COMONAD_BLOCK.runtime, enabled: false, prefix: 'duplicate' },
 		]);
-		assert.strictEqual(parsed[0]?.id, COMONAD_BLOCK.context, 'the saved order wins');
+		assert.strictEqual(parsed[0]?.id, COMONAD_BLOCK.runtime, 'the saved order wins');
 		assert.strictEqual(parsed[0]?.enabled, true);
-		assert.strictEqual(parsed[0]?.prefix, 'Context:');
+		assert.strictEqual(parsed[0]?.prefix, 'Runtime:');
 		assert.strictEqual(parsed.find((entry) => entry.id === COMONAD_BLOCK.identity)?.enabled, false);
 		assert.strictEqual(parsed.find((entry) => entry.id === COMONAD_BLOCK.identity)?.prefix, '', 'an empty prefix is deliberate');
-		assert.strictEqual(parsed.filter((entry) => entry.id === COMONAD_BLOCK.context).length, 1, 'a duplicate is dropped');
+		assert.strictEqual(parsed.filter((entry) => entry.id === COMONAD_BLOCK.runtime).length, 1, 'a duplicate is dropped');
 		assert.strictEqual(parsed.length, COMONAD_BLOCKS.length, 'every missing block is appended');
 
 		const blocks: PromptBlock[] = [
 			{ id: COMONAD_BLOCK.identity, name: 'Identity', prefix: 'I', body: 'body', text: 'I\nbody' },
-			{ id: COMONAD_BLOCK.context, name: 'Context', prefix: 'C', body: 'ctx', text: 'C\nctx' },
+			{ id: COMONAD_BLOCK.runtime, name: 'Runtime', prefix: 'R', body: 'runtime', text: 'R\nruntime', placement: 'runtime' },
 		];
 		assert.deepStrictEqual(
 			applyPromptLayout(blocks, parsed).map((block) => block.id),
-			[COMONAD_BLOCK.context],
+			[COMONAD_BLOCK.runtime],
 			'disabled and empty blocks are left out, in layout order',
 		);
 
@@ -7255,11 +7596,34 @@ suite('Generations and prompt layout', () => {
 		}
 	});
 
+	test('the runtime overlay is model-only and the system prefix survives a turn', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const seen: Message[][] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					seen.push(request.messages);
+					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ text: 'two', surface: 'test', sessionId: first.sessionId });
+			assert.strictEqual(seen[0]![0]!.content, seen[1]![0]!.content, 'the stable system prompt did not move');
+			const runtimeOf = (messages: Message[]) =>
+				messages.filter((message) => message.role === 'user' && message.content.startsWith('Runtime state for this turn'));
+			assert.strictEqual(runtimeOf(seen[0]!).length, 1);
+			assert.strictEqual(runtimeOf(seen[1]!).length, 2, 'the previous runtime stays in the same place');
+			const session = kernel.ctx.sessions.require(first.sessionId);
+			assert.strictEqual(session.runtime?.length, 2);
+			assert.ok(!session.transcript.some((message) => message.content.startsWith('Runtime state for this turn')));
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('the Prompts layout drives the system prompt', async () => {
 		const layout = defaultPromptLayout().map((entry) => ({ ...entry }));
-		const context = layout.find((entry) => entry.id === COMONAD_BLOCK.context)!;
-		layout.splice(layout.indexOf(context), 1);
-		layout.unshift(context);
 		layout.find((entry) => entry.id === COMONAD_BLOCK.identity)!.prefix = 'Custom identity.';
 		layout.find((entry) => entry.id === COMONAD_BLOCK.instructions)!.enabled = false;
 
@@ -7278,8 +7642,10 @@ suite('Generations and prompt layout', () => {
 			kernel.ctx.agent.pushContext('layout', 'CTX');
 			await kernel.ctx.agent.runTurn({ text: 'hi', sessionId: 'layout' });
 			const system = seen[0]!.content;
-			assert.ok(system.startsWith('Context:\nCTX'), 'the context block moved to the front');
-			assert.ok(system.includes('Custom identity.'), 'the edited prefix is used');
+			const runtime = seen.find((message) => message.role === 'user' && message.content.startsWith('Runtime state for this turn'))?.content ?? '';
+			assert.ok(system.startsWith('Custom identity.'), 'the edited prefix is used');
+			assert.ok(!system.includes('CTX'), 'turn context is not in the stable system prompt');
+			assert.ok(runtime.includes('Context:\nCTX'), 'the context block travels in the runtime message');
 			assert.ok(!system.includes('Project instructions:'), 'the disabled Instructions block is left out');
 		} finally {
 			await kernel.dispose();
@@ -7811,7 +8177,9 @@ suite('Per-file checkpoints', () => {
 						told = last.content;
 						return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
 					}
-					const asked = request.messages.filter((message) => message.role === 'user').length;
+					const asked = request.messages.filter(
+						(message) => message.role === 'user' && !message.content.startsWith('Runtime state for this turn'),
+					).length;
 					const call: ToolCall =
 						asked === 1
 							? { id: 'w', name: 'write_file', arguments: JSON.stringify({ path: 'guarded.txt', content: 'hacked\n' }) }
@@ -9230,7 +9598,7 @@ suite('Explicit references', () => {
 				'not one package name became a reference',
 			);
 			assert.deepStrictEqual(notices, [], 'no pick, no notice');
-			const wire = seen.find((message) => message.role === 'user');
+			const wire = seen.filter((message) => message.role === 'user').at(-1);
 			assert.ok(wire);
 			assert.strictEqual(userText(wire), log, 'the wire body is the log alone');
 		} finally {
@@ -9379,7 +9747,7 @@ suite('Explicit references', () => {
 			assert.match(reference.text, /note\.txt · 1 line — contents not attached/);
 			assert.ok(!reference.text.includes('note body'), 'the body is not attached');
 			// The model gets one metadata line, and the body is never empty.
-			const wire = seen.find((message) => message.role === 'user');
+			const wire = seen.filter((message) => message.role === 'user').at(-1);
 			assert.ok(wire);
 			const body = userText(wire);
 			assert.strictEqual(body, 'Reference source: note.txt · 1 line — contents not attached');
@@ -9414,7 +9782,7 @@ suite('Explicit references', () => {
 			assert.strictEqual(reference.form, 'file');
 			assert.deepStrictEqual(reference.source.range, { start: 2, end: 3, unit: 'line' });
 			assert.ok(reference.text.includes('2\ttwo') && reference.text.includes('3\tthree'));
-			const body = userText(seen.find((message) => message.role === 'user')!);
+			const body = userText(seen.filter((message) => message.role === 'user').at(-1)!);
 			assert.ok(body.startsWith('look\n\nReference '), 'the body precedes the framed lines');
 			assert.ok(body.includes('2\ttwo'));
 		} finally {

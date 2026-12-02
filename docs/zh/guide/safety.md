@@ -1,6 +1,6 @@
 # 安全
 
-六层机制按顺序决定一次工具调用是否运行。第一个阻止调用的层即结束流程；走到最后的调用在配置的沙箱中执行。
+七层机制按顺序决定一次工具调用是否运行。第一个阻止调用的层即结束流程；走到最后的调用在配置的沙箱中执行。
 
 ```mermaid
 flowchart TB
@@ -12,8 +12,14 @@ flowchart TB
   Rule -->|allow| Sandbox["Sandbox mode"]
   Rule -->|未命中| Approval{"工具审批策略"}
   Approval -->|拒绝| Reject
-  Approval -->|询问| Response
+  Approval -->|"询问：危险命令"| Danger{"危险命令策略"}
+  Approval -->|"询问：其它"| Response
   Approval -->|执行| Sandbox
+  Danger -->|询问| Response
+  Danger -->|放行| Sandbox
+  Danger -->|llm_review| Review["独立 LLM 复核"]
+  Review -->|允许| Sandbox
+  Review -->|拒绝| Response
   Response -->|拒绝| Reject
   Response -->|放行| Sandbox
 ```
@@ -24,6 +30,7 @@ flowchart TB
 | Network access policy | `comonad.network` | `on`、`off` |
 | User rule | `comonad.permissions` | `deny`、`ask`、`allow` 三个列表 |
 | Tool approval policy | `comonad.approval` | `manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
+| 危险命令 | `comonad.dangerousCommands` | `ask`、`allow`、`llm_review` |
 | Approval response policy | `comonad.approvalResponse` | `ask`、`never` |
 | Sandbox mode | `comonad.sandboxMode` | `workspace-read`、`read-only`、`workspace-write`、`danger-full-access` |
 
@@ -82,6 +89,11 @@ fetch_url(domain:example.com)
 
 白名单和黑名单是固定的能力集合；用用户规则来指定单个工具或参数。
 
+危险命令会产生一个确认，原本由审批策略决定如何回答。**危险命令**设置决定这个确认的去向：
+`ask`（默认）显示确认，`allow` 直接运行，`llm_review` 先交给一个独立的一次性 LLM 复核。
+复核只是加速器：它可以放行命令，但拒绝或无法回答时仍然回到正常的审批请求。它不会覆盖硬拒绝、
+用户 `ask` 规则或沙箱；子代理也从不继承它 —— 子代理的危险命令保持 `ask`，因此会被拒绝。
+
 ## 5. Approval response policy
 
 - `ask`：把每条确认交给应答方 —— 聊天面板、聊天参与者或兜底对话框。应答方只回答自己聊天的请求。没有
@@ -132,7 +144,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 根轮次是 **编排器**：它记录任务图、委派 ready 节点并整合交付。十四个内置角色是叶子 worker。子级永远
 拿不到 `task_graph`、`delegate`、`task_status`、`resume` 或旧的 `agent` 工具，`spawnAgent` 也会拒绝子级发起的 spawn。
 
-子代理运行同样的六层，但拥有委派时构建的**独立有效策略**。它只能收紧父级：
+子代理运行同样的七层，但拥有委派时构建的**独立有效策略**。它只能收紧父级：
 
 | 策略 | 子级得到什么 |
 | --- | --- |
@@ -140,6 +152,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 | 网络 | 父开关 AND 角色默认；任务可以关闭，不能打开 |
 | 用户规则 | 全部祖先规则；`deny` > `ask` > `allow` |
 | 工具审批 | 父级审批策略 |
+| 危险命令 | 固定 `ask`，因此会被下方固定的审批应答拒绝 |
 | 审批应答 | 固定 `never` |
 | 沙箱 | 父级沙箱与委派上限中更严格者 |
 
@@ -187,10 +200,22 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 
 ## 危险命令
 
-`sudo`、`curl | sh`、`git push --force` 等形态在策略本来会直接执行时仍然询问（`universal_accept`，或
-`blacklist_reject` 下的非黑名单能力）。`manual` 本来就会询问所有调用。`whitelist_accept` 下，白名单能力
-中的危险形态会直接执行 —— 白名单信任的正是 OS 强制的只读范围；要阻止特定形态，请写 `deny` 或 `ask`
-规则。用户 allow 规则即视为同意。`rm` 是例外：删除自己的工作永远不问，递归与否都一样。
+`sudo`、`curl | sh`、`git push --force` 等形态在策略本来会直接执行时仍会产生确认（`universal_accept`，
+或 `blacklist_reject` 下的非黑名单能力）。`manual` 本来就会询问所有调用。`whitelist_accept` 下，白名单
+能力中的危险形态会直接执行 —— 白名单信任的正是 OS 强制的只读范围；要阻止特定形态，请写 `deny` 或
+`ask` 规则。用户 allow 规则即视为同意。`rm` 是例外：删除自己的工作永远不问，递归与否都一样。
+
+`comonad.dangerousCommands` 决定这个确认如何回答：
+
+- `ask` —— 显示确认（默认）；
+- `allow` —— 不询问，直接运行；
+- `llm_review` —— 交给一个独立的一次性 LLM。它只看到命令、工作区、模式、沙箱和门禁标记的原因，
+  看不到对话；回答 `{"allow": true|false, "reason": "…"}`。允许则运行；拒绝、超时、格式错误或
+  模型报错都回退到用户。若 `approvalResponse: never`，这个回退就是拒绝而不是弹窗。命令和少量策略
+  事实会发给 review 模型，由 `comonad.modelRoutes.dangerReview` 选择（未设置时用聊天自己的模型）。
+
+该设置只作用于危险检查：`manual`、`whitelist_accept` 和 `universal_reject` 行为不变；
+`blacklist_reject` 仍会先拒绝黑名单能力，根本到不了危险检查。
 
 当目标是本会话写过的文件、本会话创建的目录下的路径（整个子树），或只有本会话可写的树 —— 测试 shell 的
 scratch 和工作区 `.comonad/tmp` —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定前缀是自有目录。

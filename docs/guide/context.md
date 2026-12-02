@@ -2,7 +2,9 @@
 
 A request carries more than the conversation: a system prompt and the definitions of every tool the
 turn may run. All of it is paid out of the model's window, which is why a 128K model does not hold
-128K of chat.
+128K of chat. The system prompt stays stable across turns; per-turn state (mode, todos, task board
+and picked context) travels as a model-only runtime message before the user prompt, so changing it
+does not invalidate the cached prefix.
 
 ## The window
 
@@ -21,12 +23,14 @@ Use `/context` to see:
 - the actual prompt size and share used on the last request.
 
 The status line above the composer shows the same share, e.g.
-`15.7M tokens · $0.000 · cache 8M (51%) · turn 5 · context 80% · 204K/256K`. Counts scale to K/M/G.
+`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5 · context 80% · 204K/256K`. Counts scale to K/M/G.
 `cache` is the cumulative input the provider served from its prompt cache and its share of all
-input; a provider that reports no cache statistics is left off the line rather than shown as
-`0 (0%)`. The context share is not clamped: `context 117% · 299K/256K` means the last request
-exceeded the configured window. A provider may accept it anyway; the fix is to correct the model
-provider's `contextWindow`, not to read 100% as a hard ceiling.
+input; `last` is the same share for the most recent main-conversation request. Summary/compaction
+requests are reported separately in `/cost`, so they do not lower the main cache ratio. A provider
+that reports no cache statistics is left off the line rather than shown as `0 (0%)`. The context
+share is not clamped: `context 117% · 299K/256K` means the last request exceeded the configured
+window. A provider may accept it anyway; the fix is to correct the model provider's `contextWindow`,
+not to read 100% as a hard ceiling.
 
 Before the provider has measured a chat, the context segment is a local estimate marked with `~`,
 e.g. `turn 0 · context ~27% · ~69K/256K`; the first completed round trip replaces it with the

@@ -9,7 +9,7 @@ import {
 } from '@comonad/model';
 import { BUILTIN_ROLES, READ_ONLY_GRANT, type AgentRole, type SubagentGrant } from '../lib/agents';
 import { normalizeBudget, type BudgetLimits, type SubagentBudgetMode } from '../lib/budget';
-import { asApproval, asApprovalResponse, asStoredWorkMode, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
+import { asApproval, asApprovalResponse, asDangerPolicy, asStoredWorkMode, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
 import {
 	DEFAULT_COMPACTION_HEADROOM,
 	DEFAULT_COMPACTION_RETAIN_PERCENT,
@@ -20,7 +20,7 @@ import {
 } from '../lib/prompt';
 import { parsePromptLayout, parseToolLayout, type PromptBlockSetting, type ToolPromptSetting } from '../lib/prompt-layout';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
-import type { Approval, ApprovalResponse, Capability, ReasoningEffort, SandboxMode, WorkMode } from '../lib/types';
+import type { Approval, ApprovalResponse, Capability, DangerPolicy, ReasoningEffort, SandboxMode, WorkMode } from '../lib/types';
 import type { Host, SettingsScope } from './host';
 
 /** Typed view over the `comonad.*` settings section. */
@@ -393,13 +393,14 @@ function sanitizeRetry(value: unknown): ProviderEntry['retry'] {
 }
 
 /**
- * Per-purpose model overrides: a summary or a policy hook can run on a different model
- * than the chat it serves. Absent means "the chat's own model".
+ * Per-purpose model overrides: a summary, a policy hook or the danger reviewer can run on a
+ * different model than the chat it serves. Absent means "the chat's own model".
  */
 export interface ModelRoutes {
 	compaction?: string;
 	softRoute?: string;
 	hook?: string;
+	dangerReview?: string;
 }
 
 function sanitizeRoutes(value: unknown): ModelRoutes {
@@ -408,7 +409,7 @@ function sanitizeRoutes(value: unknown): ModelRoutes {
 		return out;
 	}
 	const routes = value as Record<string, unknown>;
-	for (const key of ['compaction', 'softRoute', 'hook'] as const) {
+	for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview'] as const) {
 		const model = routes[key];
 		if (typeof model === 'string' && model.trim()) {
 			out[key] = model.trim();
@@ -504,6 +505,8 @@ export interface McpServerSettings {
 export interface Config {
 	mode: WorkMode;
 	approval: Approval;
+	/** What a dangerous command confirmation becomes when the approval policy raises one. */
+	dangerousCommands: DangerPolicy;
 	/** Who answers the requests the tool approval policy raised. */
 	approvalResponse: ApprovalResponse;
 	network: boolean;
@@ -575,6 +578,7 @@ export interface Config {
 export const CONFIG_KEYS = [
 	'mode',
 	'approval',
+	'dangerousCommands',
 	'approvalResponse',
 	'network',
 	'sandboxMode',
@@ -621,6 +625,7 @@ export const AGENT_KEYS = [
 	'model',
 	'mode',
 	'approval',
+	'dangerousCommands',
 	'approvalResponse',
 	'displayForm',
 	'toolCard',
@@ -682,6 +687,9 @@ export function normalizeAgentPatch(
 	}
 	if (has('approval')) {
 		next.approval = asApproval(patch.approval, current.approval);
+	}
+	if (has('dangerousCommands')) {
+		next.dangerousCommands = asDangerPolicy(patch.dangerousCommands, current.dangerousCommands);
 	}
 	if (has('approvalResponse')) {
 		next.approvalResponse = asApprovalResponse(patch.approvalResponse, current.approvalResponse);
@@ -840,6 +848,7 @@ export class Settings extends Service {
 		return {
 			mode: asStoredWorkMode(raw.mode),
 			approval: asApproval(raw.approval),
+			dangerousCommands: asDangerPolicy(raw.dangerousCommands),
 			approvalResponse: oneOf('approvalResponse', APPROVAL_RESPONSES, 'ask'),
 			network: flag('network', false),
 			sandboxMode: asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE),

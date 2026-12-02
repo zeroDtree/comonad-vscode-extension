@@ -10,4 +10,11 @@ export const openaiProvider: ProviderDefinition = {
 		baseURL: 'https://api.openai.com/v1',
 		options: { includeUsage: true },
 	},
+	// The official endpoint uses the key for prompt-cache routing affinity. Proxies that do
+	// not speak it keep their own protocol defaults.
+	requestHooks: [
+		(body, _wire, ctx) => {
+			body.prompt_cache_key = ctx.conversationId;
+		},
+	],
 };

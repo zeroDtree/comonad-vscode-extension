@@ -6,13 +6,13 @@ import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
 import { RunBudget } from '../lib/budget';
 import { asReasoningEffort } from '../lib/effort';
-import { asApproval, asApprovalResponse, asCapabilities, asRuleSet, asStoredWorkMode } from '../lib/policy';
+import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { sanitizeTaskGraph, type TaskGraph } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
-import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, ReferenceRequest, ReferenceSpan, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
+import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
 
 /** Session persistence and the active-session pointer. One JSON document per chat. */
 
@@ -35,6 +35,10 @@ export interface SessionUsage {
 	cachedTokens?: number;
 	/** Tokens written into the prompt cache, summed over requests that reported cache creation. */
 	cacheWriteTokens?: number;
+	/** The most recent main-conversation request, for the status line's last-request share. */
+	last?: { input: number; cached?: number; cacheWrite?: number; at: number; model?: string };
+	/** Compaction/summary requests, kept out of the main conversation's cache ratio. */
+	summary?: { input: number; output: number; requests: number; cached?: number; cacheWrite?: number; cost: number };
 }
 
 /** A restore point: the journal position and the transcript prompt index at one turn. */
@@ -58,6 +62,40 @@ export function markForRestore(marks: readonly Mark[], promptAt: number): Mark |
 /** Fold markers are presentation history; a long chat's file stays small. */
 export const MAX_TURN_NOTES = 100;
 export const MAX_NOTE_SUMMARY = 20_000;
+
+/** Runtime snapshots are an overlay on the history, not a growing transcript. */
+export const MAX_RUNTIME_SNAPSHOTS = 256;
+export const MAX_RUNTIME_TEXT = 24_000;
+export const MAX_RUNTIME_TOTAL = 256_000;
+
+/** Keeps the newest snapshots within the count and total-text bounds. */
+function trimRuntime(entries: RuntimeSnapshot[]): RuntimeSnapshot[] {
+	const kept: RuntimeSnapshot[] = [];
+	let total = 0;
+	for (let index = entries.length - 1; index >= 0 && kept.length < MAX_RUNTIME_SNAPSHOTS; index -= 1) {
+		const entry = entries[index]!;
+		if (kept.length && total + entry.text.length > MAX_RUNTIME_TOTAL) {
+			break;
+		}
+		kept.push(entry);
+		total += entry.text.length;
+	}
+	return kept.reverse();
+}
+
+/** Records one turn's model-only runtime text. The first write for a prompt wins: a continue or a
+ *  swipe must not rewrite the prefix the previous requests were built from. */
+export function setRuntimeSnapshot(session: Session, at: number, text: string): void {
+	if (session.runtime?.some((entry) => entry.at === at)) {
+		return;
+	}
+	const entries = [...(session.runtime ?? [])];
+	const trimmed = text.trim();
+	if (trimmed) {
+		entries.push({ at, text: trimmed.slice(0, MAX_RUNTIME_TEXT) });
+	}
+	session.runtime = trimRuntime(entries);
+}
 
 /** Appends one automatic fold marker, keeping the newest; the caller saves the session. */
 export function addTurnNote(session: Session, note: TurnNote): void {
@@ -128,6 +166,11 @@ export interface Session {
 	contextWindow?: number;
 	/** The model-facing summary and coverage; the canonical transcript below is never rewritten by it. */
 	modelContext?: ModelContext;
+	/**
+	 * Model-only runtime context, one entry per user turn, keyed by the user message `at`.
+	 * `buildModelHistory` inserts an entry before its user message; the transcript never holds it.
+	 */
+	runtime?: RuntimeSnapshot[];
 	transcript: Message[];
 	turnIndex: number;
 	cursor: Cursor | null;
@@ -354,7 +397,65 @@ function normalizeUsage(value: unknown): SessionUsage {
 	if (typeof stored.cachedTokens === 'number' && Number.isFinite(stored.cachedTokens) && stored.cachedTokens >= 0) {
 		usage.cachedTokens = stored.cachedTokens;
 	}
+	const optional = (number: unknown): number | undefined =>
+		typeof number === 'number' && Number.isFinite(number) && number >= 0 ? number : undefined;
+	const last = stored.last && typeof stored.last === 'object' ? (stored.last as Record<string, unknown>) : undefined;
+	if (last && typeof last.at === 'number' && Number.isFinite(last.at) && last.at >= 0) {
+		usage.last = {
+			input: count(last.input),
+			...(optional(last.cached) !== undefined ? { cached: optional(last.cached) } : {}),
+			...(optional(last.cacheWrite) !== undefined ? { cacheWrite: optional(last.cacheWrite) } : {}),
+			at: last.at,
+			...(typeof last.model === 'string' && last.model ? { model: last.model } : {}),
+		};
+	}
+	const summary = stored.summary && typeof stored.summary === 'object' ? (stored.summary as Record<string, unknown>) : undefined;
+	if (summary) {
+		usage.summary = {
+			input: count(summary.input),
+			output: count(summary.output),
+			requests: count(summary.requests),
+			...(optional(summary.cached) !== undefined ? { cached: optional(summary.cached) } : {}),
+			...(optional(summary.cacheWrite) !== undefined ? { cacheWrite: optional(summary.cacheWrite) } : {}),
+			cost: count(summary.cost),
+		};
+	}
 	return usage;
+}
+
+/** Repairs runtime snapshots from disk: one per existing user prompt, bounded in count and length. */
+function sanitizeRuntime(value: unknown, transcript: Message[], covers = 0): RuntimeSnapshot[] | undefined {
+	if (!Array.isArray(value)) {
+		return undefined;
+	}
+	const indexByAt = new Map<number, number>();
+	transcript.forEach((message, index) => {
+		if (message.role === 'user' && typeof message.at === 'number') {
+			indexByAt.set(message.at, index);
+		}
+	});
+	const snapshots: RuntimeSnapshot[] = [];
+	const seen = new Set<number>();
+	for (const item of value) {
+		if (!item || typeof item !== 'object') {
+			continue;
+		}
+		const { at, text } = item as { at?: unknown; text?: unknown };
+		if (typeof at !== 'number' || !Number.isFinite(at) || seen.has(at) || typeof text !== 'string') {
+			continue;
+		}
+		const index = indexByAt.get(at);
+		if (index === undefined || index < covers) {
+			continue;
+		}
+		seen.add(at);
+		const trimmed = text.trim();
+		if (trimmed) {
+			snapshots.push({ at, text: trimmed.slice(0, MAX_RUNTIME_TEXT) });
+		}
+	}
+	const kept = trimRuntime(snapshots);
+	return kept.length ? kept : undefined;
 }
 
 export class SessionStore {
@@ -517,6 +618,7 @@ export class SessionStore {
 		const transcript = sanitizeMessages(stored).filter((message) => message?.summarized !== true);
 		const legacy = (session as Session & { summary?: { text?: unknown; at?: unknown } }).summary;
 		const modelContext = normalizeModelContext(session.modelContext, transcript) ?? legacyModelContext(legacy, legacyHead);
+		const runtime = sanitizeRuntime(session.runtime, transcript, modelContext?.covers ?? 0);
 		// Fields stored by a feature that no longer exists; drop them on load instead of carrying them
 		// into the next save.
 		const {
@@ -572,7 +674,9 @@ export class SessionStore {
 				tools: delegated ? (toolNames(session.policy?.tools) ?? []) : toolNames(session.policy?.tools),
 				network: session.policy?.network === true,
 				approval: asApproval(session.policy?.approval),
-				// A delegated session can never ask a surface, whatever the file says.
+				// A delegated session can never ask a surface, whatever the file says; its dangerous
+				// commands stay `ask` and are therefore denied by the fixed `never` response below.
+				dangerousCommands: delegated ? 'ask' : asDangerPolicy(session.policy?.dangerousCommands),
 				approvalResponse: delegated ? 'never' : asApprovalResponse(session.policy?.approvalResponse),
 				sandboxMode: asSandboxMode(session.policy?.sandboxMode, delegated ? 'workspace-read' : DEFAULT_SANDBOX_MODE),
 			},
@@ -587,6 +691,7 @@ export class SessionStore {
 			// media type is derived from the id rather than trusted.
 			transcript,
 			modelContext,
+			...(runtime ? { runtime } : {}),
 			notes: sanitizeNotes(session.notes, transcript.length),
 			turnIndex: session.turnIndex ?? 0,
 			cursor: sanitizeCursor(session.cursor ?? null),
@@ -914,6 +1019,12 @@ function sanitizeCursor(cursor: Cursor | null): Cursor | null {
 	if (Array.isArray(state.trailer)) {
 		next.trailer = sanitizeMessages(state.trailer);
 	}
+	if (Array.isArray(state.runtime)) {
+		next.runtime = sanitizeRuntime(
+			state.runtime,
+			Array.isArray(state.transcript) ? sanitizeMessages(state.transcript) : [],
+		);
+	}
 	// `Set` is not JSON: a cursor written by the turn pipeline carries `{}` here, and a resumed
 	// turn would crash on `writes.add`. Revive it from its array.
 	if (state.writes !== undefined) {
@@ -1152,6 +1263,7 @@ export class Sessions extends Service {
 			return this.create({
 				workMode: 'sw',
 				approval: 'manual',
+				dangerousCommands: 'ask',
 				approvalResponse: 'ask',
 				network: false,
 				sandboxMode: DEFAULT_SANDBOX_MODE,

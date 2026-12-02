@@ -3,6 +3,22 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- **Dangerous commands have a policy of their own: ask, allow, or an independent LLM review.**
+  `dangerousCommands` is a three-state setting beside `approval`; the two booleans a user might
+  expect would leave "auto-approve" and "review" simultaneously true with no defined winner, so the
+  value is `ask | allow | llm_review` and the UI is one select. `gateCall` marks the danger
+  decision with `dangerous` and carries the specific reason (`inspectDanger` returns why: an
+  unowned recursive delete, sudo, a pipe to a shell, …); `allow` turns it into a traceable
+  `dangerous-allowed` run. `llm_review` runs after `beginTraces` and before any surface: one
+  `model.complete` call with no tools and no conversation, a 10 s timeout, temperature 0 and a
+  strict `{"allow": boolean, "reason": string}` contract. Allow flips the batch, decline/
+  unavailable keeps the confirmation and appends the reviewer's reason to `gateReason`; the trace
+  gets a `danger-review` node. Only confirmations whose deciding calls are all dangerous are
+  eligible, so an `ask` rule in the same batch still reaches the user. Quiet turns skip review;
+  subagents force `dangerousCommands: 'ask'` (and the existing `never` response denies), which
+  keeps delegation fail-closed. Usage is counted in the daily totals, not the run budget. The
+  policy snapshot moves to version 3; no migration is written for old settings, sessions or
+  traces.
 - **Quiet replies are a persisted history beside the chat, not in it.** The cards existed only in
   the webview's `quietReplies` map, so a reload, a reopened panel or a window restart lost them; a
   quiet turn that finished while the view was hidden could not be recovered at all. The session now

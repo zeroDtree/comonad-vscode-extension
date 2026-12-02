@@ -2,6 +2,7 @@
 import * as assert from 'node:assert';
 import {
 	buildOrchestratorBody,
+	buildOrchestratorState,
 	buildSubagentSystemPrompt,
 	buildVerifierPrompt,
 	buildWorkerTaskPrompt,
@@ -145,6 +146,13 @@ suite('Orchestrator prompt', () => {
 			rules: planRules({ policy: { workMode: planMode ? 'plan' : canWrite ? 'sw' : 'ro', capabilities }, visible }),
 		});
 	};
+
+	test('the orchestration state carries the board and mailbox separately', () => {
+		const state = buildOrchestratorState({ board: 'T1', messages: ['a -> b: hi'] });
+		assert.match(state, /Current task graph:\nT1/);
+		assert.match(state, /Recent coordination messages:\n- a -> b: hi/);
+		assert.strictEqual(buildOrchestratorState({}), '');
+	});
 
 	test('Plan mode delegates read-only research and stops after a plan write or edit', () => {
 		const text = body({ planMode: true, canWrite: false });

@@ -2,11 +2,11 @@
 import { deletionTargetsAreOwned, type DeletionOwnership } from './deletions';
 import { sandboxAllowsWrites, type SandboxKind, type SandboxMode } from './sandbox';
 import { RM_PATTERN } from './shell';
-import type { Approval, ApprovalResponse, Capability, SessionPolicy, ToolCall, ToolSpec, WorkMode } from './types';
+import type { Approval, ApprovalResponse, Capability, DangerPolicy, SessionPolicy, ToolCall, ToolSpec, WorkMode } from './types';
 
 /**
- * Modes, capability gating, user rules, the tool approval policy and the approval response policy.
- * Pure module.
+ * Modes, capability gating, user rules, the tool approval policy, the dangerous-command policy and
+ * the approval response policy. Pure module.
  *
  * One call walks the layers in this order and leaves at the first one that stops it:
  * capability → network → user rules → tool approval policy. A confirmation then enters the approval
@@ -49,6 +49,15 @@ export const APPROVAL_LABELS: Record<Approval, string> = {
 	universal_reject: 'Reject all — reject every call no rule matched',
 };
 
+/** What happens to the danger confirmation the tool approval policy raises. */
+export const DANGER_LABELS: Record<DangerPolicy, string> = {
+	ask: 'Ask — confirm every dangerous command',
+	allow: 'Allow — run dangerous commands without asking',
+	llm_review: 'LLM review — a separate model decides; ask me when it declines',
+};
+
+export const DANGER_POLICIES: readonly DangerPolicy[] = ['ask', 'allow', 'llm_review'];
+
 export const APPROVAL_RESPONSE_LABELS: Record<ApprovalResponse, string> = {
 	ask: 'Ask — send each request to a surface; no surface means deny',
 	never: 'Never — deny every approval request without asking',
@@ -87,6 +96,11 @@ export function asApproval(value: unknown, fallback: Approval = 'manual'): Appro
 
 export function asApprovalResponse(value: unknown, fallback: ApprovalResponse = 'ask'): ApprovalResponse {
 	return typeof value === 'string' && Object.hasOwn(APPROVAL_RESPONSE_LABELS, value) ? (value as ApprovalResponse) : fallback;
+}
+
+/** A dangerous-command policy from a setting, a session or a patch: unknown values fall back. */
+export function asDangerPolicy(value: unknown, fallback: DangerPolicy = 'ask'): DangerPolicy {
+	return typeof value === 'string' && (DANGER_POLICIES as readonly string[]).includes(value) ? (value as DangerPolicy) : fallback;
 }
 
 export const PRESET_LABELS: Record<string, string> = {
@@ -340,11 +354,12 @@ export interface GateEnvironment {
 export type PolicyStage = 'capability' | 'network' | 'rules' | 'approval';
 
 /**
- * Every layer a decision trace can name. The first six are the runtime policy pipeline; `hook` and
- * `plugin` are the execution gates that can still stop an allowed call before its body runs, and
- * `authorization` is the executor refusing a call the gate never allowed.
+ * Every layer a decision trace can name. The first seven are the runtime policy pipeline, with
+ * `danger-review` between the approval policy and the response; `hook` and `plugin` are the
+ * execution gates that can still stop an allowed call before its body runs, and `authorization` is
+ * the executor refusing a call the gate never allowed.
  */
-export type PolicyLayer = PolicyStage | 'response' | 'sandbox' | 'hook' | 'plugin' | 'authorization';
+export type PolicyLayer = PolicyStage | 'response' | 'sandbox' | 'hook' | 'plugin' | 'authorization' | 'danger-review';
 
 export type PolicyDecision = 'allow' | 'ask' | 'deny' | 'no_match';
 
@@ -362,6 +377,8 @@ export interface GateResult {
 	stage: PolicyStage;
 	/** A confirmation a subagent's delegated approval must not answer. */
 	escalated?: boolean;
+	/** The tool approval policy's danger check raised this decision. */
+	dangerous?: boolean;
 	/** Every layer actually reached, in order, ending with the layer that decided. */
 	steps: PolicyStep[];
 }
@@ -380,7 +397,8 @@ const EMPTY_PATHS: ReadonlySet<string> = new Set();
  *    enforce is not granted either;
  * 2. network — a network tool needs the network access policy on;
  * 3. user rules — deny rejects, ask confirms, allow runs, checked in that order;
- * 4. tool approval policy — only for a call no rule matched.
+ * 4. tool approval policy — only for a call no rule matched; a dangerous command it raises goes
+ *    through `dangerousCommands` (ask, allow, or the independent reviewer in the graph).
  *
  * A confirmation is answered by the approval response policy; an allow runs under the sandbox mode.
  */
@@ -547,20 +565,42 @@ export function gateCall(
 	noMatch('rules', 'no user rule matched');
 
 	// 4. Tool approval policy: reached only when all three rule lists were silent.
-	const danger = (): boolean =>
-		isDangerous(
-			call,
-			tool,
-			env.created
-				? {
-						workspace: policy.workingDirectory,
-						files: env.created,
-						dirs: env.createdDirs ?? EMPTY_PATHS,
-						inside: env.deletionStaysInside,
-						scratch: env.deletionScratch,
-					}
-				: undefined,
-		);
+	const dangerWhy = inspectDanger(
+		call,
+		tool,
+		env.created
+			? {
+					workspace: policy.workingDirectory,
+					files: env.created,
+					dirs: env.createdDirs ?? EMPTY_PATHS,
+					inside: env.deletionStaysInside,
+					scratch: env.deletionScratch,
+				}
+			: undefined,
+	);
+	const dangerRun = (matchedRule: string): GateResult => ({
+		...decide(
+			'allow',
+			'approval',
+			'approval',
+			'allow',
+			matchedRule,
+			`dangerous command auto-approved by the policy (${call.name}): ${dangerWhy}`,
+		),
+		dangerous: true,
+	});
+	const dangerAsk = (matchedRule: string): GateResult => ({
+		...decide(
+			'confirm',
+			'approval',
+			'approval',
+			'ask',
+			matchedRule,
+			`dangerous command requires explicit confirmation (${call.name}): ${dangerWhy}`,
+			true,
+		),
+		dangerous: true,
+	});
 	switch (policy.approval) {
 		case 'manual':
 			return decide('confirm', 'approval', 'approval', 'ask', 'manual', 'manual approval');
@@ -580,29 +620,17 @@ export function gateCall(
 					`blacklist policy rejects ${tool.capability} calls`,
 				);
 			}
-			if (danger()) {
-				return decide(
-					'confirm',
-					'approval',
-					'approval',
-					'ask',
-					'blacklist:dangerous',
-					`dangerous command requires explicit confirmation (${call.name})`,
-					true,
-				);
+			if (dangerWhy) {
+				return policy.dangerousCommands === 'allow'
+					? dangerRun('blacklist:dangerous-allowed')
+					: dangerAsk('blacklist:dangerous');
 			}
 			return decide('allow', 'approval', 'approval', 'allow', 'blacklist:other', `blacklist policy runs ${call.name}`);
 		case 'universal_accept':
-			if (danger()) {
-				return decide(
-					'confirm',
-					'approval',
-					'approval',
-					'ask',
-					'universal_accept:dangerous',
-					`dangerous command requires explicit confirmation (${call.name})`,
-					true,
-				);
+			if (dangerWhy) {
+				return policy.dangerousCommands === 'allow'
+					? dangerRun('universal_accept:dangerous-allowed')
+					: dangerAsk('universal_accept:dangerous');
 			}
 			return decide('allow', 'approval', 'approval', 'allow', 'universal_accept', 'approval policy accepts every call');
 		case 'universal_reject':
@@ -640,16 +668,23 @@ export function gateCalls(
 	if (reject) {
 		return { ...reject, calls: results };
 	}
+	const dangerous = results.some((gate) => gate.dangerous === true);
 	const confirm = results.find((gate) => gate.decision === 'confirm');
 	if (confirm) {
 		const escalated = results.some((gate) => gate.escalated === true);
-		return escalated ? { ...confirm, escalated: true, calls: results } : { ...confirm, calls: results };
+		return {
+			...confirm,
+			...(escalated ? { escalated: true } : {}),
+			...(dangerous ? { dangerous: true } : {}),
+			calls: results,
+		};
 	}
 	return {
 		decision: 'allow',
 		reason: 'allowed by policy',
 		stage: 'approval',
 		steps: results[0]?.steps ?? [],
+		...(dangerous ? { dangerous: true } : {}),
 		calls: results,
 	};
 }
@@ -664,6 +699,8 @@ export type PolicyTrace = PolicyStep;
 export interface PolicyCallResult {
 	callId: string;
 	decision: PolicyOutcome;
+	/** The tool approval policy's danger check raised this call's decision. */
+	dangerous?: boolean;
 	traces: PolicyTrace[];
 }
 
@@ -674,6 +711,16 @@ export interface PolicyResult {
 	calls: PolicyCallResult[];
 	/** A confirmation a delegated agent's approval response must answer, never the user. */
 	escalated?: boolean;
+}
+
+/**
+ * Whether the whole confirmation set is the danger confirmation: every confirming call was raised
+ * by the danger check. A user's `ask` rule in the same batch makes the set ineligible, so the
+ * independent reviewer can never answer a rule the user wrote.
+ */
+export function dangerReviewable(result: Pick<PolicyResult, 'calls'>): boolean {
+	const confirming = result.calls.filter((call) => call.decision === 'confirm');
+	return confirming.length > 0 && confirming.every((call) => call.dangerous === true);
 }
 
 /** Everything the policy needs; it knows nothing about graphs, nodes or routes. */
@@ -734,6 +781,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
 	const calls = input.calls.map((call, index): PolicyCallResult => ({
 		callId: call.id,
 		decision: batch.calls[index]?.decision ?? batch.decision,
+		...(batch.calls[index]?.dangerous ? { dangerous: true } : {}),
 		traces: batch.calls[index]?.steps ?? batch.steps,
 	}));
 	if (delegated && batch.decision === 'confirm') {
@@ -767,7 +815,8 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
  * in the settings panel's Flow tab cannot drift from `gateCall`.
  *
  * The frames are the layers the user configures: the capability check, the user's rules, the tool
- * approval policy, and the approval response policy. The sandbox is the executor's last step.
+ * approval policy, the dangerous-command policy and the approval response policy. The sandbox is
+ * the executor's last step.
  * Every branch ends in its own `Rejected` / `Asks you` / `Runs` node directly below it; only edges
  * whose two ends are both inside a frame are written inside that frame, because mermaid pulls both
  * ends of an inner edge into the subgraph.
@@ -831,15 +880,27 @@ export function gateFlow(): string {
 		'  whitelistQ -- yes --> whitelistRun(["Runs"])',
 		'  whitelistQ -- no --> whitelistAsk(["Asks you"])',
 		'  blacklistQ -- yes --> blacklistReject(["Rejected"])',
-		'  blacklistDanger -- yes --> blacklistAsk(["Asks you"])',
 		'  blacklistDanger -- no --> blacklistRun(["Runs"])',
-		'  acceptDanger -- yes --> acceptAsk(["Asks you"])',
 		'  acceptDanger -- no --> acceptRun(["Runs"])',
 		'  rejectAll --> rejectAllNode(["Rejected"])',
 		'  manualAsk --> toAsk',
 		'  whitelistAsk --> toAsk',
-		'  blacklistAsk --> toAsk',
-		'  acceptAsk --> toAsk',
+		'',
+		'  subgraph danger["dangerous commands"]',
+		'    direction TB',
+		'    dangerWhich{{"dangerous commands policy?"}}',
+		'    llmReview["independent LLM review"]',
+		'  end',
+		'',
+		'  acceptDanger -- yes --> dangerWhich',
+		'  blacklistDanger -- yes --> dangerWhich',
+		'  dangerWhich -- ask --> dangerAsk(["Asks you"])',
+		'  dangerWhich -- allow --> dangerRun(["Runs"])',
+		'  dangerWhich -- llm_review --> llmReview',
+		'  llmReview -- allow --> reviewRun(["Runs"])',
+		'  llmReview -- decline --> reviewAsk(["Asks you"])',
+		'  llmReview -- unavailable --> reviewUnavailable(["Asks you"])',
+		'  dangerAsk --> toAsk',
 		'',
 		'  subgraph response["approval response policy"]',
 		'    direction TB',
@@ -865,43 +926,53 @@ export function gateFlow(): string {
 		'  style rules fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
 		'  style policy fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
 		'  style response fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
+		'  style danger fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
 		'  classDef reject fill:#6d2f2f,stroke:#c26060,color:#ffffff',
 		'  classDef confirm fill:#6d5620,stroke:#d5a33a,color:#ffffff',
 		'  classDef run fill:#1e5c39,stroke:#43b581,color:#ffffff',
 		'  class capReject,netReject,feasibleReject,denyReject,blacklistReject,rejectAllNode,neverReject,noResponder,verdictReject reject',
-		'  class askRuleAsk,manualAsk,whitelistAsk,blacklistAsk,acceptAsk,toAsk confirm',
-		'  class allowRun,whitelistRun,blacklistRun,acceptRun,sandbox run',
+		'  class askRuleAsk,manualAsk,whitelistAsk,dangerAsk,reviewAsk,reviewUnavailable,toAsk confirm',
+		'  class allowRun,whitelistRun,blacklistRun,acceptRun,dangerRun,reviewRun,sandbox run',
 	].join('\n');
 }
 
-const DANGEROUS_PATTERNS: RegExp[] = [
-	/\bsudo\b|\bdoas\b/,
-	/\bchmod\s+(-R\s+)?(777|a\+rwx)\b/i,
-	/\b(curl|wget)\b[^\n|]*\|\s*(ba|z|da|k)?sh\b/i,
-	/\bgit\s+push\b[^\n]*(--force\b|\s-f\b)/i,
-	/\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f)/i,
-	/\bmkfs\b|\bdd\s+[^\n]*of=\/dev\//i,
-	/\b(shutdown|reboot|halt)\b/,
-	/>\s*\/dev\/(sd|disk|nvme)/i,
-	/:\(\)\s*\{[^}]*\}\s*;?\s*:/,
-	/\bdiskutil\b[^\n]*\berase\b/i,
+/** Every pattern that makes a shell command dangerous, with the reason shown to the user and reviewer. */
+const DANGEROUS_PATTERNS: readonly { pattern: RegExp; reason: string }[] = [
+	{ pattern: /\bsudo\b|\bdoas\b/, reason: 'it escalates privileges' },
+	{ pattern: /\bchmod\s+(-R\s+)?(777|a\+rwx)\b/i, reason: 'it makes a path world-writable' },
+	{ pattern: /\b(curl|wget)\b[^\n|]*\|\s*(ba|z|da|k)?sh\b/i, reason: 'it pipes a download into a shell' },
+	{ pattern: /\bgit\s+push\b[^\n]*(--force\b|\s-f\b)/i, reason: 'it force-pushes' },
+	{ pattern: /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f)/i, reason: 'it discards git history or untracked files' },
+	{ pattern: /\bmkfs\b|\bdd\s+[^\n]*of=\/dev\//i, reason: 'it writes to a raw device' },
+	{ pattern: /\b(shutdown|reboot|halt)\b/, reason: 'it powers off or reboots the machine' },
+	{ pattern: />\s*\/dev\/(sd|disk|nvme)/i, reason: 'it writes to a raw device' },
+	{ pattern: /:\(\)\s*\{[^}]*\}\s*;?\s*:/, reason: 'it defines a fork bomb' },
+	{ pattern: /\bdiskutil\b[^\n]*\berase\b/i, reason: 'it erases a disk' },
 ];
 
 export type DeletionContext = DeletionOwnership;
 
-/** Flags shell commands that deserve an explicit prompt even when the policy auto-approves. */
-export function isDangerous(call: ToolCall, tool: ToolSpec | undefined, deletion?: DeletionContext): boolean {
+/**
+ * Why this shell call deserves an explicit answer, or `undefined` when it does not. The reason
+ * travels to the approval dialog and to the independent reviewer, so both can explain the flag.
+ */
+export function inspectDanger(call: ToolCall, tool: ToolSpec | undefined, deletion?: DeletionContext): string | undefined {
 	if (!isShellCapability(tool?.capability)) {
-		return false;
+		return undefined;
 	}
 	const command = callTarget(call, tool);
 	// The test shell writes only its scratch and a private temp tree: its sandbox already answers the
 	// deletion question, so an rm there is never a reason to stop. A workspace-writable shell still
 	// asks unless every operand lands under a tree this session owns or made.
 	if (tool?.capability !== 'shell_test' && RM_PATTERN.test(command) && !(deletion && deletionTargetsAreOwned(command, deletion))) {
-		return true;
+		return "it deletes paths outside the session's own files";
 	}
-	return DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
+	return DANGEROUS_PATTERNS.find(({ pattern }) => pattern.test(command))?.reason;
+}
+
+/** Flags shell commands that deserve an explicit prompt even when the policy auto-approves. */
+export function isDangerous(call: ToolCall, tool: ToolSpec | undefined, deletion?: DeletionContext): boolean {
+	return inspectDanger(call, tool, deletion) !== undefined;
 }
 
 export function suggestAllowRule(call: ToolCall, tool: ToolSpec | undefined): string {

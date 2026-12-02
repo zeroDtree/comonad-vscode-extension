@@ -1,7 +1,9 @@
 # 上下文
 
 一次请求携带的不只是对话：还有系统提示与本轮可用工具的定义。它们都从模型的窗口里扣，所以 128K
-模型并不等于 128K 聊天。
+模型并不等于 128K 聊天。system prompt 在轮次之间保持稳定；每轮状态（mode、todos、task board
+和本轮 picks）作为一条 model-only runtime 消息排在用户 prompt 之前，因此它变化时不会让已缓存的
+前缀失效。
 
 ## 窗口
 
@@ -19,9 +21,10 @@
 - 上一次请求的实际 prompt 大小与占比。
 
 输入框上方的状态行显示同样的占比，例如
-`15.7M tokens · $0.000 · cache 8M (51%) · turn 5 · context 80% · 204K/256K`。数字会按 K/M/G
-自动缩放；`cache` 是累计命中 provider prompt cache 的输入量及其占全部输入的比例；provider
-不报告缓存统计时整段省略，而不是显示为 `0 (0%)`。
+`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5 · context 80% · 204K/256K`。数字会按
+K/M/G 自动缩放；`cache` 是累计命中 provider prompt cache 的输入量及其占全部输入的比例，`last` 是
+最近一次主对话请求的同一比例。summary/compaction 请求在 `/cost` 中单独列出，不会拉低主对话的
+cache 比例；provider 不报告缓存统计时整段省略，而不是显示为 `0 (0%)`。
 
 provider 尚未测量该聊天时，context 一段是本地估算，带 `~` 标记，例如
 `turn 0 · context ~27% · ~69K/256K`；首个完成的往返会替换为 provider 的精确计数。provider

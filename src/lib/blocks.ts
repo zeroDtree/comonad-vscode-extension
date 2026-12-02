@@ -12,10 +12,9 @@ export const COMONAD_BLOCK = {
 	tools: 'comonad-tools',
 	instructions: 'comonad-instructions',
 	memory: 'comonad-memory',
-	todos: 'comonad-todos',
 	skills: 'comonad-skills',
 	orchestrator: 'comonad-orchestrator',
-	context: 'comonad-context',
+	runtime: 'comonad-runtime',
 } as const;
 
 export type ComonadBlockId = (typeof COMONAD_BLOCK)[keyof typeof COMONAD_BLOCK];
@@ -26,10 +25,9 @@ export const COMONAD_BLOCKS: readonly { id: ComonadBlockId; name: string }[] = [
 	{ id: COMONAD_BLOCK.tools, name: 'Tools' },
 	{ id: COMONAD_BLOCK.instructions, name: 'Instructions' },
 	{ id: COMONAD_BLOCK.memory, name: 'Memory' },
-	{ id: COMONAD_BLOCK.todos, name: 'Todos' },
 	{ id: COMONAD_BLOCK.skills, name: 'Skills' },
 	{ id: COMONAD_BLOCK.orchestrator, name: 'Orchestration' },
-	{ id: COMONAD_BLOCK.context, name: 'Context' },
+	{ id: COMONAD_BLOCK.runtime, name: 'Runtime' },
 ];
 
 /**
@@ -43,10 +41,9 @@ export const DEFAULT_BLOCK_PREFIX: Record<ComonadBlockId, string> = {
 		'Inspect the workspace with the provided tools before editing. Call a tool by name with JSON arguments; never write a tool call into your reply as text.',
 	[COMONAD_BLOCK.instructions]: 'Project instructions:',
 	[COMONAD_BLOCK.memory]: 'Memory from earlier sessions:',
-	[COMONAD_BLOCK.todos]: 'Current todo list:',
 	[COMONAD_BLOCK.skills]: 'Skills (load one with the skill tool before following it):',
 	[COMONAD_BLOCK.orchestrator]: 'You are the Orchestrator: answer directly when the work is trivial; otherwise plan, delegate, verify, and deliver.',
-	[COMONAD_BLOCK.context]: 'Context:',
+	[COMONAD_BLOCK.runtime]: 'Runtime state for this turn (not a new request; use it as context):',
 };
 
 /** What a turn says when the policy, the mode or a silent generation offers no tools. */
@@ -64,6 +61,8 @@ export interface PromptBlock {
 	/** The dynamic part generated for this turn; omitted when only `text` is known. */
 	body?: string;
 	text: string;
+	/** Where it travels: the stable system prefix or the turn's model-only runtime message. */
+	placement?: 'system' | 'runtime';
 }
 
 /** Joins a block's static prefix and its generated body. Both are trimmed independently. */

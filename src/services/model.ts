@@ -125,7 +125,7 @@ export interface CompleteCall {
 	system: string;
 	prompt: string;
 	ctx: InvocationContext;
-	options?: { reasoningEffort?: string; maxTokens?: number };
+	options?: { reasoningEffort?: string; maxTokens?: number; temperature?: number };
 	timeoutMs?: number;
 	rejectReasoningOnly?: boolean;
 	onUsage?(usage: UsageRecord): void;

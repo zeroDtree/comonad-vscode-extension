@@ -29,14 +29,16 @@ A node is one layer's decision:
 | `node_id` | Unique node id |
 | `parent_id` | The node before it; `null` at the root |
 | `call_id` | The audit call id (a UUID; not the provider's call id) |
-| `layer` | `capability`, `network`, `rules`, `approval`, `response`, `sandbox`, `hook` or `plugin` |
+| `layer` | `capability`, `network`, `rules`, `approval`, `danger-review`, `response`, `sandbox`, `hook` or `plugin` |
 | `decision` | `allow`, `ask`, `deny` or `no_match` |
 | `matched_rule` | The matching user rule or policy entry, or `""` |
 | `policy_revision` | The effective policy used for this decision |
 | `reason` | A short human-readable explanation |
 
 Only layers that were actually reached appear. A deny rule ends the chain at `rules`; a capability
-failure ends it at `capability`; an allow rule never produces an `approval` node.
+failure ends it at `capability`; an allow rule never produces an `approval` node. A dangerous
+confirmation answered by the independent LLM gets a `danger-review` node before the approval
+response (or instead of it, when the reviewer allows).
 
 ## Terminal events
 
@@ -88,7 +90,8 @@ requires.
 The revision is a short SHA-256 of the effective policy:
 
 - work mode, the effective capability set and a delegated tool allowlist;
-- network access, tool approval policy, approval response policy and sandbox mode;
+- network access, tool approval policy, dangerous-command policy, approval response policy and
+  sandbox mode;
 - the three user-rule lists, in their effective order;
 - the deny-read paths, sorted.
 

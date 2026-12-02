@@ -80,7 +80,13 @@ async function runChat(
 	let outputTokens: number | undefined;
 	let stopReason: string | null | undefined;
 
-	const body = chatBody(provider, request);
+	const body = chatBody(provider, {
+		model: request.model,
+		messages: request.messages,
+		tools: request.tools,
+		options: request.options,
+		ctx: request.ctx,
+	});
 	const response = await transport.send(chatRequest(provider, request.ctx, body));
 	if (response.status < 200 || response.status >= 300) {
 		const detail = await response.text();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { capabilitiesOf, ruleText, type PolicyDecision, type PolicyLayer, type RuleSet } from './policy';
-import type { Approval, ApprovalResponse, Capability, SandboxMode, SessionPolicy, WorkMode } from './types';
+import type { Approval, ApprovalResponse, Capability, DangerPolicy, SandboxMode, SessionPolicy, WorkMode } from './types';
 
 /**
  * Decision-trace records. A tool call walks the policy layers once; every node is an immutable
@@ -12,13 +12,15 @@ import type { Approval, ApprovalResponse, Capability, SandboxMode, SessionPolicy
 
 /** The effective policy a revision names. Stored once per revision, beside the nodes. */
 export interface PolicySnapshot {
-	version: 2;
+	version: 3;
 	workMode: WorkMode;
 	/** The effective set, not merely the mode: a delegated agent carries a subset. */
 	capabilities: Capability[];
 	/** A delegated agent's tool allowlist; absent when every visible tool is allowed. */
 	tools?: string[];
 	approval: Approval;
+	/** What a dangerous command confirmation becomes when the approval policy raises one. */
+	dangerousCommands: DangerPolicy;
 	approvalResponse: ApprovalResponse;
 	network: boolean;
 	sandboxMode: SandboxMode;
@@ -114,16 +116,17 @@ export interface DecisionView {
 export function policySnapshot(
 	policy: Pick<
 		SessionPolicy,
-		'workMode' | 'capabilities' | 'tools' | 'approval' | 'approvalResponse' | 'network' | 'sandboxMode' | 'denyReadPaths'
+		'workMode' | 'capabilities' | 'tools' | 'approval' | 'dangerousCommands' | 'approvalResponse' | 'network' | 'sandboxMode' | 'denyReadPaths'
 	>,
 	rules: RuleSet,
 ): PolicySnapshot {
 	return {
-		version: 2,
+		version: 3,
 		workMode: policy.workMode,
 		capabilities: [...capabilitiesOf(policy)].sort(),
 		...(policy.tools ? { tools: [...policy.tools].sort() } : {}),
 		approval: policy.approval,
+		dangerousCommands: policy.dangerousCommands,
 		approvalResponse: policy.approvalResponse,
 		network: policy.network,
 		sandboxMode: policy.sandboxMode,

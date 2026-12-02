@@ -725,7 +725,7 @@
 	/** The routing pair: provider first, then its models; "Chat's own model" is the empty first. */
 	function fillRoutes() {
 		const models = (state && state.models) || [];
-		for (const key of ['compaction', 'softRoute', 'hook']) {
+		for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 			const provNode = $('route-' + key + '-provider');
 			const node = $('route-' + key);
 			if (!node) {
@@ -799,6 +799,7 @@
 		const config = state.config;
 		fillSelect($('mode'), state.labels.modes, config.mode);
 		fillSelect($('approval'), state.labels.approvals, config.approval);
+		fillSelect($('dangerous-commands'), state.labels.dangerous, config.dangerousCommands);
 		fillSelect($('approval-response'), state.labels.approvalResponses, config.approvalResponse);
 		fillSelect($('sandbox-mode'), state.labels.sandboxes, config.sandboxMode);
 		fillSelect($('display'), state.labels.displays, config.displayForm);
@@ -1041,7 +1042,7 @@
 
 	$('model-refresh').addEventListener('click', () => post({ type: 'refresh' }));
 	wirePair('model-provider', 'model', true);
-	for (const routeKey of ['compaction', 'softRoute', 'hook']) {
+	for (const routeKey of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 		wirePair('route-' + routeKey + '-provider', 'route-' + routeKey, false);
 	}
 	$('pr-refresh').addEventListener('click', () => {
@@ -1510,6 +1511,7 @@
 				compaction: $('route-compaction').value,
 				softRoute: $('route-softRoute').value,
 				hook: $('route-hook').value,
+				dangerReview: $('route-dangerReview').value,
 			},
 			scope: activeScope,
 		}),
@@ -2002,7 +2004,12 @@
 		name.type = 'button';
 		name.className = 'pr-name';
 		name.textContent = row.name;
-		name.title = group === 'comonad' ? 'View or edit the static prefix' : 'View this tool definition';
+		name.title =
+			group === 'comonad'
+				? row.placement === 'runtime'
+					? 'Sent as a model-only message before the user prompt, not in the system prompt'
+					: 'View or edit the static prefix'
+				: 'View this tool definition';
 		// The whole card opens the row's sheet; the switch and the move buttons keep their own jobs.
 		line.addEventListener('click', (event) => {
 			if (event.target.closest('.switch, .pr-controls')) {
@@ -2015,7 +2022,7 @@
 		note.className = 'pr-note';
 		note.textContent =
 			group === 'comonad'
-				? (row.tokens || 0) + ' tokens'
+				? (row.placement === 'runtime' ? 'runtime · ' : '') + (row.tokens || 0) + ' tokens'
 				: (row.enabled === false ? 'off · ' : '') + (row.visible ? row.capability : row.reason || 'not offered') + ' · ' + row.tokens + ' tokens';
 
 		const controls = document.createElement('div');

@@ -134,6 +134,21 @@ export interface OrchestratorBodyInput {
 }
 
 /** The dynamic body of the Orchestration prompt block; the editable prefix is in `blocks.ts`. */
+export interface OrchestratorStateInput {
+	board?: string;
+	messages?: readonly string[];
+}
+
+/** The dynamic state of the Orchestration block: the board and recent mailbox traffic. */
+export function buildOrchestratorState(input: OrchestratorStateInput): string {
+	return [
+		input.board ? `Current task graph:\n${input.board}` : '',
+		input.messages?.length ? `Recent coordination messages:\n${input.messages.map((message) => `- ${message}`).join('\n')}` : '',
+	]
+		.filter(Boolean)
+		.join('\n\n');
+}
+
 export function buildOrchestratorBody(input: OrchestratorBodyInput): string {
 	const { rules } = input;
 	const agent = 'You are the Orchestrator: the user-facing agent and the only one that delegates.';

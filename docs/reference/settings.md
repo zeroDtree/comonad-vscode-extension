@@ -37,7 +37,7 @@ JSON files hold the same names.
 | --- | --- | --- |
 | `model` | `auto` | `auto` for the first effective provider, a provider id for its default model, or `provider:model` for a model that provider lists. With no providers, `auto` is not runnable |
 | `providers` | `{}` | One complete provider per entry: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. OpenCode Go adds with its console origin `https://opencode.ai` and reads `OPENCODE_API_KEY`. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. See [Chat](/guide/chat) |
-| `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook}`, each a `provider[:model]` id). Absent uses the chat's own model |
+| `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook, dangerReview}`, each a `provider[:model]` id). Absent uses the chat's own model |
 | `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), `low`, `medium`, `high` or `max`; the provider's `topEffort` caps it |
 
 Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
@@ -83,6 +83,7 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | --- | --- | --- |
 | `mode` | `sw` | Work mode: `chat`, `ro`, `sw`, `aw` or `plan`. The mode is a hard ceiling: the effective capability set can only narrow it |
 | `approval` | `manual` | Tool approval policy: `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
+| `dangerousCommands` | `ask` | What a dangerous-command confirmation becomes: `ask` shows it, `allow` runs it, `llm_review` asks a separate one-shot LLM and falls back to you when that model declines or cannot answer |
 | `approvalResponse` | `ask` | Approval response policy: `ask` sends the request to a surface and fails closed; `never` denies without asking |
 | `network` | `false` | Network access policy: network tools and network inside the shell sandbox; loopback stays available |
 | `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read` (Workspace read), `read-only` (Read only), `workspace-write` (Workspace write), `danger-full-access` (No sandbox) |

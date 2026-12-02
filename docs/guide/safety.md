@@ -1,6 +1,6 @@
 # Safety
 
-Six layers decide whether a tool call runs, in order. The first layer to stop a call ends it; a
+Seven layers decide whether a tool call runs, in order. The first layer to stop a call ends it; a
 call that reaches the end runs inside the configured sandbox.
 
 ```mermaid
@@ -13,8 +13,14 @@ flowchart TB
   Rule -->|allow| Sandbox["Sandbox mode"]
   Rule -->|no match| Approval{"Tool approval policy"}
   Approval -->|reject| Reject
-  Approval -->|ask| Response
+  Approval -->|"ask, dangerous"| Danger{"Dangerous commands policy"}
+  Approval -->|"ask, other"| Response
   Approval -->|run| Sandbox
+  Danger -->|ask| Response
+  Danger -->|allow| Sandbox
+  Danger -->|llm_review| Review["Independent LLM review"]
+  Review -->|allowed| Sandbox
+  Review -->|declined| Response
   Response -->|deny| Reject
   Response -->|allow| Sandbox
 ```
@@ -25,6 +31,7 @@ flowchart TB
 | Network access policy | `comonad.network` | `on`, `off` |
 | User rules | `comonad.permissions` | `deny`, `ask`, `allow` lists |
 | Tool approval policy | `comonad.approval` | `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
+| Dangerous commands | `comonad.dangerousCommands` | `ask`, `allow`, `llm_review` |
 | Approval response policy | `comonad.approvalResponse` | `ask`, `never` |
 | Sandbox mode | `comonad.sandboxMode` | `workspace-read`, `read-only`, `workspace-write`, `danger-full-access` |
 
@@ -88,6 +95,13 @@ three lists matched. This means an allow rule runs even under `universal_reject`
 The whitelist and blacklist are fixed capability sets; use the user rules to name individual tools
 or arguments.
 
+A dangerous command raises a confirmation the approval policy would otherwise answer itself. The
+**Dangerous commands** setting decides what happens to that confirmation: `ask` (default) shows it,
+`allow` runs it, and `llm_review` sends the command to a separate one-shot LLM first. The reviewer is
+only an accelerator: it can allow the command, but when it declines or cannot answer, the normal
+approval request still reaches you. It never overrides a hard denial, a user `ask` rule or the
+sandbox, and a subagent never inherits it — its dangerous commands stay `ask` and are denied.
+
 ## 5. Approval response policy
 
 - `ask` sends each confirmation to a responder — the chat panel, the chat participant, or the
@@ -147,7 +161,7 @@ the integrated result. The fourteen built-in roles are leaf workers. A child nev
 `task_graph`, `delegate`, `task_status`, `resume` or the old `agent` tool, and `spawnAgent` refuses a
 spawn from a child.
 
-A subagent runs the same six layers with its **own effective policy**, built when the delegation
+A subagent runs the same seven layers with its **own effective policy**, built when the delegation
 starts. It can only narrow the parent:
 
 | Policy | What the child gets |
@@ -156,6 +170,7 @@ starts. It can only narrow the parent:
 | Network | parent switch AND the role's default; a task may turn it off, never on |
 | User rules | all ancestor rules; `deny` > `ask` > `allow` |
 | Tool approval | the parent's approval policy |
+| Dangerous commands | fixed `ask`, so the fixed response below denies them |
 | Approval response | fixed `never` |
 | Sandbox | the stricter of the parent sandbox and the delegation's ceiling |
 
@@ -218,13 +233,28 @@ tasks have no timeout.
 
 ## Dangerous commands
 
-Commands shaped like `sudo`, `curl | sh`, `git push --force` and similar still prompt when the
-approval policy would otherwise run them (`universal_accept`, or `blacklist_reject` for a
-non-blacklisted capability). `manual` asks every call anyway. `whitelist_accept` runs a dangerous
-call when its capability is whitelisted — the OS-enforced read-only range is what the whitelist
-trusts; use a `deny` or `ask` rule to stop a specific shape. A user `allow` rule is consent. `rm` is
-the exception the agent may answer for itself: deleting its own work never asks, recursively or
-otherwise.
+Commands shaped like `sudo`, `curl | sh`, `git push --force` and similar still surface a
+confirmation when the approval policy would otherwise run them (`universal_accept`, or
+`blacklist_reject` for a non-blacklisted capability). `manual` asks every call anyway.
+`whitelist_accept` runs a dangerous call when its capability is whitelisted — the OS-enforced
+read-only range is what the whitelist trusts; use a `deny` or `ask` rule to stop a specific shape. A
+user `allow` rule is consent. `rm` is the exception the agent may answer for itself: deleting its own
+work never asks, recursively or otherwise.
+
+`comonad.dangerousCommands` decides how that confirmation is answered:
+
+- `ask` — show it (the default);
+- `allow` — run the command without asking;
+- `llm_review` — ask a separate, one-shot LLM. It sees the command, the workspace, the mode, the
+  sandbox and why the gate flagged it — never the conversation — and answers
+  `{"allow": true|false, "reason": "…"}`. An allow runs the command; a decline, a timeout, a
+  malformed answer or a model error falls back to the user. With `approvalResponse: never` that
+  fallback is a denial, not a prompt. The command and a few policy facts are sent to the review
+  model, which `comonad.modelRoutes.dangerReview` selects (the chat's own model when unset).
+
+The setting only reaches the danger check: `manual`, `whitelist_accept` and `universal_reject` keep
+their behaviour, and `blacklist_reject` still rejects a blacklisted capability before the danger
+check runs.
 
 A target is the session's own when it is a file the session wrote, lies under a directory the
 session created (the whole subtree), or lies under a tree only the session can write — the test

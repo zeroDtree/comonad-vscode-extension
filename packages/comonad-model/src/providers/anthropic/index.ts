@@ -15,9 +15,9 @@ export const anthropicProvider: ProviderDefinition = {
 	defaults: {
 		baseURL: 'https://api.anthropic.com',
 		auth: { kind: 'header', name: 'x-api-key' },
-		headers: { 'anthropic-version': '2023-06-01' },
+		headers: { 'anthropic-version': '2026-10-21' },
 		// The effort ladder runs low…max on this wire.
-		options: { topEffort: 'max' },
+		options: { topEffort: 'max', promptCaching: 'auto', promptCacheTtl: '5m' },
 	},
 	modelCatalog: [
 		{

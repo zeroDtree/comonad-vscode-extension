@@ -28,6 +28,7 @@ const call = (name: string, args: Record<string, unknown> = {}): ToolCall => ({ 
 const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 	workMode: 'aw',
 	approval: 'manual',
+	dangerousCommands: 'ask',
 	approvalResponse: 'ask',
 	network: false,
 	sandboxMode: 'workspace-write',
@@ -48,6 +49,7 @@ suite('Policy revision', () => {
 		const changed: PolicySnapshot[] = [
 			policySnapshot(policy({ workMode: 'sw' }), parseRules({})),
 			policySnapshot(policy({ approval: 'universal_accept' }), parseRules({})),
+			policySnapshot(policy({ dangerousCommands: 'allow' }), parseRules({})),
 			policySnapshot(policy({ approvalResponse: 'never' }), parseRules({})),
 			policySnapshot(policy({ network: true }), parseRules({})),
 			policySnapshot(policy({ sandboxMode: 'read-only' }), parseRules({})),

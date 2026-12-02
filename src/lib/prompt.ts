@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { referenceKey } from './reference-format';
 import { TOKENS_PADDING, countRaw, estimateAttachments, estimateMessages, suffixTokens } from './tokens';
-import type { AttachmentPart, Message, ModelContext } from './types';
+import type { AttachmentPart, Message, ModelContext, RuntimeSnapshot } from './types';
 
 /** How much of the recorded transcript is sent back to the model. Pure module. */
 export type ContextForm = 'rendered' | 'token' | 'raw';
@@ -29,6 +29,8 @@ export function applyContextForm(transcript: Message[], form: ContextForm, toolL
 				reasoning: message.reasoning,
 				attachments: message.attachments,
 				referenceSpans: message.referenceSpans,
+				// The runtime overlay is keyed by the prompt's timestamp, so it must survive this form.
+				at: message.at,
 			}) as Message);
 	}
 	if (form === 'raw') {
@@ -54,11 +56,23 @@ export function buildModelHistory(
 	transcript: readonly Message[],
 	modelContext: ModelContext | undefined,
 	form: ContextForm,
+	runtime: readonly RuntimeSnapshot[] = [],
 	toolLimit = TOOL_LIMIT,
 ): Message[] {
 	const from = Math.max(0, Math.min(modelContext?.covers ?? 0, transcript.length));
 	const tail = applyContextForm(transcript.slice(from) as Message[], form, toolLimit);
-	return modelContext?.summary ? [modelSummaryMessage(modelContext.summary), ...tail] : tail;
+	const byAt = new Map(runtime.map((entry) => [entry.at, entry.text]));
+	const history: Message[] = [];
+	for (const message of tail) {
+		if (message.role === 'user' && typeof message.at === 'number') {
+			const text = byAt.get(message.at);
+			if (text) {
+				history.push({ role: 'user', content: text, at: message.at });
+			}
+		}
+		history.push(message);
+	}
+	return modelContext?.summary ? [modelSummaryMessage(modelContext.summary), ...history] : history;
 }
 
 /** A stable projection of a transcript prefix: edits change it, ordinary appends do not. */

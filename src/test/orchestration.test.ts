@@ -1143,7 +1143,9 @@ suite('Context compaction', () => {
 			assert.ok(
 				kernel.ctx.sessions.active()!.transcript.some((message) => message.role === 'user' && message.content === 'new prompt'),
 			);
-			assert.strictEqual(kernel.ctx.sessions.active()!.usage.requests, 2, 'the summary and the answer are both charged');
+			const usage = kernel.ctx.sessions.active()!.usage;
+			assert.strictEqual(usage.requests, 1, 'the answer is the main request');
+			assert.strictEqual(usage.summary?.requests, 1, 'the summary is charged separately');
 		} finally {
 			await kernel.dispose();
 		}

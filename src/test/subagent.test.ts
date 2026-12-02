@@ -19,6 +19,7 @@ const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 	capabilities: ['ro', 'rw', 'shell_ro', 'shell_test', 'shell_rw'],
 	rules: rules(),
 	approval: 'universal_accept',
+	dangerousCommands: 'ask',
 	approvalResponse: 'ask',
 	network: true,
 	sandboxMode: 'workspace-write',
@@ -81,6 +82,7 @@ suite('Subagent policy algebra', () => {
 		assert.strictEqual(child.network, false, 'the delegation turned network off');
 		assert.strictEqual(child.sandboxMode, 'read-only');
 		assert.strictEqual(child.approval, 'blacklist_reject');
+		assert.strictEqual(child.dangerousCommands, 'ask', 'a child never auto-approves or reviews dangerous commands');
 		assert.strictEqual(child.approvalResponse, 'never', 'a child can never ask');
 		assert.strictEqual(child.model, 'child-model');
 		assert.deepStrictEqual(child.tools, ['read_file', 'write_file']);
@@ -99,6 +101,13 @@ suite('Subagent policy algebra', () => {
 		assert.strictEqual(child.approval, 'universal_accept', 'the parent approval is inherited');
 		assert.strictEqual(child.approvalResponse, 'never');
 		assert.strictEqual(child.network, false, 'a delegation cannot turn network on for a child');
+	});
+
+	test('a child never inherits an auto-approval or review policy for dangerous commands', () => {
+		for (const dangerousCommands of ['allow', 'llm_review'] as const) {
+			const child = buildSubagentPolicy(policy({ dangerousCommands }), {}, ['run_shell_readonly']);
+			assert.strictEqual(child.dangerousCommands, 'ask', dangerousCommands);
+		}
 	});
 
 	test('tightening narrows tools and is idempotent under a looser parent', () => {

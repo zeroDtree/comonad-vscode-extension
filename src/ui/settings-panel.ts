@@ -13,6 +13,7 @@ import {
 	APPROVAL_LABELS,
 	APPROVAL_RESPONSE_LABELS,
 	capabilityAllowed,
+	DANGER_LABELS,
 	gateFlow,
 	MODE_LABELS,
 	parseRule,
@@ -295,6 +296,7 @@ export function settingsPanel(ctx: Context): void {
 			config: {
 				mode: config.mode,
 				approval: config.approval,
+				dangerousCommands: config.dangerousCommands,
 				approvalResponse: config.approvalResponse,
 				network: config.network,
 				sandboxMode: config.sandboxMode,
@@ -358,6 +360,7 @@ export function settingsPanel(ctx: Context): void {
 			labels: {
 				modes: MODE_LABELS,
 				approvals: APPROVAL_LABELS,
+				dangerous: DANGER_LABELS,
 				approvalResponses: APPROVAL_RESPONSE_LABELS,
 				sandboxes: SANDBOX_LABELS,
 				displays: DISPLAY_LABELS,
@@ -436,6 +439,7 @@ export function settingsPanel(ctx: Context): void {
 				body: block?.body ?? '',
 				text: block?.text ?? '',
 				tokens: block ? estimateTokens(block.text) : 0,
+				placement: block?.placement ?? 'system',
 				enabled,
 				order,
 			};
@@ -484,6 +488,7 @@ export function settingsPanel(ctx: Context): void {
 							title: session.title,
 							mode: MODE_LABELS[policy.workMode] ?? policy.workMode,
 							approval: APPROVAL_LABELS[policy.approval] ?? policy.approval,
+							dangerous: DANGER_LABELS[policy.dangerousCommands] ?? policy.dangerousCommands,
 							approvalResponse: APPROVAL_RESPONSE_LABELS[policy.approvalResponse] ?? policy.approvalResponse,
 							sandbox: SANDBOX_LABELS[policy.sandboxMode] ?? policy.sandboxMode,
 						}
@@ -602,7 +607,7 @@ export function settingsPanel(ctx: Context): void {
 					const routes = (message.routes ?? {}) as Record<string, unknown>;
 					const known = new Set(providersOf(ctx.settings.get()).map((entry) => entry.id));
 					const clean: Record<string, string> = {};
-					for (const key of ['compaction', 'softRoute', 'hook'] as const) {
+					for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview'] as const) {
 						const value = routes[key];
 						if (typeof value !== 'string' || !value.trim()) {
 							continue;
@@ -1444,6 +1449,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
           <select id="route-hook" class="control"></select>
         </div>
         <div class="row">
+          <label class="route-label" for="route-dangerReview-provider">Danger review (LLM)</label>
+          <select id="route-dangerReview-provider" class="control"></select>
+          <select id="route-dangerReview" class="control"></select>
+        </div>
+        <div class="row">
           <button class="secondary" id="routes-save" type="button">Save routing</button>
         </div>
       </div>
@@ -1510,6 +1520,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="approval">Tool approval policy</label>
         <p class="hint">Applied only when no user rule matched. It decides which calls run, which ask, and which are rejected.</p>
         <select id="approval" class="control" data-key="approval"></select>
+      </div>
+      <div class="field">
+        <label for="dangerous-commands">Dangerous commands</label>
+        <p class="hint">Only reached when the tool approval policy would otherwise ask about a command it flags as dangerous. <code>ask</code> confirms with you; <code>allow</code> runs it; <code>llm_review</code> asks a separate one-shot LLM first and comes to you only when it declines or cannot answer. User rules, hard denials and the sandbox are unchanged. With <code>llm_review</code>, the command and a few policy facts are sent to the LLM review model (Models → Routing → Danger review; the chat's model when unset).</p>
+        <select id="dangerous-commands" class="control" data-key="dangerousCommands"></select>
       </div>
     </div>
     <h2 class="group-title">5 · Approval response</h2>

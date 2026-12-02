@@ -13,7 +13,7 @@ const NEVER_ABORT = new AbortController().signal;
 export function makeCtx(
 	conversationId: string,
 	turn: number | string,
-	kind: 'chat' | 'compaction' | 'soft-route' | 'hook',
+	kind: 'chat' | 'compaction' | 'soft-route' | 'hook' | 'danger-review',
 	signal?: AbortSignal,
 	attributes: Record<string, string | number | boolean> = {},
 ): InvocationContext {

@@ -128,7 +128,9 @@ export function buildSubagentPolicy(
 		rules: cloneRules(parent.rules ?? emptyRules()),
 		tools: tools === undefined ? undefined : [...tools],
 		approval: constraints.approval ?? parent.approval,
-		// A delegated agent has nobody to ask: every confirmation is a denial.
+		// A delegated agent has nobody to ask: every confirmation is a denial. A dangerous command
+		// therefore stays `ask` even when the parent auto-approves or reviews it, and fails closed.
+		dangerousCommands: 'ask',
 		approvalResponse: 'never',
 		network: parent.network && constraints.network !== false,
 		sandboxMode: constraints.sandboxMode ? meetSandboxMode(parent.sandboxMode, constraints.sandboxMode) : parent.sandboxMode,

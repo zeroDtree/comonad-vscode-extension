@@ -11,6 +11,7 @@ import { auditPlugin } from './services/audit';
 import { catalogPlugin } from './services/catalog';
 import { checkpointsPlugin } from './services/checkpoints';
 import { commandsPlugin } from './services/commands';
+import { dangerReviewPlugin } from './services/danger-review';
 import { decisionsPlugin } from './services/decisions';
 import { graphPlugin } from './services/graph';
 import { hooksPlugin } from './services/hooks';
@@ -89,6 +90,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	hooks: hooksPlugin,
 	mcp: mcpPlugin,
 	approval: approvalPlugin,
+	dangerReview: dangerReviewPlugin,
 	commands: commandsPlugin,
 	graph: graphPlugin,
 	mailbox: mailboxPlugin,
@@ -153,6 +155,7 @@ export const ROWS: PluginRow[] = [
 	{ id: 'hooks', group: 'kernel' },
 	{ id: 'mcp', group: 'kernel' },
 	{ id: 'approval', group: 'kernel' },
+	{ id: 'dangerReview', group: 'kernel' },
 	{ id: 'commands', group: 'kernel' },
 	// The graph engine: the agent's loop is compiled by this plugin from the editable Mermaid source.
 	{ id: 'graph', group: 'kernel' },

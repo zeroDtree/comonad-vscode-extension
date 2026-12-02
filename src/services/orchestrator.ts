@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
 import { BUILTIN_ROLE_BY_ID, effectiveCapabilities, roleRisk, type AgentRole } from '../lib/agents';
-import { buildOrchestratorBody } from '../lib/agent-prompts';
+import { buildOrchestratorBody, buildOrchestratorState } from '../lib/agent-prompts';
 import type { BudgetReport } from '../lib/budget';
 import { KeyedMutex } from '../lib/locks';
 import { labelOf } from '../lib/mailbox';
@@ -446,13 +446,19 @@ export class Orchestrator extends Service {
 
 	/** The dynamic body of the Orchestration prompt block. */
 	prompt(session: Session, rules: PlanRules): string {
-		const graph = session.taskGraph;
-		const messages = this.messages(session.id);
 		return buildOrchestratorBody({
 			roles: [...this.roles().values()],
 			rules,
+		});
+	}
+
+	/** The turn-scoped state of the Orchestration block: the board and recent mailbox traffic. */
+	state(session: Session): string {
+		const graph = session.taskGraph;
+		const messages = this.messages(session.id);
+		return buildOrchestratorState({
 			...(graph ? { board: formatBoard(boardOf(graph, messages)) } : {}),
-			messages: messages.map((message) => `${message.from} -> ${message.to}: ${message.text}`),
+			...(messages.length ? { messages: messages.map((message) => `${message.from} -> ${message.to}: ${message.text}`) } : {}),
 		});
 	}
 
