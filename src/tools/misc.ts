@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'cordis';
+import { basename, dirname } from 'node:path';
 import { abortable } from '../lib/cancel';
 import { appendMemory, memoryDir, readMemory } from '../lib/instructions';
+import {
+	formatSkill,
+	formatSkillList,
+	formatSkillSearch,
+	listResources,
+	modelSkills,
+	previewDescription,
+	type Skill,
+} from '../lib/skills';
 import { objectSchema } from '../lib/types';
 import { toolset } from '../services/tools';
 
@@ -43,23 +53,98 @@ export const askTools = toolset([
 export function skillTools(ctx: Context): void {
 	ctx.tools.register({
 		name: 'skill',
-		description: 'Load the full instructions of a skill by name. Call this before following a skill.',
+		description:
+			'List, search or load an Agent Skill. With no argument it lists every skill the model may use; ' +
+			'with `query` it searches names and descriptions; with `name` it loads one skill and returns its ' +
+			'full instructions, its resource manifest and its hash. The user runs a skill by mentioning $name ' +
+			'in their message; this tool is the model-side load. Load a skill before following it.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,
-		parameters: objectSchema({ name: { type: 'string' } }, ['name']),
-		async execute(args) {
-			const { name } = args as { name: string };
-			const skill = ctx.catalog.skill(name);
-			if (!skill) {
-				const available = ctx.catalog.skills.map((item) => item.name).join(', ') || '(none)';
-				return `Error: unknown skill ${name}. Available: ${available}`;
+		parameters: objectSchema({
+			name: {
+				type: 'string',
+				description: 'The skill to load: the canonical `source:name` id, or a bare name that is unique across sources.',
+			},
+			query: { type: 'string', description: 'Case-insensitive text searched in skill names and descriptions.' },
+		}),
+		async execute(args, toolCtx) {
+			const { name, query } = (args ?? {}) as { name?: string; query?: string };
+			const ref = name?.trim();
+			if (ref) {
+				return loadSkill(ctx, ref, toolCtx.sessionId);
 			}
-			return `# Skill: ${skill.name}\n\n${skill.body}`;
+			const available = modelSkills(ctx.catalog.skills);
+			const text = query?.trim();
+			if (text) {
+				return formatSkillSearch(available, text);
+			}
+			return formatSkillList(available);
 		},
 	});
 }
-skillTools.inject = ['tools', 'catalog'];
+skillTools.inject = ['tools', 'catalog', 'audit'];
+
+/**
+ * Loads one skill: its body, its resource manifest and an audit record. A bare name that matches
+ * more than one source, an unknown name, a SKILL.md that would not parse and a model-disabled
+ * skill each get their own message; none of them guesses.
+ */
+async function loadSkill(ctx: Context, ref: string, sessionId: string): Promise<string> {
+	const { skill, candidates } = ctx.catalog.find(ref);
+	if (skill) {
+		if (skill.disableModelInvocation) {
+			return (
+				`Error: skill ${skill.id} sets disable-model-invocation, so the model cannot load it. ` +
+				`Use $${skill.id} to run it explicitly.`
+			);
+		}
+		const resources = await listResources(skill.root);
+		ctx.audit.write(sessionId, {
+			kind: 'skill',
+			skill: skill.id,
+			source: skill.source,
+			scope: skill.scope,
+			path: skill.path,
+			hash: skill.hash,
+			via: 'tool',
+		});
+		return formatSkill(skill, resources);
+	}
+	if (candidates.length > 1) {
+		return [
+			`Error: skill "${ref}" exists in more than one source; load one by its id:`,
+			...candidates.map((candidate) => `- ${candidate.id} (${describe(candidate)}) — ${previewDescription(candidate.description)}`),
+		].join('\n');
+	}
+	const issue = skillIssue(ctx, ref);
+	if (issue) {
+		return (
+			`Error: skill "${ref}" did not load: ${issue.message}. ` +
+			`Fix ${issue.path}, or call skill({ query }) to find another skill.`
+		);
+	}
+	const available = modelSkills(ctx.catalog.skills).map((item) => item.id);
+	return (
+		`Error: unknown skill "${ref}". Available: ${available.join(', ') || '(none)'}. ` +
+		'Call skill({ query }) to search by name or description.'
+	);
+}
+
+/** The parse issue a reference names, so a broken SKILL.md is reported instead of looking unknown. */
+function skillIssue(ctx: Context, ref: string) {
+	const wanted = ref.trim().toLowerCase();
+	const colon = wanted.indexOf(':');
+	const source = colon > 0 ? wanted.slice(0, colon) : undefined;
+	const name = colon > 0 ? wanted.slice(colon + 1) : wanted;
+	return ctx.catalog.skillIssues.find(
+		(issue) => basename(dirname(issue.path)).toLowerCase() === name && (!source || issue.source === source),
+	);
+}
+
+function describe(skill: Skill): string {
+	return [skill.scope, ...(skill.disableModelInvocation ? ['model-disabled'] : [])].join(', ');
+}
 
 export function memoryTools(ctx: Context): void {
 	ctx.tools.register({

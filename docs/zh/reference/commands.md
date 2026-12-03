@@ -25,6 +25,16 @@
 | `/init` | 创建 `COMONAD.md` 项目指令文件 |
 | `/export` | 把会话导出为 Markdown |
 | `/resume` | 恢复挂起（等待审批）的回合 |
+| `/skills [name]` | 浏览 skill：列出可提及的，或查看单个的元数据 |
+
+## Skill
+
+`/skills` 只做浏览：列出可被你提及的 skill 及其来源与作用域，`/skills <name>` 显示单个 skill 的
+元数据与文件路径，不启动回合。skill 只通过普通消息里的 `$name` 提及运行——`$demo summarize the notes`
+把 skill 的说明注入该轮并启动回合。一条消息可以提及多个 skill，全部生效；提及只在当轮有效，下一轮
+需要再次提及。未命中的 `$name` 保留原文并给出提示。同名存在于多个来源时按提示用 id 提及；
+`user-invocable: false` 不能被提及，留给模型。每个提及的 skill 以 `via: "mention"` 记入审计。输入区
+敲 `$` 会弹出 skill 补全。见 [Skill](/zh/guide/skills)。
 
 ## 自定义命令
 
@@ -41,7 +51,8 @@ model: deepseek-flash
 Read `$ARGUMENTS` and explain what it does.
 ```
 
-- `$ARGUMENTS` 替换为命令参数。
+- `$ARGUMENTS` 替换为命令参数。命令参数里不扫描 skill 提及，`$ARGUMENTS` 等 `$` 占位符保持自己的
+  含义。
 - `` !`shell` `` 运行 shell 命令并插入输出。
 - `@` 引用使用与输入区相同的解析器（文件、文件夹、符号和行范围）。
 - `allowed-tools` 限制本轮工具；`description` 与 `argument-hint` 显示在 `/help`。

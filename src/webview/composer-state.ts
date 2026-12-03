@@ -32,10 +32,10 @@ export interface ComposerDocument {
 	references: ComposerReference[];
 }
 
-/** A pending `@` (mention picker) or `/` (command menu) query at the caret. */
+/** A pending `@` (mention picker), `/` (command menu) or `$` (skill picker) query at the caret. */
 export interface ComposerQuery {
-	kind: 'mention' | 'command';
-	/** The edit range the picker replaces: the `@`/`/` included, the caret excluded. */
+	kind: 'mention' | 'command' | 'skill';
+	/** The edit range the picker replaces: the `@`/`/`/`$` included, the caret excluded. */
 	start: number;
 	end: number;
 	/** What was typed after the trigger, without the trigger itself. */
@@ -64,10 +64,13 @@ function clamp(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, Math.trunc(value) || 0));
 }
 
+/** The trigger sigils: `$` and its fullwidth twin, the same pair the mention parser treats as one. */
+const isSigil = (char: string | undefined): boolean => char === '$' || char === '\uFF04';
+
 /** The last index whose character matches, or -1. */
-function lastIndex(text: string, matches: (char: string) => boolean): number {
+function lastIndex(text: string, matches: (char: string, index: number) => boolean): number {
 	for (let index = text.length - 1; index >= 0; index--) {
-		if (matches(text[index])) {
+		if (matches(text[index], index)) {
 			return index;
 		}
 	}
@@ -270,11 +273,15 @@ export function replaceRange(state: EditorState, from: number, to: number, text:
 
 /**
  * The picker query under the caret, if any. `@` opens mentions, `/` at the start of a line opens
- * commands; both stop at whitespace and prose marks, and neither fires inside a pill.
+ * commands, `$` opens skills; all three stop at whitespace and prose marks, and none fires inside a
+ * pill.
  *
- * The trigger is the last `@`/`/` of the run under the caret rather than the run's first character: a
- * user writes `看@a.ts` without a space, and a picker that only opened after whitespace would never
- * open on CJK prose. A path that itself contains CJK keeps working because the run is not cut there.
+ * The trigger is the rightmost legal one of the run under the caret rather than the run's first
+ * character: a user writes `看@a.ts` without a space, and a picker that only opened after whitespace
+ * would never open on CJK prose. A path that itself contains CJK keeps working because the run is
+ * not cut there. `/` is legal only where a command can start (the line's own beginning), `@` and `$`
+ * anywhere, and a `$` right after another `$`/`＄` is the escape that spells a literal `$` — it never
+ * triggers.
  */
 export function queryAt(state: EditorState): ComposerQuery | null {
 	const range = state.selection.main;
@@ -294,8 +301,13 @@ export function queryAt(state: EditorState): ComposerQuery | null {
 	const commandStart = command < 0 ? -1 : run + command;
 	// A command opens only where a command can start: the line's own beginning.
 	const commandValid = commandStart >= 0 && before.slice(0, commandStart).trim() === '';
-	const useCommand = commandValid && command > mention;
-	const at = useCommand ? commandStart : mention < 0 ? -1 : run + mention;
+	// `$` opens a skill query anywhere in the run — except right after another `$`/`＄`, which is the
+	// escape that spells a literal `$` and never triggers.
+	const skill = lastIndex(token, (char, index) => isSigil(char) && !isSigil(token[index - 1]));
+	// The rightmost legal trigger of the run wins, whatever kind it is.
+	const useCommand = commandValid && command > Math.max(mention, skill);
+	const useSkill = skill > mention;
+	const at = useCommand ? commandStart : useSkill ? run + skill : mention < 0 ? -1 : run + mention;
 	if (at < 0) {
 		return null;
 	}
@@ -304,5 +316,5 @@ export function queryAt(state: EditorState): ComposerQuery | null {
 	if (spansOf(state).some((span) => span.start < pos && span.end > start)) {
 		return null;
 	}
-	return { kind: useCommand ? 'command' : 'mention', start, end: pos, text: before.slice(at + 1) };
+	return { kind: useCommand ? 'command' : useSkill ? 'skill' : 'mention', start, end: pos, text: before.slice(at + 1) };
 }

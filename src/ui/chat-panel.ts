@@ -41,6 +41,8 @@ import {
 import { asReferenceSpans, trimWithSpans } from '../lib/reference-spans';
 import { asReferenceRequests, formatReference, referenceKey } from '../lib/references';
 import { PathEscapeError, guardPath, isInside, sandboxAllowsWrites } from '../lib/sandbox';
+import { expandSkillMentions } from '../lib/skill-mentions';
+import { userSkills } from '../lib/skills';
 import {
 	taskChildrenOf,
 	taskGraphViewOf,
@@ -54,6 +56,7 @@ import {
 import { workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
 import { countRaw, formatTokens } from '../lib/tokens';
 import { ChatWebviewAssets, type ChatAssetSpec } from '../services/chat-assets';
+import { slashName } from '../services/commands';
 import { inWorkspace, markForRestore, type Session, type SessionUsage } from '../services/sessions';
 import { explainDirty, restoreTo, unsavedPaths } from './journal-actions';
 import { WorkspaceFileCache, mentionResults } from './mentions';
@@ -446,6 +449,14 @@ export function chatPanel(ctx: Context): void {
 			generations: GENERATION_TRIGGERS.map((value) => ({ value, label: GENERATION_LABELS[value] })),
 			// The composer's `/` menu: what `commands.handle()` would resolve, custom files included.
 			commands: ctx.commands.suggestions(),
+			// The composer's `$` menu: the skills a `$name` mention may load, one row each.
+			skills: userSkills(ctx.catalog.skills).map((skill) => ({
+				id: skill.id,
+				name: skill.name,
+				source: skill.source,
+				scope: skill.scope,
+				description: skill.description,
+			})),
 			model: config.model,
 			modelLabel: ctx.model.describe(config.model),
 			// The list of models to pick from is not part of this snapshot: `refreshModels()` posts it
@@ -1605,7 +1616,33 @@ export function chatPanel(ctx: Context): void {
 			};
 			const before = ctx.sessions.active()?.transcript.length ?? 0;
 			const beforeSummary = ctx.sessions.active()?.modelContext?.version;
-			const handled = await ctx.commands.handle(undefined, input, surface);
+			// `$name` mentions load their skills into the turn text before the command layer or the
+			// model reads the prompt. `input` stays the text the composer measured its pills against —
+			// `turn-start` already displayed it — while `prompt` is what runs. A slash input is never
+			// expanded: its arguments are the command's, and `$ARGUMENTS` in a command file is a
+			// template placeholder, not a mention.
+			let prompt = input;
+			if (!slashName(input)) {
+				const expansion = expandSkillMentions(ctx.catalog.skills, input);
+				for (const notice of expansion.notices) {
+					post({ type: 'notice', text: notice }, source);
+				}
+				for (const { skill } of expansion.loads) {
+					ctx.audit.write(session.id, {
+						kind: 'skill',
+						skill: skill.id,
+						source: skill.source,
+						scope: skill.scope,
+						path: skill.path,
+						hash: skill.hash,
+						via: 'mention',
+					});
+				}
+				if (expansion.loads.length) {
+					prompt = expansion.text;
+				}
+			}
+			const handled = await ctx.commands.handle(undefined, prompt, surface);
 			// `/quiet` reaches the panel as a slash command first: the type is only known now, and the
 			// transcript it leaves untouched must not be replayed to the panel as if a turn had landed.
 			runningTrigger = handled.trigger ?? 'normal';
@@ -1641,10 +1678,12 @@ export function chatPanel(ctx: Context): void {
 			// A command that hands the turn over (`/review`) says what it printed first, and then
 			// the turn's own streaming takes over.
 			flush();
-			const turnText = handled.text ?? input;
-			// A command that rewrote the prompt (`/review`) names text the composer never measured:
-			// the offsets point into the old body, so the stored prompt carries no pills. A refusal
-			// still hands the composer back its own text, so the spans survive for that draft.
+			const turnText = handled.text ?? prompt;
+			// A command that rewrote the prompt (`/review`) or a `$` expansion that loaded a skill
+			// names text the composer never measured: the offsets point into the old body, so the
+			// stored prompt carries no pills. The comparison is against `input`, the pre-expansion
+			// original, so a turn that carries skill mentions stores no spans. A refusal still hands
+			// the composer back its own text, so the spans survive for that draft.
 			let storedSpans = turnText === input ? spans : [];
 			// Only a normal prompt carries picks. A generation trigger (`/quiet`, `/swipe`,
 			// `/regenerate`, `/impersonate`, `/continue`) answers from the transcript, so its references
@@ -3015,7 +3054,7 @@ export function chatPanel(ctx: Context): void {
 	// The title-bar icons are commands; the chat list itself lives in the webview.
 	registerCommand(ctx, 'comonad.toggleHistory', () => post({ type: 'toggleHistory' }));
 }
-chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'log', 'host'];
+chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'catalog', 'audit', 'log', 'host'];
 
 function splitChoices(labels: Record<string, string>): { id: string; label: string; description: string }[] {
 	return Object.entries(labels).map(([id, label]) => {
@@ -3113,7 +3152,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		<div id="composer-images" class="composer-images" hidden></div>
 		<!-- The editor is the composer bundle's mount: it draws CodeMirror inside this div, so a pick
 		     is an inline pill in the prompt rather than a chip in a row of its own. -->
-		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference code · / for commands"></div>
+		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference code · / for commands · $ for skills"></div>
 		<div id="mention" class="mention-menu" role="listbox" aria-label="Composer suggestions" hidden>
 			<div id="mention-head" class="mention-head" hidden></div>
 			<div id="mention-list"></div>

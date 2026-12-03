@@ -4,6 +4,7 @@ import type { Context } from 'cordis';
 import { isPriced } from '@comonad/model';
 import { isLoopbackBase } from '../lib/endpoint';
 import { APPROVAL_LABELS, APPROVAL_RESPONSE_LABELS, DANGER_LABELS, MODE_CAPS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
+import { formatSkillSummary, previewDescription, userSkills } from '../lib/skills';
 import type { CommandSpec } from '../services/commands';
 import { providersOf } from '../services/settings';
 import { formatUsage } from '../services/usage';
@@ -25,6 +26,7 @@ const HELP = [
 	'| `/cost` | token usage for today and this session |',
 	'| `/permissions` | show mode capabilities and permission rules |',
 	'| `/audit [call_id]` | show a tool call\'s decision trace, or the recent terminals |',
+	'| `/skills [name]` | browse the skills you can run, or show one; a message runs one as `$name <task>` |',
 	'| `/model` | switch the active model |',
 	'| `/init` | create a COMONAD.md project instruction file |',
 	'| `/export` | export this session as markdown |',
@@ -159,6 +161,47 @@ export function slashCommands(ctx: Context): void {
 		'[call_id]',
 	);
 
+	register(
+		'skills',
+		'Browse the skills you can run',
+		(args, surface) => {
+			const trimmed = args.trim();
+			if (!trimmed) {
+				surface.markdown(skillListText(ctx));
+				return { done: true };
+			}
+			// The first word names the skill; this command only ever browses — a turn starts when
+			// the user mentions `$name <task>` in their message.
+			const ref = trimmed.split(/\s/)[0] ?? trimmed;
+			const resolution = ctx.catalog.find(ref);
+			const skill = resolution.skill;
+			if (!skill) {
+				if (resolution.candidates.length === 0) {
+					surface.markdown(`No skill matches \`${ref}\`. Run \`/skills\` to list the skills you can use.`);
+					return { done: true };
+				}
+				// A bare name in several sources is never guessed: the ids name each one.
+				const ids = resolution.candidates.map((candidate) => `\`${candidate.id}\``).join(', ');
+				surface.markdown(`Several skills match \`${ref}\`: ${ids}. Show one by its full id.`);
+				return { done: true };
+			}
+			// Metadata only: the body is not sent anywhere, and no turn starts.
+			surface.markdown(
+				[
+					formatSkillSummary(skill),
+					'',
+					`SKILL.md: \`${skill.path}\``,
+					'',
+					skill.userInvocable
+						? `Run it by mentioning \`$${skill.id} <task>\`.`
+						: 'It is not user-invocable (`user-invocable: false`); the model loads it when a task needs it.',
+				].join('\n'),
+			);
+			return { done: true };
+		},
+		'[name]',
+	);
+
 	register('permissions', 'Show capabilities and permission rules', (_args, surface) => {
 		const config = ctx.settings.get();
 		surface.markdown(
@@ -227,7 +270,25 @@ export function slashCommands(ctx: Context): void {
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog'];
+
+/** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
+function skillListText(ctx: Context): string {
+	const skills = userSkills(ctx.catalog.skills);
+	const issues = ctx.catalog.skillIssues.length;
+	const lines = skills.length
+		? [
+				`**Skills you can run** (${skills.length}):`,
+				'',
+				...skills.map(
+					(skill) =>
+						`- \`${skill.id}\` (${skill.source} · ${skill.scope}) — ${previewDescription(skill.description)}  Run it by mentioning \`$${skill.id} <task>\`.`,
+				),
+			]
+		: ['No user-invocable skills found. Add `<workspace>/.comonad/skills/<name>/SKILL.md`.'];
+	lines.push('', `Skill issues: ${issues}`);
+	return lines.join('\n');
+}
 
 /** `/audit`: recent terminal events, or one call's path from its terminal back to the root. */
 export function auditText(ctx: Context, callId: string): string {

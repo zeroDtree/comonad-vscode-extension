@@ -136,6 +136,14 @@ partial transcript；子任务进入 `paused`。`resume` 用新的分段预算�
 新分段不能小于上一段（更小的维度会被抬高并报告）。因为 root 默认全 0，默认 `inherit` 下子代理也不限；
 需要上限时给 root 设置有限值。见[设置](/zh/reference/settings#编排器与子-agent)。
 
+## Skill
+
+| 键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `skills` | `true` | 在系统提示中放入 skill 元数据索引。它只门控索引：关掉后 `$name` 提及与 `skill` 工具仍然可用。要一并移除，在 `cordis.yml` 中关掉 `tools-skill` 或 `catalog` 行 |
+
+四个 skill 根固定，没有逐来源开关。见 [Skill](/zh/guide/skills)。
+
 ## 检查点
 
 | 键 | 默认值 | 用途 |

@@ -20,3 +20,4 @@ packages/comonad-plugin-math/resources/katex.min.css
 packages/comonad-plugin-math/resources/fonts/
 .comonad/
 .security/
+.test-tmp/

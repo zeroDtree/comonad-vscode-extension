@@ -3,6 +3,8 @@ import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { clip, describe, preview } from '../lib/util';
 import type { ApprovalDecision, TextAttachment } from '../lib/types';
+import { expandSkillMentions } from '../lib/skill-mentions';
+import { slashName } from '../services/commands';
 import { scopeOf } from '../services/references';
 
 /** `@comonad` inside VS Code's chat view. The standalone panel lives in chat-panel.ts. */
@@ -88,6 +90,32 @@ export function participant(ctx: Context): void {
 				markdown: (markdown: string) => response.markdown(markdown),
 				progress: (markdown: string) => response.progress(markdown),
 			};
+			// `$name` mentions load their skills into the turn text before anything reads the prompt.
+			// A named command or a slash input keeps its arguments: `$ARGUMENTS` in a command file is
+			// a template placeholder, not a mention.
+			if (!request.command && !slashName(text)) {
+				const expansion = expandSkillMentions(ctx.catalog.skills, text);
+				for (const notice of expansion.notices) {
+					response.progress(notice);
+				}
+				const sessionId = ctx.sessions.active()?.id;
+				if (sessionId) {
+					for (const { skill } of expansion.loads) {
+						ctx.audit.write(sessionId, {
+							kind: 'skill',
+							skill: skill.id,
+							source: skill.source,
+							scope: skill.scope,
+							path: skill.path,
+							hash: skill.hash,
+							via: 'mention',
+						});
+					}
+				}
+				if (expansion.loads.length) {
+					text = expansion.text;
+				}
+			}
 			const handled = await ctx.commands.handle(request.command, text, surfaceApi);
 			if (handled.done) {
 				if (handled.result && !streamed) {
@@ -144,4 +172,4 @@ export function participant(ctx: Context): void {
 	};
 	ctx.effect(() => () => created.dispose());
 }
-participant.inject = ['commands', 'agent', 'references', 'settings', 'sessions', 'log'];
+participant.inject = ['commands', 'agent', 'references', 'settings', 'sessions', 'catalog', 'audit', 'log'];

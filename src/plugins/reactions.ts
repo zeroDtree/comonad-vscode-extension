@@ -9,8 +9,10 @@ export function reactions(ctx: Context): void {
 	// The plugin list is the host's to apply: a change to a `cordis.yml` is passed to the host rather
 	// than reloaded blindly, because the host knows when the write was its own.
 	const applyList = (file: string) => void ctx.get('plugins')?.fileChanged(file);
-	// The catalog only reads `skills`, `agents` and `commands`; other `.comonad` files are not ours.
-	const catalogPaths = /[\\/]\.comonad[\\/](skills|agents|commands)[\\/]/;
+	// The catalog reads `.comonad` skills, agents and commands, and the three other agent
+	// conventions' skill directories; nothing else is ours.
+	const catalogPaths =
+		/[\\/]\.(?:comonad[\\/](?:skills|agents|commands)|claude[\\/]skills|agents[\\/]skills|github[\\/]skills|copilot[\\/]skills)[\\/]/;
 
 	/** A batch of file changes, coalesced: one reload answers a storm of events. */
 	let timer: NodeJS.Timeout | undefined;
@@ -50,6 +52,29 @@ export function reactions(ctx: Context): void {
 	watcher.onDidChange(refresh);
 	watcher.onDidDelete(refresh);
 	ctx.effect(() => () => watcher.dispose());
+
+	// Skills live in four conventions. The workspace's `.comonad/skills` is already under the
+	// watcher above; these add the other project directories and all four user ones, all through
+	// the same debounce so a burst of writes costs one read.
+	const watchSkills = (pattern: string | vscode.RelativePattern): void => {
+		const skills = vscode.workspace.createFileSystemWatcher(pattern);
+		const changed = (uri?: vscode.Uri) => {
+			if (uri) {
+				schedule(uri.fsPath);
+			}
+		};
+		skills.onDidCreate(changed);
+		skills.onDidChange(changed);
+		skills.onDidDelete(changed);
+		ctx.effect(() => () => skills.dispose());
+	};
+	for (const glob of ['**/.claude/skills/**', '**/.agents/skills/**', '**/.github/skills/**']) {
+		watchSkills(glob);
+	}
+	const userRoot = vscode.Uri.file(ctx.host.home());
+	for (const dir of ['.comonad', '.claude', '.agents', '.copilot']) {
+		watchSkills(new vscode.RelativePattern(userRoot, `${dir}/skills/**`));
+	}
 
 	// The user's own list lives outside the workspace, and is the one a plugin is usually added to.
 	const home = vscode.workspace.createFileSystemWatcher(

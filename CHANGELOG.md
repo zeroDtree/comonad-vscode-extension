@@ -20,6 +20,16 @@ context
 
 ### Added
 
+- **Skills load in three stages from four agent directories.** A `SKILL.md` folder under the project
+  or user `comonad`, `claude`, `codex` or `copilot` skill folder is discovered on start and on
+  change; project folders are read only in a trusted workspace. The system prompt lists metadata
+  only (a 4,000-character budget, degrading to bare names), the `skill` tool loads a body with its
+  resource manifest, and resources are read with `read_file`. A skill's id is `source:name`; a bare
+  name works only when it is unique, and ambiguity returns the candidates. `allowed-tools` is never
+  authorization, and discovery never executes a script. Each load writes a `kind: "skill"` audit
+  record with the file's `sha256`. A user runs one by mentioning `$name` or `$source:name` anywhere in
+  a message, and `/skills` only browses the catalog. See
+  [Skills](docs/guide/skills.md).
 - **Dangerous commands can be auto-approved or reviewed by a second model.** `dangerousCommands`
   stays `ask` by default; `allow` runs the command without the confirmation, and `llm_review`
   sends the command to a separate one-shot LLM (`modelRoutes.dangerReview`, the chat's own model
@@ -37,6 +47,16 @@ context
 
 ### Breaking changes
 
+- **Skill invocation is now the `$name` mention syntax; `/skill` is removed.** A user mentions a
+  skill as `$name` or `$source:name` anywhere in a message; one message may mention several skills
+  and all of them load, every mentioned skill's `SKILL.md` body is injected as a `<skill>` fragment
+  for that turn only, and a later turn needs the mention again. The message keeps its text exactly
+  as written: an unmatched `$name` stays literal with a hint, `$PATH`, `$ARGUMENTS`, `$1` and
+  `$$name` stay literal (`$$` escapes to `$`), and `user-invocable: false` cannot be mentioned
+  (the model can still load it) while `disable-model-invocation: true` still can. `/skill` is gone
+  and `/skills` only browses (list the skills you can mention, or show one skill's metadata);
+  typing `$` in the composer completes skills, and skill audit records gain `via: "mention"`. The
+  model's `skill` tool (list/search/load) is unchanged. See [Skills](docs/guide/skills.md).
 - **The system prompt is now stable; each turn's policy, todos, task board and context travel as a
   model-only runtime message before the user prompt.** The `Todos` and `Context` prompt blocks are
   replaced by one `Runtime` block (`comonad-runtime`); old layout entries for `comonad-todos` and

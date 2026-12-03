@@ -3263,7 +3263,7 @@
 				'<div class="welcome-workspace"><span class="welcome-label">Workspace</span><code>' +
 				esc(workspace || 'no folder open') +
 				'</code></div>' +
-				'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference code</span></div>',
+				'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference code</span><span><code>$</code> for skills</span></div>',
 		);
 	}
 
@@ -5257,9 +5257,9 @@
 			case 'state':
 				state = message;
 				renderState();
-				// A plugin mounting or a command file changing repaints the open `/` menu in place.
-				if (mention && mention.mode === 'command') {
-					mention.items = commandRows(mention.query);
+				// A plugin mounting or a command file changing repaints the open `/` or `$` menu in place.
+				if (mention && (mention.mode === 'command' || mention.mode === 'skill')) {
+					mention.items = mention.mode === 'command' ? commandRows(mention.query) : skillRows(mention.query);
 					renderMention();
 				}
 				break;
@@ -5618,9 +5618,9 @@
 		{ kind: 'mode', mode: 'selection', label: 'Current selection', description: 'Use the code selected in the editor' },
 	];
 
-	const PICKER_LABELS = { command: 'Commands', file: 'Files', folder: 'Folders', symbol: 'Symbols', selection: 'Selection' };
-	const PICKER_ICONS = { mode: '›', selection: '↔', file: 'F', folder: 'D', symbol: 'S' };
-	const PICKER_EMPTY = { command: 'No matching commands', symbol: 'Type to search symbols' };
+	const PICKER_LABELS = { command: 'Commands', skill: 'Skills', file: 'Files', folder: 'Folders', symbol: 'Symbols', selection: 'Selection' };
+	const PICKER_ICONS = { mode: '›', selection: '↔', skill: '$', file: 'F', folder: 'D', symbol: 'S' };
+	const PICKER_EMPTY = { command: 'No matching commands', skill: 'No matching skills', symbol: 'Type to search symbols' };
 
 	/**
 	 * The `/` menu's rows. Commands arrive with `state`, so filtering is local: the list is small and
@@ -5640,6 +5640,31 @@
 			// The completion the picker writes into the composer: a command is text, not a reference.
 			notation: '/' + command.name,
 		}));
+	}
+
+	/**
+	 * The `$` menu's rows. Skills arrive with `state`, so filtering is local like the command menu's:
+	 * prefix matches rank above substring matches. The row completes to the name that names exactly
+	 * one skill — a bare name several sources share is written `source:name`, or the mention would
+	 * expand to an ambiguity notice instead of a load.
+	 */
+	function skillRows(query) {
+		const skills = state && Array.isArray(state.skills) ? state.skills : [];
+		const needle = query.toLowerCase();
+		const matches = needle ? skills.filter((skill) => skill.name.toLowerCase().includes(needle)) : skills;
+		const prefix = needle ? matches.filter((skill) => skill.name.toLowerCase().startsWith(needle)) : [];
+		const rest = needle ? matches.filter((skill) => !skill.name.toLowerCase().startsWith(needle)) : matches;
+		return [...prefix, ...rest].slice(0, 50).map((skill) => {
+			const insert = skills.filter((other) => other.name === skill.name).length === 1 ? skill.name : skill.source + ':' + skill.name;
+			return {
+				kind: 'skill',
+				name: skill.name,
+				label: '$' + insert,
+				description: [skill.source + ' · ' + skill.scope, skill.description].filter(Boolean).join(' · '),
+				// The completion the picker writes into the composer: a skill mention is text, not a reference.
+				notation: '$' + insert,
+			};
+		});
 	}
 
 	/** The full-width ASCII a Chinese IME can produce, folded to what the host matches. */
@@ -5669,7 +5694,10 @@
 	/** Closes the picker because the reader asked, remembering the run so typing does not reopen it. */
 	function dismissMention() {
 		if (mention) {
-			mentionDismissed = { start: mention.start, kind: mention.mode === 'command' ? 'command' : 'mention' };
+			mentionDismissed = {
+				start: mention.start,
+				kind: mention.mode === 'command' || mention.mode === 'skill' ? mention.mode : 'mention',
+			};
 		}
 		closeMention();
 	}
@@ -5743,12 +5771,12 @@
 	}
 
 	function requestMention(immediate) {
-		if (!mention || mention.mode === 'categories' || mention.mode === 'command' || mention.composing) {
+		if (!mention || mention.mode === 'categories' || mention.mode === 'command' || mention.mode === 'skill' || mention.composing) {
 			return;
 		}
 		clearTimeout(mention.timer);
 		const send = () => {
-			if (!mention || mention.mode === 'categories' || mention.mode === 'command') {
+			if (!mention || mention.mode === 'categories' || mention.mode === 'command' || mention.mode === 'skill') {
 				return;
 			}
 			mention.id += 1;
@@ -5763,8 +5791,9 @@
 
 	/**
 	 * The picker's state from the composer's query. A `null` query closes it; `/…` fills the command
-	 * menu from `state`; `@…` derives the mode from what was typed after the trigger. The query's
-	 * offsets are the range a pick replaces, so the editor is the only authority on where it is.
+	 * menu and `$…` the skill menu from `state`; `@…` derives the mode from what was typed after the
+	 * trigger. The query's offsets are the range a pick replaces, so the editor is the only authority
+	 * on where it is.
 	 */
 	function applyQuery(query) {
 		if (!query) {
@@ -5773,16 +5802,16 @@
 			closeMention();
 			return;
 		}
-		const command = query.kind === 'command';
+		const local = query.kind === 'command' || query.kind === 'skill';
 		if (mentionDismissed) {
 			// The same run the reader closed: stay closed until they type a new trigger or move out.
-			if (mentionDismissed.start === query.start && mentionDismissed.kind === (command ? 'command' : 'mention')) {
+			if (mentionDismissed.start === query.start && mentionDismissed.kind === query.kind) {
 				return;
 			}
 			mentionDismissed = null;
 		}
 		if (!mention) {
-			openMention(command ? 'command' : 'categories', query.start, query.end);
+			openMention(local ? query.kind : 'categories', query.start, query.end);
 		}
 		if (!mention) {
 			return;
@@ -5794,12 +5823,13 @@
 		const original = String(query.text ?? '');
 		const cut = original.search(MENTION_QUERY_END);
 		const raw = halfWidth(cut < 0 ? original : original.slice(0, cut));
-		if (command) {
-			// Commands are in `state`: filter here, and never ask the host for a row it already sent.
-			const changed = raw !== mention.query || mention.mode !== 'command';
-			mention.mode = 'command';
+		if (local) {
+			// Commands and skills are in `state`: filter here, and never ask the host for a row it
+			// already sent.
+			const changed = raw !== mention.query || mention.mode !== query.kind;
+			mention.mode = query.kind;
 			mention.query = raw;
-			mention.items = commandRows(raw);
+			mention.items = query.kind === 'command' ? commandRows(raw) : skillRows(raw);
 			if (changed) {
 				mention.active = 0;
 				mention.hint = '';
@@ -5807,7 +5837,7 @@
 			renderMention();
 			return;
 		}
-		if (mention.mode === 'command') {
+		if (mention.mode === 'command' || mention.mode === 'skill') {
 			mention.mode = 'categories';
 		}
 		if (!raw) {
@@ -5866,7 +5896,7 @@
 			start,
 			caret: end,
 			end,
-			items: mode === 'command' ? commandRows('') : [],
+			items: mode === 'command' ? commandRows('') : mode === 'skill' ? skillRows('') : [],
 			hint: '',
 			active: 0,
 			id: 0,
@@ -5892,9 +5922,10 @@
 			requestMention(true);
 			return;
 		}
-		if (item.kind === 'command') {
-			// A command is text, not a reference: completing it writes its name into the text. A mark
-			// that follows needs no space before it, so the completion stays inside the sentence.
+		if (item.kind === 'command' || item.kind === 'skill') {
+			// A command or a skill mention is text, not a reference: completing it writes its notation
+			// into the text. A mark that follows needs no space before it, so the completion stays
+			// inside the sentence.
 			const after = composer.getText().slice(mention.end);
 			const suffix = /^\s/.test(after) || COMMAND_SUFFIX_PUNCT.test(after) ? '' : ' ';
 			composer.replaceQuery(item.notation + suffix);
@@ -5950,9 +5981,14 @@
 				return false;
 			}
 			const row = rows[Math.max(0, Math.min(mention.active, rows.length - 1))];
-			// Enter on the exact name runs it: completing `/help` again would make the user press
-			// Enter twice for the command they already typed.
-			if (event.key === 'Enter' && mention.mode === 'command' && row.name.toLowerCase() === mention.query.toLowerCase()) {
+			// Enter on the exact name runs it: completing `/help` or `$demo` again would make the user
+			// press Enter twice for the command or skill mention they already typed. For a skill the
+			// query may be the bare name or the `source:name` the row completes to; both are exact.
+			const exact =
+				(mention.mode === 'command' || mention.mode === 'skill') &&
+				(row.name.toLowerCase() === mention.query.toLowerCase() ||
+					(row.notation ? row.notation.slice(1) : row.name).toLowerCase() === mention.query.toLowerCase());
+			if (event.key === 'Enter' && exact) {
 				closeMention();
 				return false;
 			}

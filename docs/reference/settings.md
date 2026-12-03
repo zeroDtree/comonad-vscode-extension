@@ -151,6 +151,14 @@ the new segment cannot be smaller than the previous one (smaller dimensions are 
 reported). Because the root default is all zeros, `inherit` with the default root settings leaves a
 child unlimited; set a finite root budget if you want a cap.
 
+## Skills
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `skills` | `true` | Put the skill metadata index in the system prompt. It gates the index only: `$name` mentions and the `skill` tool keep working with it off. To remove those too, turn off the `tools-skill` or `catalog` row in `cordis.yml` |
+
+The four skill roots are fixed; there is no per-source toggle. See [Skills](/guide/skills).
+
 ## Checkpoints
 
 | Key | Default | Purpose |

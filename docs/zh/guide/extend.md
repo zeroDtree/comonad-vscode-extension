@@ -159,7 +159,7 @@ Hooks 在生命周期点运行：`SessionStart`、`UserPromptSubmit`、`PreToolU
 | --- | --- | --- |
 | 指令 | `COMONAD.md`、`AGENTS.md`、`.comonad/instructions.md` | 分层加载；仅受信任工作区 |
 | 规则 | `.comonad/rules/*.md` | 进入系统提示 |
-| Skills | `.comonad/skills/<name>/SKILL.md` | 提示中列出，按需加载 |
+| Skills | `comonad`、`claude`、`codex`、`copilot` 的项目或用户 skill 文件夹中的 `<name>/SKILL.md` | 提示中只列元数据，正文随 `$name` 提及或经 `skill` 工具按需到达，资源按需读取。见 [Skill](/zh/guide/skills) |
 | 子 Agent | `.comonad/agents/*.md` + `subagents`（设置） | frontmatter 选择工具；设置授予写能力 |
 | 命令 | `.comonad/commands/*.md` | 自定义 slash 命令 |
 | MCP | `mcpServers`（设置） | stdio 或 streamable HTTP；逐服务器能力与覆盖 |

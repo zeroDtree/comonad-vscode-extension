@@ -78,6 +78,20 @@ the write in the main thread. A child may read this chat's plans when the parent
 capabilities include `ro_plan`; `write_plan` and `edit_plan` are never granted, so record or revise
 accepted plans in the root.
 
+## Skills
+
+`skill` lists, searches and loads the [skills](/guide/skills) discovered in the workspace and the home
+folder. It is the model's side of the catalog: a user runs a skill with a `$name` mention, not through
+this tool. With no arguments it lists every skill the model may load; `query` is a case-insensitive
+substring match over name and description (at most 20 results); `name` loads one, taking `source:name`
+or a bare name that is unique across sources. A load returns the `SKILL.md` body, the skill's root
+path, the file's `sha256` and a manifest of its resources (relative path and size) — not their
+contents, which `read_file` reads on demand. An unknown, invalid, model-disabled or ambiguous name is
+an error that lists the candidates instead of guessing; a model-disabled one points at the `$name`
+mention instead. Every load writes a `kind: "skill"` audit record with the id, source, scope, path,
+hash and `via: "tool"`. `allowed-tools` in a skill is informational and never grants anything. See
+[Skills](/guide/skills).
+
 ## Shell tools
 
 - `run_shell_readonly` runs with no write permission and needs an OS sandbox; `run_shell` follows the

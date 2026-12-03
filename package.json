@@ -329,6 +329,30 @@
         "category": "Comonad"
       },
       {
+        "command": "comonad.skills.open",
+        "title": "Comonad Skills: Open SKILL.md",
+        "category": "Comonad",
+        "icon": "$(book)"
+      },
+      {
+        "command": "comonad.skills.reveal",
+        "title": "Comonad Skills: Reveal in File Explorer",
+        "category": "Comonad",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "comonad.skills.copyCommand",
+        "title": "Comonad Skills: Copy Skill Mention",
+        "category": "Comonad",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "comonad.skills.refresh",
+        "title": "Comonad Skills: Refresh",
+        "category": "Comonad",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "comonad.explainSelection",
         "title": "Comonad: Explain Selection",
         "category": "Comonad"
@@ -385,6 +409,10 @@
         {
           "id": "comonad.tasks",
           "name": "Tasks"
+        },
+        {
+          "id": "comonad.skills",
+          "name": "Skills"
         }
       ],
       "comonadChat": [
@@ -396,6 +424,12 @@
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "comonad.skills",
+        "contents": "No skills found. Add a SKILL.md under .comonad/skills in this workspace (or ~/.comonad/skills), then refresh.\n[Refresh](command:comonad.skills.refresh)"
+      }
+    ],
     "menus": {
       "view/title": [
         {
@@ -447,6 +481,11 @@
           "command": "comonad.git.unstageAll",
           "when": "view == comonad.git",
           "group": "navigation@2"
+        },
+        {
+          "command": "comonad.skills.refresh",
+          "when": "view == comonad.skills",
+          "group": "navigation@0"
         }
       ],
       "editor/title": [
@@ -521,6 +560,26 @@
           "command": "comonad.git.openFile",
           "when": "view == comonad.git && viewItem =~ /^git-change-/",
           "group": "navigation@1"
+        },
+        {
+          "command": "comonad.skills.open",
+          "when": "view == comonad.skills && viewItem == comonad.skill",
+          "group": "inline@1"
+        },
+        {
+          "command": "comonad.skills.copyCommand",
+          "when": "view == comonad.skills && viewItem == comonad.skill",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "comonad.skills.reveal",
+          "when": "view == comonad.skills && viewItem == comonad.skill",
+          "group": "1_manage@2"
+        },
+        {
+          "command": "comonad.skills.open",
+          "when": "view == comonad.skills && viewItem == comonad.skillIssue",
+          "group": "inline@1"
         }
       ],
       "editor/context": [

@@ -59,6 +59,17 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`resume` 用新�
 计划只能在根会话中记录或修订。详见
 [安全](/zh/guide/safety#编排器与子-agent)。
 
+## Skill
+
+`skill` 列出、搜索并加载工作区与 home 目录中发现的 [skill](/zh/guide/skills)。它是同一目录的模型侧
+入口：用户用 `$name` 提及运行 skill，不经过这个工具。不带参数时列出模型可加载的全部 skill；`query`
+在 name 与 description 上做大小写不敏感的子串匹配（最多 20 条）；`name` 加载一个，接受 `source:name`
+或全局唯一的裸名。加载返回 `SKILL.md` 正文、skill 根路径、文件的 `sha256` 以及资源清单（相对路径与
+字节数），不返回内容——内容按需用 `read_file` 读取。未知、无效、被 `disable-model-invocation` 禁用
+或有歧义的名字会报错并列出候选，不做猜测；被禁用的会提示改用 `$name` 提及显式运行。每次加载写一条
+`kind: "skill"` 审计记录，含 id、source、scope、路径、hash 与 `via: "tool"`。skill 里的
+`allowed-tools` 只是兼容信息，不授予任何权限。见 [Skill](/zh/guide/skills)。
+
 ## Shell 工具
 
 - `run_shell_readonly` 没有任何写权限，且需要 OS 沙箱；`run_shell` 遵循 Sandbox mode，在

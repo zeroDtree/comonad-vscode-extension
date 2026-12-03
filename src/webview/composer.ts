@@ -27,7 +27,7 @@ import {
  * Backspace/Delete remove it whole. The document is the text the host submits; needs no schema.
  */
 
-const PLACEHOLDER = 'Ask Comonad…  @ to reference code · / for commands';
+const PLACEHOLDER = 'Ask Comonad…  @ to reference code · / for commands · $ for skills';
 
 /** What `chat.js` provides. Everything but the first six is optional. */
 export interface ComposerHost {
@@ -59,7 +59,7 @@ export interface ComposerApi {
 	setDocument(text: string, spans?: readonly ComposerSpan[]): void;
 	/** Replace an active mention query with the pick, or insert it at the selection. */
 	insertReference(reference: ComposerReference, notation: string): void;
-	/** Command completion: the typed `/…` query becomes `text`. */
+	/** Command and skill completion: the typed `/…` or `$…` query becomes `text`. */
 	replaceQuery(text: string): void;
 	insertText(text: string): void;
 	appendText(text: string): void;

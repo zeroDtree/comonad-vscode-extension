@@ -32,6 +32,19 @@ a command — elsewhere it is ordinary text.
 | `/init` | Create a `COMONAD.md` project instruction file |
 | `/export` | Export the session as Markdown |
 | `/resume` | Resume a suspended (waiting for approval) turn |
+| `/skills [name]` | Browse skills: list the ones you can mention, or show one skill's metadata |
+
+## Skills
+
+`/skills` only browses: it lists the skills you can mention with their source and scope, and
+`/skills <name>` shows one skill's metadata and file path without starting a turn. A skill runs only
+through a `$name` mention in an ordinary message — `$demo summarize the notes` injects the skill's
+instructions into that turn and runs it. One message may mention several skills, and a mention lasts
+for its own turn only; a later turn needs the mention again. An unmatched `$name` stays literal with
+a hint. A name that exists in more than one source answers with the candidates to mention by id,
+and a skill with `user-invocable: false` cannot be mentioned — it is left to the model. Every
+mentioned skill is audited with `via: "mention"`. Typing `$` in the composer opens skill completion.
+See [Skills](/guide/skills).
 
 ## Custom commands
 
@@ -48,7 +61,8 @@ model: deepseek-flash
 Read `$ARGUMENTS` and explain what it does.
 ```
 
-- `$ARGUMENTS` is replaced with the command's arguments.
+- `$ARGUMENTS` is replaced with the command's arguments. Skill mentions are not scanned inside a
+  command's arguments, so `$ARGUMENTS` and other `$` placeholders keep their meaning.
 - `` !`shell` `` runs a shell command and inserts its output.
 - `@` references use the same resolver as the composer (files, folders, symbols and line ranges).
 - `allowed-tools` restricts the turn; `description` and `argument-hint` appear in `/help`.

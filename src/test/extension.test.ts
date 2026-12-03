@@ -4460,6 +4460,12 @@ suite('Cordis kernel', () => {
 			);
 			const builtin = kernel.ctx.commands.suggestions().find((row) => row.name === 'review');
 			assert.ok(builtin && !builtin.custom && builtin.hint === '[focus]', 'a built-in row carries its argument hint');
+			assert.ok(
+				!kernel.ctx.commands.suggestions().some((row) => row.name === 'skill'),
+				'the old skill runner is gone: a message mentions $name instead',
+			);
+			const browser = kernel.ctx.commands.suggestions().find((row) => row.name === 'skills');
+			assert.ok(browser && !browser.custom && browser.description === 'Browse the skills you can run', 'the skills browser is a built-in row');
 
 			const dir = join(kernel.host.workspace(), '.comonad', 'commands');
 			mkdirSync(dir, { recursive: true });
@@ -4481,6 +4487,35 @@ suite('Cordis kernel', () => {
 			await kernel.ctx.catalog.reload();
 			const customPlan = kernel.ctx.commands.suggestions().find((row) => row.name === 'plan');
 			assert.ok(customPlan?.custom === true, 'a user plan.md runs as an ordinary custom command');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('/skills browses the user-invocable skills and never starts a turn', async () => {
+		const kernel = await createTestKernel();
+		try {
+			await kernel.ctx.plugin(slashCommands);
+			const dir = join(kernel.host.workspace(), '.comonad', 'skills', 'demo');
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, 'SKILL.md'), '---\nname: demo\ndescription: Demo skill.\n---\n\n# demo\n');
+			await kernel.ctx.catalog.reload();
+			const answers: string[] = [];
+			const surface = { markdown: (text: string) => void answers.push(text), progress: () => undefined };
+			const listed = await kernel.ctx.commands.handle(undefined, '/skills', surface);
+			assert.strictEqual(listed.done, true, 'the list answers in place: no turn starts');
+			assert.ok(answers[0]?.includes('`comonad:demo`'), 'each row names the skill by id');
+			assert.ok(answers[0]?.includes('(comonad · workspace)'), 'with source · scope');
+			assert.ok(answers[0]?.includes('Run it by mentioning `$comonad:demo <task>`.'), 'and how a message runs one');
+			answers.length = 0;
+			const shown = await kernel.ctx.commands.handle(undefined, '/skills demo', surface);
+			assert.strictEqual(shown.done, true, 'showing one is browsing too');
+			assert.ok(answers[0]?.includes('# Skill: comonad:demo'), 'the metadata is what a mention would show');
+			assert.ok(answers[0]?.includes('Run it by mentioning `$comonad:demo <task>`.'), 'and the run note is there');
+			answers.length = 0;
+			const missing = await kernel.ctx.commands.handle(undefined, '/skills nope', surface);
+			assert.strictEqual(missing.done, true);
+			assert.ok(answers[0]?.includes('No skill matches `nope`'), 'an unknown name is a notice, never a turn');
 		} finally {
 			await kernel.dispose();
 		}
@@ -5180,7 +5215,7 @@ suite('Cordis kernel', () => {
 			'id="chats-scope"',
 			'id="jump-latest"',
 			'<div id="input" class="composer-input" role="textbox" aria-multiline="true"',
-			'data-placeholder="Ask Comonad…  @ to reference code · / for commands"',
+			'data-placeholder="Ask Comonad…  @ to reference code · / for commands · $ for skills"',
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(panel.includes(needle), needle);
@@ -10099,6 +10134,7 @@ suite('Explicit references', () => {
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
 		assert.ok(panel.includes('id="mention"'), 'the picker is in the document');
 		assert.ok(panel.includes('commands: ctx.commands.suggestions()'), 'the state carries the command menu');
+		assert.ok(panel.includes('skills: userSkills(ctx.catalog.skills)'), 'and the skills a $ mention may load');
 		assert.ok(css.includes('.mention-menu') && css.includes('.composer-input') && css.includes('.cm-ref-pill'));
 		assert.ok(js.includes('mentionQuery') && js.includes('mentionResults') && js.includes('mention.composing'), 'an IME commit defers the picker');
 		assert.ok(js.includes('function applyQuery(query)') && js.includes("query.kind === 'command'"), 'the composer reports the query; the guest opens the menu');
@@ -10123,6 +10159,49 @@ suite('Explicit references', () => {
 		);
 		assert.ok(!js.includes('composerRefs') && !js.includes('ref-token'), 'nothing paints a chip row or a token into the prompt');
 		assert.ok(js.includes("part.form === 'source'"), 'a source reference still opens its file');
+		assert.ok(js.includes('function skillRows(') && js.includes("kind: 'skill'"), 'the picker completes $ skill mentions locally');
+		assert.ok(js.includes("skill: 'Skills'") && js.includes("skill: 'No matching skills'"), 'the skill menu labels itself and its empty row');
+		assert.ok(js.includes("skill: '$'"), 'and its icon');
+	});
+
+	test('the submit path expands $ mentions and the removed command is gone from the code', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const participant = readFileSync(join(root, 'src', 'ui', 'participant.ts'), 'utf8');
+		// The submit path loads every mentioned skill before the command layer or the model reads the
+		// prompt: notices are posted, every load is audited as a mention, and a slash input — whose
+		// `$ARGUMENTS` is a command template — is never expanded.
+		assert.ok(panel.includes('expandSkillMentions(ctx.catalog.skills, input)'), 'the panel expands the mentions');
+		assert.ok(panel.includes('if (!slashName(input))'), 'a slash input is left to its command');
+		assert.ok(panel.includes("kind: 'skill'") && panel.includes("via: 'mention'"), 'every load writes its audit row');
+		assert.ok(panel.includes('turnText === input ? spans : []'), 'spans are compared against the pre-expansion text');
+		assert.ok(
+			participant.includes('if (!request.command && !slashName(text))') &&
+				participant.includes('expandSkillMentions(ctx.catalog.skills, text)') &&
+				participant.includes("via: 'mention'"),
+			'the chat participant wires the same expansion',
+		);
+		// The old skill command is gone from the shipped code, the help table and the tests: a
+		// message mentions `$name`, and the skills command only ever browses.
+		const banned = new RegExp('/' + 'skill(?![a-z>_-])');
+		const hits: string[] = [];
+		const walk = (dir: string): void => {
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const path = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					walk(path);
+				} else if (banned.test(readFileSync(path, 'utf8'))) {
+					hits.push(path.slice(root.length + 1));
+				}
+			}
+		};
+		walk(join(root, 'src'));
+		for (const file of ['resources/chat.js', 'resources/settings.js', 'package.json']) {
+			if (banned.test(readFileSync(join(root, file), 'utf8'))) {
+				hits.push(file);
+			}
+		}
+		assert.deepStrictEqual(hits, [], 'nothing ships the removed command');
 	});
 
 	test('a long prompt folds, keeps its state, and its body paints only the pills it was given', () => {

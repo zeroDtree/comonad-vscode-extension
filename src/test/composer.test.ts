@@ -222,6 +222,31 @@ suite('Composer state', () => {
 		assert.strictEqual(queryAt(completed), null);
 	});
 
+	test('queryAt opens on $ and ＄ for skills, escapes the $ right after a sigil, and takes the rightmost trigger', () => {
+		assert.deepStrictEqual(queryAt(type('$de')), { kind: 'skill', start: 0, end: 3, text: 'de' });
+		// The full-width sigil is the same trigger: a Chinese IME writes it without switching.
+		assert.deepStrictEqual(queryAt(type('＄de')), { kind: 'skill', start: 0, end: 3, text: 'de' });
+		assert.deepStrictEqual(queryAt(type('看$de')), { kind: 'skill', start: 1, end: 4, text: 'de' }, 'a skill query opens after CJK prose');
+		assert.deepStrictEqual(queryAt(type('$')), { kind: 'skill', start: 0, end: 1, text: '' }, 'the picker opens on the trigger alone');
+		// `$$` spells one literal `$`: the `$` right after another sigil is escaped and never becomes
+		// the trigger — the run falls back to the unescaped `$` before it, whose query reaches the caret.
+		assert.deepStrictEqual(queryAt(type('$$de')), { kind: 'skill', start: 0, end: 4, text: '$de' }, 'the escaped $ does not trigger');
+		assert.deepStrictEqual(queryAt(type('＄$de')), { kind: 'skill', start: 0, end: 4, text: '$de' }, 'the full-width sigil escapes the one after it');
+		// Coexistence: the rightmost legal trigger of the run wins, whatever kind it is.
+		assert.deepStrictEqual(queryAt(type('@a$de')), { kind: 'skill', start: 2, end: 5, text: 'de' }, 'a $ wins over an earlier @');
+		assert.deepStrictEqual(queryAt(type('$de@a')), { kind: 'mention', start: 3, end: 5, text: 'a' }, 'an @ wins over an earlier $');
+		assert.deepStrictEqual(queryAt(type('/re$de')), { kind: 'skill', start: 3, end: 6, text: 'de' }, 'a $ wins over an earlier command trigger');
+		assert.deepStrictEqual(queryAt(type('hi /com $de')), { kind: 'skill', start: 8, end: 11, text: 'de' }, 'each run keeps its own trigger');
+		// A pill's notation never reads as a query, whatever trigger sits inside it.
+		const text = '$de';
+		assert.strictEqual(queryAt(type(text, text.length, [spanOf(text, text, note)])), null);
+		// `replaceQuery` writes the completion over the same range.
+		const skillState = type('$de');
+		const completed = skillState.update(replaceRange(skillState, 0, 3, '$demo ')).state;
+		assert.strictEqual(completed.doc.toString(), '$demo ');
+		assert.strictEqual(queryAt(completed), null, 'a completed mention is prose');
+	});
+
 	test('asReferenceSpans ingests a live prompt and loads a stored one', () => {
 		const text = '把 @src/a.ts:2-3 改成中文';
 		const live = [spanOf(text, '@src/a.ts:2-3', ranged)];

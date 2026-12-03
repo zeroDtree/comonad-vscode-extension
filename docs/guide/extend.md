@@ -167,7 +167,7 @@ in trusted workspaces, and exit code 2 blocks.
 | --- | --- | --- |
 | Instructions | `COMONAD.md`, `AGENTS.md`, `.comonad/instructions.md` | Hierarchical; trusted workspaces only |
 | Rules | `.comonad/rules/*.md` | Loaded into the system prompt |
-| Skills | `.comonad/skills/<name>/SKILL.md` | Listed in the prompt, loaded on demand |
+| Skills | `<name>/SKILL.md` in the project or user skill folder of `comonad`, `claude`, `codex` or `copilot` | Metadata in the prompt; the body arrives with a `$name` mention or on demand through the `skill` tool, resources on demand. See [Skills](/guide/skills) |
 | Subagents | `.comonad/agents/*.md` + `subagents` (settings) | Frontmatter selects the tools; settings grant the writes |
 | Commands | `.comonad/commands/*.md` | Custom slash commands |
 | MCP | `mcpServers` (settings) | stdio or streamable HTTP; per-server capability and overrides |

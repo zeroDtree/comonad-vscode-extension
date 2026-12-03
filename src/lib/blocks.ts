@@ -41,7 +41,7 @@ export const DEFAULT_BLOCK_PREFIX: Record<ComonadBlockId, string> = {
 		'Inspect the workspace with the provided tools before editing. Call a tool by name with JSON arguments; never write a tool call into your reply as text.',
 	[COMONAD_BLOCK.instructions]: 'Project instructions:',
 	[COMONAD_BLOCK.memory]: 'Memory from earlier sessions:',
-	[COMONAD_BLOCK.skills]: 'Skills (load one with the skill tool before following it):',
+	[COMONAD_BLOCK.skills]: 'Skills (a user mentions one inline as $name; the model loads one with the skill tool before following it):',
 	[COMONAD_BLOCK.orchestrator]: 'You are the Orchestrator: answer directly when the work is trivial; otherwise plan, delegate, verify, and deliver.',
 	[COMONAD_BLOCK.runtime]: 'Runtime state for this turn (not a new request; use it as context):',
 };

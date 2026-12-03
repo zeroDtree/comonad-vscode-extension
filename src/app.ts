@@ -46,6 +46,7 @@ import { palette } from './ui/palette';
 import { participant } from './ui/participant';
 import { sessionsView } from './ui/sessions-view';
 import { settingsPanel } from './ui/settings-panel';
+import { skillsView } from './ui/skills-view';
 import { slashCommands } from './ui/slash';
 import { controls } from './ui/status';
 import { tasksView } from './ui/tasks-view';
@@ -113,6 +114,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	'ui-controls': controls,
 	'ui-sessions': sessionsView,
 	'ui-tasks': tasksView,
+	'ui-skills': skillsView,
 	'ui-git': gitView,
 	'ui-settings': settingsPanel,
 	'ui-inline': inline,
@@ -185,6 +187,8 @@ export const ROWS: PluginRow[] = [
 	{ id: 'ui-controls', group: 'ui' },
 	{ id: 'ui-sessions', group: 'ui' },
 	{ id: 'ui-tasks', group: 'ui' },
+	// Read-only: every skill found, by layer and by source, and the SKILL.md files that would not load.
+	{ id: 'ui-skills', group: 'ui' },
 	// The real repository's changes: staged, unstaged, untracked and merge.
 	{ id: 'ui-git', group: 'ui' },
 	{ id: 'ui-settings', group: 'ui' },
