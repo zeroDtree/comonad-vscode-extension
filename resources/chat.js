@@ -5998,11 +5998,11 @@
 				return false;
 			}
 			const row = rows[Math.max(0, Math.min(mention.active, rows.length - 1))];
-			// Enter on the exact name runs it: completing `/help` or `$demo` again would make the user
-			// press Enter twice for the command or skill mention they already typed. For a skill the
-			// query may be the bare name or the `source:name` the row completes to; both are exact.
+			// Enter on the exact command name runs it: completing `/help` again would make the user
+			// press Enter twice for the command they already typed. A skill is different — it only
+			// loads as a pill, so Enter always accepts the row instead of sending raw text.
 			const exact =
-				(mention.mode === 'command' || mention.mode === 'skill') &&
+				mention.mode === 'command' &&
 				(row.name.toLowerCase() === mention.query.toLowerCase() ||
 					(row.notation ? row.notation.slice(1) : row.name).toLowerCase() === mention.query.toLowerCase());
 			if (event.key === 'Enter' && exact) {

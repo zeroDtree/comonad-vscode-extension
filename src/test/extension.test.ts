@@ -10175,15 +10175,13 @@ suite('Explicit references', () => {
 		// The submit path loads every mentioned skill before the command layer or the model reads the
 		// prompt: notices are posted, every load is audited as a mention, and a slash input — whose
 		// `$ARGUMENTS` is a command template — is never expanded.
-		assert.ok(panel.includes('expandSkillMentions(ctx.catalog.skills, input)'), 'the panel expands the mentions');
+		assert.ok(panel.includes('expandSkillMentions(ctx.catalog.skills, input, spans)'), 'the panel expands the picks');
 		assert.ok(panel.includes('if (!slashName(input))'), 'a slash input is left to its command');
 		assert.ok(panel.includes("kind: 'skill'") && panel.includes("via: 'mention'"), 'every load writes its audit row');
 		assert.ok(panel.includes('turnText.endsWith(input)'), 'spans follow the pre-expansion text as the tail');
 		assert.ok(
-			participant.includes('if (!request.command && !slashName(text))') &&
-				participant.includes('expandSkillMentions(ctx.catalog.skills, text)') &&
-				participant.includes("via: 'mention'"),
-			'the chat participant wires the same expansion',
+			!participant.includes('expandSkillMentions') && !participant.includes('skill-mentions'),
+			'the chat participant has no picks and never expands prose',
 		);
 		// The old skill command is gone from the shipped code, the help table and the tests: a
 		// message mentions `$name`, and the skills command only ever browses.
@@ -11686,7 +11684,7 @@ suite('Skill mention pills', () => {
 		const input = 'look $demo now';
 		const request: ReferenceLike = { kind: 'skill', path: 'demo' };
 		const spans = [{ start: 5, end: 10, request }];
-		const expansion = expandSkillMentions([skill], input);
+		const expansion = expandSkillMentions([skill], input, spans);
 		assert.strictEqual(expansion.loads.length, 1);
 		const prompt = expansion.text;
 		assert.ok(prompt.endsWith(input), 'the original text is the exact suffix of the expansion');
@@ -11699,11 +11697,8 @@ suite('Skill mention pills', () => {
 			assert.strictEqual(prompt.slice(span.start, span.end), formatReference(span.request), 'the shifted notation reads back verbatim');
 		}
 		assert.deepStrictEqual(asReferenceSpans(moved, prompt, [request], 'ingest'), moved, 'ingest accepts the shifted pills');
-		// A hand-typed mention has no pick and no span — and still loads its skill.
-		const typed = expandSkillMentions([skill], 'go $demo');
-		assert.strictEqual(typed.loads.length, 1);
-		assert.strictEqual(typed.loads[0]!.skill.id, skill.id);
-		assert.ok(typed.text.endsWith('go $demo'), 'the typed text stays the tail, pillless');
+		// A hand-typed mention has no pick and no span — it loads nothing and says nothing.
+		assert.deepStrictEqual(expandSkillMentions([skill], 'go $demo', []), { text: 'go $demo', loads: [], notices: [] });
 	});
 
 	test('resolveAll skips a skill pick whole: no attachment, no error part', async () => {
@@ -11771,7 +11766,11 @@ suite('Skill mention pills', () => {
 		const wanted = agent.slice(agent.indexOf('function wantedReferences('), agent.indexOf('function referenceRequests('));
 		assert.ok(!wanted.includes('skill'), 'the span ingest whitelist keeps skill picks');
 		// The scanner builds its ref from the one grammar the pill types export.
-		assert.ok(mentions.includes("new RegExp('^' + SKILL_REF_PATTERN)"), 'the mention scanner shares the ref grammar');
+		assert.ok(!mentions.includes('parseSkillMentions') && !mentions.includes('FULLWIDTH_SIGIL'), 'nothing reads prose for a name');
+		// The prompt rules dropped the prose-naming trigger: only a pick or a description match loads.
+		const skillsSource = readFileSync(join(root, 'src', 'lib', 'skills.ts'), 'utf8');
+		assert.ok(!skillsSource.includes('names a skill in plain text'), 'prose naming is not a trigger');
+		assert.ok(skillsSource.includes('written in plain prose is not a request'), 'the rules say prose is inert');
 		// The expansion shifts the spans onto its tail instead of clearing them.
 		assert.ok(panel.includes('const shift = turnText.length - input.length;'), 'the spans move by the suffix shift');
 		assert.ok(panel.includes('spans.map((span) => ({ ...span, start: span.start + shift, end: span.end + shift }))'), 'and keep their pills');

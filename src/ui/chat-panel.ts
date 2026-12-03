@@ -1616,14 +1616,14 @@ export function chatPanel(ctx: Context): void {
 			};
 			const before = ctx.sessions.active()?.transcript.length ?? 0;
 			const beforeSummary = ctx.sessions.active()?.modelContext?.version;
-			// `$name` mentions load their skills into the turn text before the command layer or the
+			// Skill picks load their skills into the turn text before the command layer or the
 			// model reads the prompt. `input` stays the text the composer measured its pills against —
 			// `turn-start` already displayed it — while `prompt` is what runs. A slash input is never
 			// expanded: its arguments are the command's, and `$ARGUMENTS` in a command file is a
 			// template placeholder, not a mention.
 			let prompt = input;
 			if (!slashName(input)) {
-				const expansion = expandSkillMentions(ctx.catalog.skills, input);
+				const expansion = expandSkillMentions(ctx.catalog.skills, input, spans);
 				for (const notice of expansion.notices) {
 					post({ type: 'notice', text: notice }, source);
 				}
@@ -2001,6 +2001,32 @@ export function chatPanel(ctx: Context): void {
 		if (!input && !references?.length && !locked) {
 			return;
 		}
+		// A pick the edit adds loads like one the original send carried; a block the stored prompt
+		// already holds is skipped by the expansion's idempotence guard, so nothing doubles.
+		let prompt = input;
+		let promptSpans = spans;
+		const expansion = expandSkillMentions(ctx.catalog.skills, input, spans ?? []);
+		for (const notice of expansion.notices) {
+			post({ type: 'notice', text: notice });
+		}
+		for (const { skill } of expansion.loads) {
+			ctx.audit.write(session.id, {
+				kind: 'skill',
+				skill: skill.id,
+				source: skill.source,
+				scope: skill.scope,
+				path: skill.path,
+				hash: skill.hash,
+				via: 'mention',
+			});
+		}
+		if (expansion.loads.length) {
+			prompt = expansion.text;
+			const shift = prompt.length - input.length;
+			if (promptSpans) {
+				promptSpans = promptSpans.map((span) => ({ ...span, start: span.start + shift, end: span.end + shift }));
+			}
+		}
 		const promptAt = turn.promptAt;
 		const journal = ctx.get('checkpoints') as JournalApi | undefined;
 		running = true;
@@ -2014,9 +2040,9 @@ export function chatPanel(ctx: Context): void {
 		try {
 			// A resend is a prompt, not a new command: text that starts with `/` is sent literally.
 			const result = await ctx.agent.runTurn({
-				text: input,
+				text: prompt,
 				references,
-				referenceSpans: spans,
+				referenceSpans: promptSpans,
 				sessionId: session.id,
 				surface: SURFACE,
 				signal: turnController.signal,

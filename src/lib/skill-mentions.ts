@@ -1,47 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SKILL_REF_PATTERN } from './reference-format';
+import type { ReferenceLike } from './reference-format';
 import { resolveSkill, SKILL_FOOTER, type Skill } from './skills';
 
 /**
- * `$skill` mentions: the parser and the expansion the submit path runs before a turn. The user
- * mentions a skill inline as `$name` or `$source:name`; every mentioned skill's body is injected
- * for that turn. Pure module: it imports only `./skills` — no vscode, cordis or filesystem.
+ * Skill picks: the expansion the submit paths run before a turn. A skill loads only when the user
+ * picked it from the `$` completion — a pick is a pill whose request names the skill (`kind` is
+ * `skill`, `path` is the ref `name` or `source:name`). Nothing here reads the text for sigils:
+ * typed or pasted `$name` is inert prose — it never expands, never notices and never loads. Pure
+ * module: it imports only `./reference-format` and `./skills` — no vscode, cordis or filesystem.
  *
- * Parsing rules (every one of them has a test in the skill-mentions suite):
- * - The trigger is `$`; the fullwidth `＄` is the same trigger. A trigger is a candidate mention
- *   only when the next character is in `[a-z0-9]`.
- * - The ref is the greedy match of `SKILL_REF_PATTERN` (the one ref grammar, shared with the pill
- *   types in `reference-format`), so every SKILL.md name is
- *   mentionable, a digit-led one included. The character after the ref must not belong to
- *   `[a-z0-9_:-]`, otherwise the whole thing is not a mention: `$beta_extra`, `$node_modules` and
- *   `$demo:foo:bar` are not mentions, while the `.` in `$alpha.skill` is a legal boundary.
- * - Escapes: `$$` eats both characters (a literal `$`), and a `$`/`＄` immediately after another
- *   `$`/`＄` never triggers. `$$demo` has no mention.
- * - Case is strict and the first character is checked against `[a-z0-9]`: `$Demo`, `$PATH` and
- *   `$ARGUMENTS` are not mentions, and neither are `$(` or `$ 5`. A ref that matches no skill is
- *   never rewritten and raises the no-match hint only when it is letter-led, so `$1`, `$5x` and a
- *   price like `$5` stay plain prose without a nagging notice.
- * - Link mentions: `[$name](skill://ref)` extracts the ref from the target (`skill://` is stripped,
- *   both sides inside the parentheses are trimmed and spaces between `]` and `(` are allowed);
- *   `[$name]()` falls back to the plain name as an ordinary inline mention. A link without a `$`
- *   — `[beta](/tmp/beta)` — is not a mention.
- * - The same ref counts once; duplicates collapse to the first occurrence.
+ * Behavior (every rule has a test in the skill-mentions suite):
+ * - Only skill picks count, in span order; a file, folder or symbol pick is ignored, and the same
+ *   skill — one resolved id — is taken once whichever ref named it.
+ * - Every ref resolves through `resolveSkill`: a single hit loads when it is user-invocable and
+ *   refuses with a notice when it is not (`disable-model-invocation` never blocks a user pick); a
+ *   bare name with several candidates takes the one user-invocable among them when there is exactly
+ *   one, and otherwise notices with the candidate ids; a ref that resolves to nothing is stale, and
+ *   because a pick always had a source it always notices.
+ * - Idempotence: when the text already carries the `<skill name="<id>">` block of the resolved
+ *   skill, that pick is skipped — no second injection, no load and no audit row — so an edit or a
+ *   resend of an already-expanded prompt never doubles a block.
+ * - Assembly: no load leaves the text untouched. Otherwise one `<skill>` block per load leads the
+ *   text; when the text already contains `SKILL_FOOTER` (the expanded shape, e.g. an edit resend)
+ *   the new blocks are prepended alone, and otherwise the blocks wrap the text as blocks, the
+ *   footer, `## Task` and the text. Both shapes keep the user's text as the exact suffix, so the
+ *   caller shifts every span by `newLength - oldLength`.
  */
 
-export interface SkillMention {
-	/** The mention without its `$`: `name` or `source:name`, exactly as written. */
-	ref: string;
-	/**
-	 * Full-text offset of the `$` (or `＄`) that opens the mention; the span includes the `$`.
-	 * For a `skill://` link mention the span runs from its `$` through the closing `)`.
-	 */
-	start: number;
-	/** Full-text offset one past the mention: the ref, or the `)` of a `skill://` link mention. */
-	end: number;
-}
-
-/** One skill a mention resolved to: the ref as written and the skill it loads. */
+/** One skill a pick resolved to: the ref as the pick wrote it and the skill it loads. */
 export interface SkillMentionLoad {
+	/** The skill ref from the pick: `name` or `source:name`, exactly as the pill wrote it. */
 	ref: string;
 	skill: Skill;
 }
@@ -49,141 +37,109 @@ export interface SkillMentionLoad {
 export interface SkillMentionExpansion {
 	/** The turn text: the injected blocks plus the original text, or the original text unchanged. */
 	text: string;
+	/** Every loaded skill, in pick order, once per resolved id; the callers audit each one. */
 	loads: SkillMentionLoad[];
-	/** Why a mention did not load: not user-invocable, ambiguous or unknown. */
+	/** Why a pick did not load: not user-invocable, ambiguous or no longer available. */
 	notices: string[];
 }
 
-const FULLWIDTH_SIGIL = '\uFF04';
-const isSigil = (char: string | undefined): boolean => char === '$' || char === FULLWIDTH_SIGIL;
-/** A trigger is only a candidate when the next character is in `[a-z0-9]`. */
-const CANDIDATE = /[a-z0-9]/;
-/** The greedy ref: every SKILL.md name, a digit-led one included. Built from the one ref grammar. */
-const REF = new RegExp('^' + SKILL_REF_PATTERN);
-/** A ref followed by one of these is not a mention: `$beta_extra`, `$node_modules`, `$demo:foo:bar`. */
-const BOUNDARY = /[a-z0-9_:-]/;
-const LINK = /^\[\$([^\]]*)\][ \t]*\(([^)]*)\)/;
-const SKILL_URL = 'skill://';
+/** The body a block shows when the SKILL.md carries no instructions. */
+const EMPTY_BODY = '(the SKILL.md body is empty)';
 
-/** Every `$name` / `$source:name` mention in the text, in order, each ref once. */
-export function parseSkillMentions(text: string): SkillMention[] {
-	const mentions: SkillMention[] = [];
-	const seen = new Set<string>();
-	const offer = (ref: string, start: number, end: number): void => {
-		if (seen.has(ref)) {
-			return;
-		}
-		seen.add(ref);
-		mentions.push({ ref, start, end });
-	};
-	let index = 0;
-	while (index < text.length) {
-		const char = text[index]!;
-		if (isSigil(char)) {
-			const next = text[index + 1];
-			// `$$` eats both characters as one literal `$`.
-			if (isSigil(next)) {
-				index += 2;
-				continue;
-			}
-			// A `$` immediately after another `$`/`＄` never triggers (`$$demo` has no mention).
-			if (isSigil(text[index - 1])) {
-				index += 1;
-				continue;
-			}
-			if (!next || !CANDIDATE.test(next)) {
-				index += 1;
-				continue;
-			}
-			const rest = text.slice(index + 1);
-			const match = REF.exec(rest);
-			if (!match) {
-				// Defensive: `CANDIDATE` already guarantees a ref.
-				index += 1;
-				continue;
-			}
-			const ref = match[0];
-			if (BOUNDARY.test(rest[ref.length] ?? '')) {
-				// `$beta_extra`, `$node_modules`, `$demo:foo:bar`: not a mention.
-				index += 1;
-				continue;
-			}
-			offer(ref, index, index + 1 + ref.length);
-			index += 1 + ref.length;
-			continue;
-		}
-		if (char === '[') {
-			const link = LINK.exec(text.slice(index));
-			const name = link?.[1]?.trim() ?? '';
-			const target = link?.[2]?.trim() ?? '';
-			if (link && name && target.startsWith(SKILL_URL)) {
-				// `[$name](skill://ref)` extracts the ref from the target; an empty target ref
-				// falls back to the plain name. Everything else falls through to inline parsing.
-				const ref = target.slice(SKILL_URL.length).trim() || name;
-				offer(ref, index + 1, index + link[0].length);
-				index += link[0].length;
-				continue;
-			}
-		}
-		index += 1;
-	}
-	return mentions;
+/** The one block shape: the marker the idempotence guard greps for is its opening tag. */
+function skillBlock(skill: Skill): string {
+	return `<skill name="${skill.id}" path="${skill.path}">\n${skill.body || EMPTY_BODY}\n</skill>`;
+}
+
+function injectedMarker(id: string): string {
+	// The opening prefix with the closing quote: it matches the block this module writes (whose tag
+	// carries `path` too) and the bare marker form alike, and a longer id cannot collide.
+	return '<skill name="' + id + '"';
 }
 
 /**
- * Resolves every mention against the catalog and builds the injected turn text: one `<skill>` block
- * per loaded skill, then the fixed footer, `## Task` and the user's own text. A ref that resolves to
- * nothing, is ambiguous or is not user-invocable produces a notice instead; the user's text is never
- * rewritten. Loads are deduplicated in first-occurrence order.
+ * Expands the skill picks a prompt carries into the turn text: one `<skill>` block per loaded
+ * skill, then — for a fresh prompt — the fixed footer, `## Task` and the user's own text. A pick
+ * whose skill is not user-invocable, is ambiguous or is gone produces a notice instead; the user's
+ * text is never rewritten, and text without skill picks comes back untouched with no notices.
  */
-export function expandSkillMentions(skills: Skill[], text: string): SkillMentionExpansion {
+export function expandSkillMentions(
+	skills: Skill[],
+	text: string,
+	spans: readonly { request: ReferenceLike }[],
+): SkillMentionExpansion {
 	const loads: SkillMentionLoad[] = [];
 	const notices: string[] = [];
-	const loaded = new Set<string>();
-	const pushLoad = (ref: string, skill: Skill): void => {
-		if (loaded.has(skill.id)) {
+	/** Resolved ids and one key per unresolved ref: a pick is handled once, and so is its notice. */
+	const handled = new Set<string>();
+	const take = (ref: string, skill: Skill): void => {
+		// The text already carries this skill's block (an edit or resend): skip the pick whole.
+		if (text.includes(injectedMarker(skill.id))) {
 			return;
 		}
-		loaded.add(skill.id);
 		loads.push({ ref, skill });
 	};
-	for (const { ref } of parseSkillMentions(text)) {
+	for (const { request } of spans) {
+		if (request.kind !== 'skill') {
+			continue;
+		}
+		const ref = request.path;
 		const { skill, candidates } = resolveSkill(skills, ref);
 		if (skill) {
-			if (skill.userInvocable) {
-				pushLoad(ref, skill);
-			} else {
+			if (handled.has(skill.id)) {
+				continue;
+			}
+			handled.add(skill.id);
+			if (!skill.userInvocable) {
 				notices.push(
 					`Skill $${skill.id} is not user-invocable (user-invocable: false). ` +
 						'The model can still load it when a task needs it.',
 				);
+				continue;
 			}
+			take(ref, skill);
 			continue;
 		}
 		if (candidates.length >= 2) {
 			const ids = candidates.map((candidate) => `$${candidate.id}`).join(', ');
 			const invocable = candidates.filter((candidate) => candidate.userInvocable);
 			if (invocable.length === 1) {
-				pushLoad(ref, invocable[0]!);
-			} else if (invocable.length === 0) {
+				const target = invocable[0]!;
+				if (handled.has(target.id)) {
+					continue;
+				}
+				handled.add(target.id);
+				take(ref, target);
+				continue;
+			}
+			if (handled.has(`?${ref}`)) {
+				continue;
+			}
+			handled.add(`?${ref}`);
+			if (invocable.length === 0) {
 				notices.push(
 					`Skill "$${ref}" matches ${candidates.length} skills and none of them is user-invocable: ${ids}.`,
 				);
 			} else {
-				notices.push(`Skill "$${ref}" matches more than one skill; mention one by id: ${ids}.`);
+				notices.push(`Skill "$${ref}" matches more than one skill; pick one by id: ${ids}.`);
 			}
 			continue;
 		}
-		if (/^[a-z]/.test(ref)) {
-			notices.push(`No skill matches "$${ref}". Run /skills to list the skills you can use.`);
+		// A pick always had a source, so a ref that resolves to nothing always notices.
+		if (handled.has(`!${ref}`)) {
+			continue;
 		}
+		handled.add(`!${ref}`);
+		notices.push(`Skill "$${ref}" is no longer available.`);
 	}
 	if (loads.length === 0) {
 		return { text, loads, notices };
 	}
-	const blocks = loads.map(
-		({ skill }) =>
-			`<skill name="${skill.id}" path="${skill.path}">\n${skill.body || '(the SKILL.md body is empty)'}\n</skill>`,
-	);
+	const blocks = loads.map(({ skill }) => skillBlock(skill));
+	// Already the expanded shape (an edit resend): the new blocks join the front and nothing wraps
+	// twice. Either way the user's text stays the exact suffix, so the span shift holds.
+	if (text.includes(SKILL_FOOTER)) {
+		return { text: `${blocks.join('\n\n')}\n\n${text}`, loads, notices };
+	}
 	return { text: [...blocks, SKILL_FOOTER, '## Task', text].join('\n\n'), loads, notices };
 }

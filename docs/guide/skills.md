@@ -5,9 +5,10 @@ body, and optional resources beside it. Comonad reads the
 [Agent Skills](https://agentskills.io/specification) format unchanged, so a skill written for Claude,
 Codex or Copilot loads as it is. No Comonad-only field is required.
 
-The prompt carries only a skill's name and description. The body arrives in the turn that mentions
-the skill with `$name`, or when the model calls the `skill` tool, and a resource is read only when a
-task needs it. Neither discovery nor loading runs anything.
+The prompt carries only a skill's name and description. The body arrives in the turn whose message
+carries the skill's pill — a `$name` picked from the `$` completion — or when the model calls the
+`skill` tool, and a resource is read only when a task needs it. Neither discovery nor loading runs
+anything.
 
 ## Where skills live
 
@@ -56,8 +57,8 @@ description: Extract text and tables from PDFs. Use when a task needs a PDF's co
 | `license`, `compatibility`, `metadata` | Parsed and kept; never executed |
 | `allowed-tools` | Compatibility information only; it grants nothing. See [Security](#security) |
 | `argument-hint` | Hint text for the arguments the skill expects; shown with its metadata |
-| `user-invocable` | `true` by default. `false` keeps the skill out of `$name` mentions and `/skills`; the model can still load it |
-| `disable-model-invocation` | `false` by default. `true` keeps the skill out of the prompt index and makes the `skill` tool refuse it; a user's `$name` mention still runs it |
+| `user-invocable` | `true` by default. `false` keeps the skill out of the `$` completion and `/skills`, so no pick can run it; the model can still load it |
+| `disable-model-invocation` | `false` by default. `true` keeps the skill out of the prompt index and makes the `skill` tool refuse it; a user's pick still runs it |
 | `context` | `fork` is not supported in v1. The skill runs inline and the tool output says so |
 | anything else | Kept in the raw frontmatter and ignored |
 
@@ -90,7 +91,7 @@ Loading a skill returns a manifest of relative path and size, not the files. The
    never does.
 3. **Load.** `skill({ "name": "claude:pdf-processing" })` returns the body, the skill's root path,
    the `sha256` and the resource manifest. The model reads a resource with `read_file` only when the
-   task needs it, under the usual path guard and sandbox. A user's `$name` mention reaches the same
+   task needs it, under the usual path guard and sandbox. A user's `$name` pick reaches the same
    body without the tool — see [Running a skill](#running-a-skill).
 
 ## Identity and precedence
@@ -100,56 +101,59 @@ Loading a skill returns a manifest of relative path and size, not the files. The
 - Different sources may hold the same name. The skills coexist, and the index shows the source to
   tell them apart.
 - A bare name is accepted only when it is unique across sources. When it is ambiguous, the `skill`
-  tool lists the candidates and chooses nothing, and a `$name` mention loads nothing unless exactly
+  tool lists the candidates and chooses nothing, and a bare-name pick loads nothing unless exactly
   one of the candidates is user-invocable.
 - A skill that fails validation is never listed or loaded, but it is reported as an issue instead of
   being silently skipped.
 
-`skills` in the settings gates the prompt index only. `$name` mentions and the `skill` tool do not
+`skills` in the settings gates the prompt index only. Skill picks and the `skill` tool do not
 depend on it; to remove them, turn off the `tools-skill` or `catalog` row in `cordis.yml`.
 
 ## Running a skill
 
-A user runs a skill by mentioning it in a message: `$name`, or `$source:name` to pick a source. The
-mention may sit anywhere in the text, as typed text or as a completion pill.
+A user runs a skill by picking it from the `$` completion: the pick writes a **pill** into the
+message — `$name`, or `$source:name` when the name exists in more than one source — and only a pill
+loads the skill. A `$name` typed or pasted by hand is plain text: it loads nothing, raises no hint,
+and never names a skill into action. The model can still load a skill on its own with the `skill`
+tool when a task clearly matches that skill's description; that implicit choice has nothing to do
+with `$name` text.
 
 | Rule | Behavior |
 | --- | --- |
-| Several mentions | One message may mention any number of skills; every one of them is loaded |
-| Scope | A mention applies to its own turn only; a later turn runs the skill only when it is mentioned again |
+| Several pills | One message may carry any number of skill pills; every one of them is loaded |
+| Scope | A pill loads its skill for its own turn only; a later turn runs the skill only when the message carries the pill again |
 | Injection | The message keeps its text exactly as written, and the skill's `SKILL.md` body is injected for that turn as a `<skill>` fragment, followed by the fixed guidance note and a `## Task` heading over the message |
-| No match | The `$name` stays literal text and a hint reports it — a digit-led name like `$5` stays quiet — and nothing is guessed or rewritten |
-| Not a mention | `$PATH`, `$ARGUMENTS`, `$Demo`, `$(` and `$ 5` stay literal — a mention is a strict-lowercase skill name — and `$$` escapes to a literal `$`, so `$$name` loads nothing |
-| Gating | A skill with `user-invocable: false` cannot be mentioned; the hint leaves it to the model, which can still load it. `disable-model-invocation: true` still runs from a mention while the `skill` tool refuses it |
+| Plain text | A `$name` typed or pasted by hand is plain text: it loads nothing and raises no hint — nothing is guessed or rewritten |
+| Not a mention | Only a pick's pill is a mention. A `$name` sitting in the text is not one: nothing loads |
+| Gating | A skill with `user-invocable: false` is hidden from the `$` completion and cannot be picked; a pill that ends up on one is refused with a hint that leaves it to the model, which can still load it. `disable-model-invocation: true` still runs from a pick while the `skill` tool refuses it |
 
 Typing `$` in the composer opens skill completion, beside the `@` reference picker and the `/`
 command picker. The list shows each skill's full name — nothing is truncated — and hovering a row
 shows its description. A pick writes the mention where you typed it as a **pill**, the same pill an
-`@` reference becomes: `$name`, or `$source:name` when the name exists in more than one source. The
-fullwidth `＄` triggers the same syntax.
+`@` reference becomes: `$name`, or `$source:name` when the name exists in more than one source.
+Enter or Tab accepts the highlighted row into a pill; typing a skill's full name and pressing Enter
+completes it into a pill, and pressing Enter again sends the message. The fullwidth `＄` opens the
+same completion.
 
 A pill is one unit of the text: Backspace or Delete removes it whole, and the caret never lands
 inside it. Skill pills and `@` reference pills are the same pills and mix in one message, which
 carries at most 20 of them, skill and reference together. Only a pick makes a pill: `$name` typed
-or pasted by hand is ordinary text — a pasted notation is not a pick — but it still works, loading
-the skill as the rules above describe. A sent message renders its mentions as the same pills in the
-bubble, they are kept when the session is reopened, and clicking a skill pill opens that skill's
-`SKILL.md`. A pill still sitting in the composer is clickable the same way: clicking it opens its
-target — a `$` skill pill opens that skill's `SKILL.md` — and only a folder pill merely places the
-caret.
+or pasted by hand is ordinary text — a pasted notation is not a pick — and ordinary text loads
+nothing. A sent message renders its mentions as the same pills in the bubble, they are kept when
+the session is reopened, and clicking a skill pill opens that skill's `SKILL.md`. A pill still
+sitting in the composer is clickable the same way: clicking it opens its target — a `$` skill pill
+opens that skill's `SKILL.md` — and only a folder pill merely places the caret.
 
 A bare name that exists in more than one source loads only when exactly one of the candidates is
-user-invocable; otherwise the text is kept and a hint lists the candidates — mention one by id, such
-as `$claude:demo`. The parser also accepts the link form `[$name](skill://source:name)` for precise
-selection; the composer does not write it.
+user-invocable; otherwise the message keeps its text and a hint lists the candidates — pick one by
+id, such as `$claude:demo`.
 
-Mentions are recognized in ordinary messages only: a slash command's arguments are not scanned, so
-the `$ARGUMENTS` placeholder of a custom command keeps its own meaning. Every mention that loads a
-skill writes a `kind: "skill"` audit record with `via: "mention"`.
+Text is never parsed for `$name`, so a custom command's `$ARGUMENTS` placeholder keeps its own
+meaning. Every pick that loads a skill writes a `kind: "skill"` audit record with `via: "mention"`.
 
-`/skills` only browses: it lists the skills you can mention, with source and scope, and
-`/skills <name>` shows one skill's metadata and file path without starting a turn. A skill runs only
-through a mention.
+`/skills` only browses: it lists the skills you can pick, with source and scope, and
+`/skills <name>` shows one skill's metadata and file path without starting a turn. A skill runs
+only through a pick's pill.
 
 The `skill` tool is the model's side:
 
@@ -178,7 +182,7 @@ candidate skills. Nothing is guessed.
 - **Bounded input.** `SKILL.md` is capped at 256 KB and YAML aliases are limited, so an oversized or
   hostile file is rejected rather than parsed.
 - **Audit.** Every load writes a `kind: "skill"` record with the id, source, scope, path, hash and
-  how it was triggered (`tool` for a tool load, `mention` for a user mention), and a tool result
+  how it was triggered (`tool` for a tool load, `mention` for a user pick), and a tool result
   repeats the hash. See [Decision trace](/guide/audit).
 
 Known caveat: under the `workspace-read` sandbox mode, `read_file` cannot read outside the
@@ -190,19 +194,23 @@ the skill into `.comonad/skills` or switch the sandbox mode. See
 
 1. Create `.claude/skills/demo/SKILL.md` with a `description: >` block and a `references/notes.md`.
    Reload the window.
-2. `/skills` lists `claude:demo`; `/skills demo` shows its metadata and path; `$demo summarize the
-   notes` injects the body and runs the turn.
-3. The audit log under Comonad's storage (`audit/<day>.jsonl`) has a `kind: "skill"` record with the
+2. `/skills` lists `claude:demo`; `/skills demo` shows its metadata and path; typing `$demo` and
+   pressing Enter completes it to a `$demo` pill, and sending `summarize the notes` beside it
+   injects the body and runs the turn.
+3. Type `$demo` by hand or paste text containing `$skill`: it goes out exactly as written — no
+   hint, no injection.
+4. The audit log under Comonad's storage (`audit/<day>.jsonl`) has a `kind: "skill"` record with the
    id, path, hash and `via: "mention"`.
-4. Add `.comonad/skills/demo`. Both skills coexist; `$demo` is ambiguous, its hint lists the
-   candidates, and `$claude:demo` / `$comonad:demo` load directly.
-5. A `SKILL.md` whose `name` does not match its folder is an issue: it is absent from the prompt and
+5. Add `.comonad/skills/demo`. Both skills coexist; the `$` completion writes `$claude:demo` /
+   `$comonad:demo` for either, and a bare `$demo` pill is refused as ambiguous — its hint lists the
+   candidates.
+6. A `SKILL.md` whose `name` does not match its folder is an issue: it is absent from the prompt and
    the lists, and the tool reports it.
-6. In an untrusted workspace the project roots are hidden and only user skills remain.
-7. With `disable-model-invocation: true` the prompt index omits the skill, the `skill` tool refuses
-   it, and `$demo` still runs it.
-8. Turning off the `tools-skill` row removes the tool; turning off the `catalog` row removes the
-   index, the tool and `$name` mentions together.
+7. In an untrusted workspace the project roots are hidden and only user skills remain.
+8. With `disable-model-invocation: true` the prompt index omits the skill, the `skill` tool refuses
+   it, and a `$demo` pick still runs it.
+9. Turning off the `tools-skill` row removes the tool; turning off the `catalog` row removes the
+   index, the tool and the `$` completion together.
 
 ## Limits in v1
 

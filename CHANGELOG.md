@@ -13,7 +13,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
   Backspace or Delete removes whole — and a sent message renders its mentions as the same pills in
   the bubble, kept when the session is reopened. Clicking a skill pill opens that skill's
   `SKILL.md`. Only a pick makes a pill: `$name` typed or pasted by hand stays ordinary text (a
-  pasted notation is not a pick) and still loads the skill. Skill pills and `@` reference pills mix
+  pasted notation is not a pick) and loads nothing. Skill pills and `@` reference pills mix
   in one message and share the cap of 20 pills per message.
 - **A pill in the composer opens its pick on click.** Clicking a pill in the input box opens its
   target in the editor — a file or symbol pill with its line range selected, a skill pill its
@@ -28,8 +28,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
   resource manifest, and resources are read with `read_file`. A skill's id is `source:name`; a bare
   name works only when it is unique, and ambiguity returns the candidates. `allowed-tools` is never
   authorization, and discovery never executes a script. Each load writes a `kind: "skill"` audit
-  record with the file's `sha256`. A user runs one by mentioning `$name` or `$source:name` anywhere in
-  a message, and `/skills` only browses the catalog. See
+  record with the file's `sha256`. A user runs one by picking `$name` or `$source:name` from the skill
+  completion, and `/skills` only browses the catalog. See
   [Skills](docs/guide/skills.md).
 - **Dangerous commands can be auto-approved or reviewed by a second model.** `dangerousCommands`
   stays `ask` by default; `allow` runs the command without the confirmation, and `llm_review`
@@ -48,14 +48,18 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Breaking changes
 
-- **Skill invocation is now the `$name` mention syntax; `/skill` is removed.** A user mentions a
-  skill as `$name` or `$source:name` anywhere in a message; one message may mention several skills
-  and all of them load, every mentioned skill's `SKILL.md` body is injected as a `<skill>` fragment
-  for that turn only, and a later turn needs the mention again. The message keeps its text exactly
-  as written: an unmatched `$name` stays literal with a hint, `$PATH`, `$ARGUMENTS`, `$1` and
-  `$$name` stay literal (`$$` escapes to `$`), and `user-invocable: false` cannot be mentioned
-  (the model can still load it) while `disable-model-invocation: true` still can. `/skill` is gone
-  and `/skills` only browses (list the skills you can mention, or show one skill's metadata);
+- **Skill invocation is pick-only; `/skill` is removed.** A skill runs only when a pick from the
+  skill completion writes its `$name` or `$source:name` pill into the message; one message may carry several pills
+  and all of them load, every picked skill's `SKILL.md` body is injected as a `<skill>` fragment
+  for that turn only, and a later turn needs the pill again. The message keeps its text exactly
+  as written: a `$name` typed or pasted by hand is plain text — it loads nothing, raises no hint,
+  and never names a skill into action — pasted text that names a skill is quiet — and
+  `user-invocable: false` cannot be picked
+  (the model can still load it) while `disable-model-invocation: true` still runs from a pick. The
+  model can still load a skill on its own through the `skill` tool when a task matches its
+  description — that has nothing to do with the typed text. Typing a skill's full name and pressing
+  Enter completes it into a pill; press Enter again to send. `/skill` is gone
+  and `/skills` only browses (list the skills you can pick, or show one skill's metadata);
   typing `$` in the composer completes skills, and skill audit records gain `via: "mention"`. The
   model's `skill` tool (list/search/load) is unchanged. See [Skills](docs/guide/skills.md).
 - **The system prompt is now stable; each turn's policy, todos, task board and context travel as a

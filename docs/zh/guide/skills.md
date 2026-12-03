@@ -4,8 +4,8 @@ Skill 是一个带 `SKILL.md` 的文件夹：frontmatter 是元数据，正文�
 原样读取 [Agent Skills](https://agentskills.io/specification) 格式，为 Claude、Codex、Copilot 写的
 skill 可以直接加载，不需要任何 Comonad 专属字段。
 
-提示里只有 skill 的名字和描述。正文在消息以 `$name` 提及 skill 的那一轮注入，或在模型调用 `skill`
-工具时返回，资源在任务需要时由 `read_file` 读取。发现和加载都不执行任何东西。
+提示里只有 skill 的名字和描述。正文在消息带着 skill pill（从 `$` 补全选中的 `$name`）的那一轮注入，或在
+模型调用 `skill` 工具时返回，资源在任务需要时由 `read_file` 读取。发现和加载都不执行任何东西。
 
 ## 目录
 
@@ -53,8 +53,8 @@ description: Extract text and tables from PDFs. Use when a task needs a PDF's co
 | `license`、`compatibility`、`metadata` | 解析并保留，不解释执行 |
 | `allowed-tools` | 仅作兼容信息，不产生任何授权。见[安全](#安全) |
 | `argument-hint` | skill 参数的提示文本，随元数据展示 |
-| `user-invocable` | 默认 `true`。`false` 时不能被 `$name` 提及，也不出现在 `/skills`；模型仍可加载 |
-| `disable-model-invocation` | 默认 `false`。`true` 时不出现在提示索引，`skill` 工具拒绝加载；用户的 `$name` 提及仍可运行 |
+| `user-invocable` | 默认 `true`。`false` 时不出现在 `$` 补全与 `/skills`，没有 pick 能运行它；模型仍可加载 |
+| `disable-model-invocation` | 默认 `false`。`true` 时不出现在提示索引，`skill` 工具拒绝加载；用户的 pick 仍可运行 |
 | `context` | v1 不支持 `fork`；按 inline 运行，工具输出会说明这一点 |
 | 其他字段 | 保留在原始 frontmatter 中，忽略 |
 
@@ -82,55 +82,57 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
    该块的预算是 4,000 字符。放不下时降级为纯名字，并在最后一行提示用 `skill({query})` 搜索；描述不会
    被截成半行。没有有效 skill 时整块省略。进入提示的只有名字和描述，正文永远不进。
 3. **加载。** `skill({ "name": "claude:pdf-processing" })` 返回正文、skill 的根路径、`sha256` 和
-   资源清单。模型只在任务需要时用 `read_file` 读某个资源，照常经过路径守卫和沙箱。用户的 `$name`
-   提及不经工具拿到同一份正文，见[使用](#使用)。
+   资源清单。模型只在任务需要时用 `read_file` 读某个资源，照常经过路径守卫和沙箱。用户选中的 `$name`
+   pill 不经工具拿到同一份正文，见[使用](#使用)。
 
 ## 身份与覆盖
 
 - 规范 id 是 `source:name`，例如 `claude:pdf-processing`。
 - 同一 source 内，workspace 的 skill 覆盖同名的 user skill。
 - 不同 source 可以同名：两者并存，索引中带来源以区分。
-- 裸名只在全局唯一时可用；有歧义时 `skill` 工具列出候选、不自动选，`$name` 提及只有在恰好一个
-  候选是 user-invocable 时才加载。
+- 裸名只在全局唯一时可用；有歧义时 `skill` 工具列出候选、不自动选，裸名 pill 只有在恰好一个候选是
+  user-invocable 时才加载。
 - 校验失败的 skill 不会出现在列表或加载中，但会作为 issue 报告，而不是静默跳过。
 
-设置里的 `skills` 只门控提示索引；`$name` 提及和 `skill` 工具不依赖它。要彻底关闭，在 `cordis.yml`
+设置里的 `skills` 只门控提示索引；`$` 补全的 pick 和 `skill` 工具不依赖它。要彻底关闭，在 `cordis.yml`
 中关掉 `tools-skill` 或 `catalog` 行。
 
 ## 使用
 
-用户在消息里提及 skill 来运行它：`$name`，或用 `$source:name` 指定来源。提及可以出现在文本的任意
-位置，可以是键入的文本，也可以是补全产生的 pill。
+用户通过 `$` 补全选中 skill 来运行它：pick 把 **pill**（胶囊）写进消息——`$name`，名字出现在多个
+来源时是 `$source:name`——只有 pill 才会加载 skill。手输或粘贴的 `$name` 是纯文本：不加载正文、
+不产生任何提示，也不会点名触发 skill。模型仍可在任务明显命中某个 skill 的 description 时自行用
+`skill` 工具加载——这与 `$name` 文本无关。
 
 | 规则 | 行为 |
 | --- | --- |
-| 多个提及 | 一条消息可以提及任意多个 skill，全部加载 |
-| 作用域 | 提及只在当轮生效；下一轮要再次提及才会再运行 |
+| 多个 pill | 一条消息可以带任意多个 skill pill，全部加载 |
+| 作用域 | pill 只在当轮生效；下一轮要消息再次带上该 pill 才会再加载 |
 | 注入 | 消息原文原样保留，skill 的 `SKILL.md` 正文以 `<skill>` 片段随该轮注入，其后是固定指导声明和覆盖消息的 `## Task` 标题 |
-| 未命中 | `$name` 保留为字面文本并给出提示——以数字开头的名字如 `$5` 保持安静——不猜测、不改写原文 |
-| 不是提及 | `$PATH`、`$ARGUMENTS`、`$Demo`、`$(`、`$ 5` 保持字面——提及必须是小写的 skill 名——`$$` 转义为字面 `$`，所以 `$$name` 不加载任何东西 |
-| 门控 | `user-invocable: false` 不能被提及，提示会说明留给模型，模型仍可加载；`disable-model-invocation: true` 可被提及运行，而 `skill` 工具仍拒绝 |
+| 纯文本 | 手输或粘贴的 `$name` 是纯文本：不加载正文、不产生提示，不猜测、不改写原文 |
+| 不是提及 | 只有 pick 产生的 pill 才是提及；文本里的 `$name` 不是提及，什么都不加载 |
+| 门控 | `user-invocable: false` 不出现在 `$` 补全、选不中，落在它身上的 pill 会被拒绝并提示，留给模型，模型仍可加载；`disable-model-invocation: true` 可被 pick 运行，而 `skill` 工具仍拒绝 |
 
 输入区里敲 `$` 会弹出 skill 补全，与 `@` 引用选择器、`/` 命令选择器并列。列表显示 skill 的完整名字，
 不截断，悬停一行可以看到它的描述。选中补全会把提及写成 **pill**（胶囊），和 `@` 引用的 pill 是同一
-种，写在你输入的位置：`$name`；名字出现在多个来源时是 `$source:name`。全角 `＄` 同样触发。
+种，写在你输入的位置：`$name`；名字出现在多个来源时是 `$source:name`。Enter 或 Tab 把高亮行补成
+pill；手输全名后按 Enter 会把提及补成 pill（再按 Enter 发送）。全角 `＄` 同样打开补全。
 
 pill 是文本中的一个整体：Backspace 或 Delete 一次删掉整个 pill，光标不会落进它里面。skill pill 和
 `@` 引用 pill 可以在同一条消息里混用；每条消息最多 20 个，skill 与引用共用这个上限。只有选中补全
-才会产生 pill：手输或粘贴的 `$name` 是普通文本——粘贴的记号不是 pick——但同样生效，照上文规则加载
-skill。消息发送后，气泡里的提及渲染成同样的 pill，重新打开会话后仍然保留；点击 skill pill 会打开该
+才会产生 pill：手输或粘贴的 `$name` 是普通文本——粘贴的记号不是 pick——普通文本不加载任何 skill。
+消息发送后，气泡里的提及渲染成同样的 pill，重新打开会话后仍然保留；点击 skill pill 会打开该
 skill 的 `SKILL.md`。还在输入框里的 pill 同样可点击跳转：点击即打开对应目标——`$` skill pill 打开该
 skill 的 `SKILL.md`——只有文件夹 pill 仅落光标。
 
 裸名存在于多个来源时，只有恰好一个候选是 user-invocable 才会加载；否则保留原文并提示候选——按 id
-提及，如 `$claude:demo`。解析器也接受链接形式 `[$name](skill://source:name)` 用于精确定位；输入区
-不会生成它。
+选中，如 `$claude:demo`。
 
-提及只在普通消息里识别：slash 命令的参数不会被扫描，所以自定义命令的 `$ARGUMENTS` 占位符保持自己的
-含义。每个加载了 skill 的提及写一条 `kind: "skill"` 审计记录，`via: "mention"`。
+纯文本从不按 `$name` 解析，所以自定义命令的 `$ARGUMENTS` 占位符保持自己的含义。每个加载了 skill 的
+pick 写一条 `kind: "skill"` 审计记录，`via: "mention"`。
 
-`/skills` 只浏览：列出可被你提及的 skill（含来源与作用域），`/skills <name>` 显示单个 skill 的元数据
-与文件路径，不启动回合。skill 只通过提及运行。
+`/skills` 只浏览：列出可被你选中的 skill（含来源与作用域），`/skills <name>` 显示单个 skill 的元数据
+与文件路径，不启动回合。skill 只通过 pick 产生的 pill 运行。
 
 `skill` 工具是模型侧：
 
@@ -155,7 +157,7 @@ skill，不做猜测。
 - **资源不越出 skill。** 清单遍历跳过 symlink 与隐藏目录，真正的读取走与其他文件相同的路径守卫。
 - **输入有界。** `SKILL.md` 上限 256 KB，YAML alias 受限，超大或恶意文件会被拒绝而不是解析。
 - **审计。** 每次加载写一条 `kind: "skill"` 记录，含 id、source、scope、路径、hash 和触发方式
-  （工具加载是 `tool`，用户提及是 `mention`），工具结果也会带上 hash。见[决策轨迹](/zh/guide/audit)。
+  （工具加载是 `tool`，用户 pick 是 `mention`），工具结果也会带上 hash。见[决策轨迹](/zh/guide/audit)。
 
 已知限制：`workspace-read` 沙箱模式下，`read_file` 不能读工作区之外，因此 `~/.claude/skills/...`
 这类用户级 skill 的资源会被拒绝。把 skill 复制进 `.comonad/skills`，或切换沙箱模式。见
@@ -164,16 +166,17 @@ skill，不做猜测。
 ## 验证
 
 1. 在 `.claude/skills/demo/SKILL.md` 写 `description: >` 和 `references/notes.md`，Reload Window。
-2. `/skills` 列出 `claude:demo`；`/skills demo` 显示元数据与路径；`$demo summarize the notes`
-   注入正文并运行回合。
-3. Comonad 存储下的审计日志（`audit/<day>.jsonl`）出现 `kind: "skill"` 记录，含 id、路径、hash 与
+2. `/skills` 列出 `claude:demo`；`/skills demo` 显示元数据与路径；输入 `$demo` 按 Enter 补成
+   `$demo` pill，在旁边写 `summarize the notes` 发送，注入正文并运行回合。
+3. 手输 `$demo` 或粘贴含 `$skill` 的文本：原文照发——不提示、不注入。
+4. Comonad 存储下的审计日志（`audit/<day>.jsonl`）出现 `kind: "skill"` 记录，含 id、路径、hash 与
    `via: "mention"`。
-4. 再加 `.comonad/skills/demo`：两者并存，`$demo` 有歧义，提示会列出候选，`$claude:demo` /
-   `$comonad:demo` 直接加载。
-5. `name` 与目录名不一致的 `SKILL.md` 成为 issue：不出现在提示与列表中，工具会报告。
-6. 未受信任的工作区：项目根隐藏，只剩用户级 skill。
-7. `disable-model-invocation: true`：提示索引不列出，`skill` 工具拒绝，`$demo` 仍可运行。
-8. 关掉 `tools-skill` 行：工具消失；关掉 `catalog` 行：索引、工具与 `$name` 提及一起消失。
+5. 再加 `.comonad/skills/demo`：两者并存，`$` 补全写成 `$claude:demo` / `$comonad:demo`，裸名
+   `$demo` pill 会被判为歧义并提示候选。
+6. `name` 与目录名不一致的 `SKILL.md` 成为 issue：不出现在提示与列表中，工具会报告。
+7. 未受信任的工作区：项目根隐藏，只剩用户级 skill。
+8. `disable-model-invocation: true`：提示索引不列出，`skill` 工具拒绝，pick `$demo` 仍可运行。
+9. 关掉 `tools-skill` 行：工具消失；关掉 `catalog` 行：索引、工具与 `$` 补全一起消失。
 
 ## v1 的非目标
 

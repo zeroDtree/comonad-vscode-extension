@@ -7,7 +7,7 @@ import { parse as parseYaml } from 'yaml';
 
 /**
  * Agent Skills: the four discovery roots, SKILL.md parsing with real YAML, identity,
- * search, prompt-index budgeting and the text the tool and a `$name` mention show. Pure module:
+ * search, prompt-index budgeting and the text the tool and a picked skill show. Pure module:
  * nothing here touches the session, the policy or vscode.
  */
 
@@ -284,7 +284,7 @@ export function searchSkills(skills: Skill[], query: string, limit = 20): Skill[
 		.slice(0, cap);
 }
 
-/** The skills a `$name` mention may list. */
+/** The skills a pick from the skill picker may name. */
 export function userSkills(skills: Skill[]): Skill[] {
 	return skills.filter((skill) => skill.userInvocable);
 }
@@ -306,18 +306,13 @@ export function previewDescription(description: string): string {
 const INDEX_HINT = '- Too many skills to list in full; call skill({ query }) to search by name or description.';
 
 /**
- * The trigger rules that follow the prompt index: a `$name` mention is already loaded for the
- * turn, a plain-text naming or a description match still needs the model to act, mentions never
- * carry across turns. Fixed text, appended outside the SKILL_INDEX_MAX_CHARS budget.
+ * The trigger rules that follow the prompt index: a picked skill arrives as a block in that
+ * turn's message and is followed as written, and a task that clearly matches a description may
+ * load the skill through the tool. A name written in plain prose is never a request. Fixed text,
+ * appended outside the SKILL_INDEX_MAX_CHARS budget.
  */
-export const SKILL_TRIGGER_RULES = [
-	'Trigger rules:',
-	'- A skill the user mentions inline as $name or $source:name is already loaded for this turn; follow it.',
-	'- When the user names a skill in plain text, or the task clearly matches a description above, use that skill for this turn.',
-	'- Multiple mentions mean use them all.',
-	'- Do not carry a skill across turns unless the user mentions it again.',
-	'- To load a skill yourself, use the skill tool before following it.',
-].join('\n');
+export const SKILL_TRIGGER_RULES =
+	'A skill picked from the `$` completion arrives as a `<skill>` block in the user\'s message for that turn — follow it; multiple picks mean use them all; do not carry skills across turns unless picked again. Otherwise, when the task clearly matches a skill\'s description above, load it with the `skill` tool and use it. A `$name` written in plain prose is not a request: nothing loads unless the user picked it.';
 
 /**
  * The prompt index: model-invocable skills only, one whole line each, `source:name` for a
@@ -426,16 +421,16 @@ function summaryLines(skill: Skill): string[] {
 		lines.push('Context: fork is not supported; the skill runs inline in this session.');
 	}
 	if (skill.disableModelInvocation) {
-		lines.push(`Model invocation: disabled; the model cannot load it. A user mention $${skill.id} still runs it.`);
+		lines.push(`Model invocation: disabled; the model cannot load it. A user pick $${skill.id} still runs it.`);
 	}
 	if (!skill.userInvocable) {
 		lines.push('User invocation: disabled; the model loads it when needed.');
 	}
-	lines.push(`Usage: $${skill.id} <task>`);
+	lines.push(`Pick $${skill.id} in the composer and send a task.`);
 	return lines;
 }
 
-/** Metadata only: what a `$name` mention shows, without the body. */
+/** Metadata only: what a picked skill shows, without the body. */
 export function formatSkillSummary(skill: Skill): string {
 	return withFooter(summaryLines(skill).join('\n'));
 }
@@ -473,7 +468,7 @@ export function formatSkillList(skills: Skill[]): string {
 	}
 	const lines = [
 		`Skills (${skills.length}) — call skill({ name }) to load one, skill({ query }) to search:`,
-		'The user runs a skill by mentioning $name in their message.',
+		'The user runs a skill by picking $name from the `$` completion in the composer.',
 		...skills.map(listLine),
 	];
 	return withFooter(lines.join('\n'));

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
+import type { ReferenceLike } from '../lib/reference-format';
 import { parseSkill, SKILL_FOOTER, type Skill, type SkillSource } from '../lib/skills';
-import { expandSkillMentions, parseSkillMentions, type SkillMention } from '../lib/skill-mentions';
+import { expandSkillMentions, type SkillMentionLoad } from '../lib/skill-mentions';
 
 /**
- * The `$name` mention parser and expansion: trigger and escape rules, ref boundaries, case
- * strictness, link mentions, deduplication, the user-invocable gate, ambiguity and miss notices,
- * and the exact shape of the injected turn text.
+ * The pick-driven skill expansion: only a skill pick loads anything, prose `$name` is inert, and
+ * the suite pins the injected shape (block, footer, `## Task`), the pick order and deduplication,
+ * the user-invocable gate, both ambiguity branches, the stale notice, the idempotence guard, the
+ * seam assembly of an already-expanded text, and the no-pick passthrough with zero notices.
  */
 
 interface BuildOptions {
@@ -34,120 +36,38 @@ function build(name: string, options: BuildOptions = {}): Skill {
 	return parsed.skill;
 }
 
-function refs(text: string): string[] {
-	return parseSkillMentions(text).map((mention) => mention.ref);
+/** One skill pick as the composer sends it; the expansion reads only the request. */
+function pick(ref: string): { request: ReferenceLike } {
+	return { request: { kind: 'skill', path: ref } };
 }
 
-suite('Skill mention parsing', () => {
-	test('a bare mention captures the ref and the span that includes the $', () => {
-		const text = 'run $demo now';
-		const mentions = parseSkillMentions(text);
-		assert.deepStrictEqual(mentions, [{ ref: 'demo', start: 4, end: 9 }]);
-		assert.strictEqual(text.slice(mentions[0]!.start, mentions[0]!.end), '$demo');
+/** A non-skill pick: never a skill load, however it is named. */
+function filePick(path: string): { request: ReferenceLike } {
+	return { request: { kind: 'file', path } };
+}
+
+function loadIds(loads: SkillMentionLoad[]): string[] {
+	return loads.map((load) => load.skill.id);
+}
+
+suite('Skill pick expansion', () => {
+	test('no pick returns the text unchanged, with no loads and no notices', () => {
+		const text = 'plain prose $demo $skill $nope and a $PATH variable';
+		assert.deepStrictEqual(expandSkillMentions([build('demo')], text, []), { text, loads: [], notices: [] });
+		// A file pick beside the prose changes nothing: only a skill pick is a load.
+		assert.deepStrictEqual(expandSkillMentions([build('demo')], text, [filePick('a.ts')]), {
+			text,
+			loads: [],
+			notices: [],
+		});
 	});
 
-	test('the ref is greedy: source:name and hyphens belong to it', () => {
-		assert.deepStrictEqual(refs('$comonad:demo'), ['comonad:demo']);
-		assert.deepStrictEqual(refs('$alpha-beta2'), ['alpha-beta2']);
-		assert.deepStrictEqual(refs('$a:b-c'), ['a:b-c']);
-		const text = '[$demo](skill://comonad:demo)';
-		const [only] = parseSkillMentions(text);
-		assert.strictEqual(only?.ref, 'comonad:demo');
-		assert.strictEqual(text.slice(only!.start, only!.start + 5), '$demo');
-		assert.strictEqual(only!.end, text.length, 'a link mention runs through the closing )');
-	});
-
-	test('a dot is a legal boundary; CJK adjacency does not matter', () => {
-		assert.deepStrictEqual(refs('$alpha.skill'), ['alpha']);
-		assert.deepStrictEqual(refs('看$a.ts'), ['a']);
-		const mentions = parseSkillMentions('看$a.ts');
-		assert.strictEqual(mentions[0]!.start, 1);
-		assert.strictEqual(mentions[0]!.end, 3);
-	});
-
-	test('a ref followed by [a-z0-9_:-] is not a mention at all', () => {
-		assert.deepStrictEqual(parseSkillMentions('$beta_extra'), []);
-		assert.deepStrictEqual(parseSkillMentions('$node_modules'), []);
-		assert.deepStrictEqual(parseSkillMentions('$demo:foo:bar'), []);
-		assert.deepStrictEqual(parseSkillMentions('$demo:'), []);
-		assert.deepStrictEqual(parseSkillMentions('$demo-x_'), []);
-		assert.deepStrictEqual(refs('$demo.$beta_extra.x'), ['demo']);
-	});
-
-	test('$$ eats both characters and a $ right after a sigil never triggers', () => {
-		assert.deepStrictEqual(parseSkillMentions('$$demo'), []);
-		assert.deepStrictEqual(parseSkillMentions('$＄demo'), []);
-		assert.deepStrictEqual(parseSkillMentions('＄$demo'), []);
-		assert.deepStrictEqual(parseSkillMentions('$$$demo'), [], 'the third $ is right after the second');
-		assert.deepStrictEqual(refs('$$demo and $real'), ['real']);
-		assert.deepStrictEqual(refs('$x$$demo'), ['x']);
-	});
-
-	test('case is strict and a trigger must be followed by [a-z0-9]', () => {
-		for (const text of ['$Demo', '$PATH', '$ARGUMENTS', '$(', '$ 5', '$-x', '$_x', '$', '$$']) {
-			assert.deepStrictEqual(parseSkillMentions(text), [], text);
-		}
-	});
-
-	test('a digit-led ref parses like any SKILL.md name', () => {
-		assert.deepStrictEqual(refs('$2024-report and $1 and $5x'), ['2024-report', '1', '5x']);
-		assert.deepStrictEqual(refs('$1.50 and $5'), ['1', '5']);
-	});
-
-	test('the fullwidth ＄ is the same trigger', () => {
-		const text = '＄demo';
-		assert.deepStrictEqual(parseSkillMentions(text), [{ ref: 'demo', start: 0, end: 5 }]);
-		assert.strictEqual(text.slice(0, 5), '＄demo');
-	});
-
-	test('a link mention extracts the skill:// target, trimmed, spaces allowed', () => {
-		assert.deepStrictEqual(refs('[$demo](skill://comonad:demo)'), ['comonad:demo']);
-		assert.deepStrictEqual(refs('[$demo](  skill://comonad:demo  )'), ['comonad:demo']);
-		assert.deepStrictEqual(refs('[$demo] ( skill://comonad:demo )'), ['comonad:demo']);
-		assert.deepStrictEqual(refs('[$demo](skill://)'), ['demo'], 'an empty target ref falls back to the name');
-	});
-
-	test('[$name]() falls back to the plain name as an inline mention', () => {
-		assert.deepStrictEqual(parseSkillMentions('[$demo]()'), [{ ref: 'demo', start: 1, end: 6 }]);
-		assert.deepStrictEqual(refs('[$comonad:demo]()'), ['comonad:demo']);
-	});
-
-	test('a link without a $ is never a mention', () => {
-		assert.deepStrictEqual(parseSkillMentions('[beta](/tmp/beta)'), []);
-		assert.deepStrictEqual(parseSkillMentions('[gamma](skill://gamma)'), []);
-		assert.deepStrictEqual(refs('see [beta](/tmp/beta) and [$gamma](skill://gamma)'), ['gamma']);
-	});
-
-	test('the same ref counts once, keeping its first occurrence', () => {
-		const text = '$alpha x $beta y $alpha';
-		const mentions = parseSkillMentions(text);
-		assert.deepStrictEqual(
-			mentions.map((mention) => [mention.ref, mention.start]),
-			[
-				['alpha', 0],
-				['beta', 9],
-			],
-		);
-		const mixed = '[$demo](skill://demo) then $demo';
-		assert.deepStrictEqual(parseSkillMentions(mixed).map((m: SkillMention) => [m.ref, m.start]), [['demo', 1]]);
-	});
-
-	test('several mentions in one message are all kept, in order', () => {
-		assert.deepStrictEqual(refs('$beta and $alpha and $comonad:demo'), ['beta', 'alpha', 'comonad:demo']);
-	});
-});
-
-suite('Skill mention expansion', () => {
-	test('no mention returns the text unchanged', () => {
-		const text = 'plain text $PATH and $$demo and $beta_extra';
-		assert.deepStrictEqual(expandSkillMentions([build('demo')], text), { text, loads: [], notices: [] });
-	});
-
-	test('one mention injects one block, the footer, ## Task and the original text', () => {
+	test('one pick injects one block, the footer, ## Task and the original text', () => {
 		const skill = build('demo', { body: '# demo\n\nDo the thing.\n' });
-		const expansion = expandSkillMentions([skill], 'run $demo now');
+		const text = 'run $demo now';
+		const expansion = expandSkillMentions([skill], text, [pick('demo')]);
 		const block = `<skill name="comonad:demo" path="/skills/demo/SKILL.md">\n# demo\n\nDo the thing.\n</skill>`;
-		assert.strictEqual(expansion.text, [block, SKILL_FOOTER, '## Task', 'run $demo now'].join('\n\n'));
+		assert.strictEqual(expansion.text, [block, SKILL_FOOTER, '## Task', text].join('\n\n'));
 		assert.deepStrictEqual(
 			expansion.loads.map((load) => [load.ref, load.skill.id]),
 			[['demo', 'comonad:demo']],
@@ -156,15 +76,14 @@ suite('Skill mention expansion', () => {
 	});
 
 	test('an empty body gets the placeholder inside the block', () => {
-		const skill = build('demo', { body: '' });
-		const expansion = expandSkillMentions([skill], '$demo');
+		const expansion = expandSkillMentions([build('demo', { body: '' })], '$demo', [pick('demo')]);
 		assert.ok(expansion.text.includes('\n(the SKILL.md body is empty)\n'));
 	});
 
-	test('every mention is loaded, in first-occurrence order', () => {
+	test('every pick is loaded in span order', () => {
 		const skills = [build('alpha'), build('beta')];
 		const text = 'x $beta y $alpha z';
-		const expansion = expandSkillMentions(skills, text);
+		const expansion = expandSkillMentions(skills, text, [pick('beta'), pick('alpha')]);
 		const blocks = expansion.loads.map(
 			({ skill }) => `<skill name="${skill.id}" path="${skill.path}">\n${skill.body}\n</skill>`,
 		);
@@ -175,63 +94,63 @@ suite('Skill mention expansion', () => {
 		);
 	});
 
-	test('the same skill is injected once even through different refs', () => {
-		const expansion = expandSkillMentions([build('alpha')], '$alpha $comonad:alpha $alpha');
-		assert.deepStrictEqual(
-			expansion.loads.map((load) => load.skill.id),
-			['comonad:alpha'],
-		);
+	test('the same skill is taken once, whichever ref named it', () => {
+		const expansion = expandSkillMentions([build('alpha')], '$alpha $comonad:alpha $alpha', [
+			pick('alpha'),
+			pick('comonad:alpha'),
+			pick('alpha'),
+		]);
+		assert.deepStrictEqual(loadIds(expansion.loads), ['comonad:alpha']);
 		assert.strictEqual(expansion.text.split('<skill ').length - 1, 1);
 	});
 
 	test('a skill that is not user-invocable is refused with a notice', () => {
 		const hidden = build('hidden', { frontmatter: 'user-invocable: false\n' });
-		const expansion = expandSkillMentions([hidden], 'run $hidden now');
+		const text = 'run $hidden now';
+		const expansion = expandSkillMentions([hidden], text, [pick('hidden')]);
 		assert.deepStrictEqual(expansion.loads, []);
 		assert.deepStrictEqual(expansion.notices, [
 			'Skill $comonad:hidden is not user-invocable (user-invocable: false). ' +
 				'The model can still load it when a task needs it.',
 		]);
-		assert.strictEqual(expansion.text, 'run $hidden now');
+		assert.strictEqual(expansion.text, text);
 	});
 
-	test('disable-model-invocation does not block an explicit user mention', () => {
+	test('disable-model-invocation does not block an explicit user pick', () => {
 		const hidden = build('hidden', { frontmatter: 'disable-model-invocation: true\n' });
-		const expansion = expandSkillMentions([hidden], '$hidden');
-		assert.deepStrictEqual(
-			expansion.loads.map((load) => load.skill.id),
-			['comonad:hidden'],
-		);
+		const expansion = expandSkillMentions([hidden], '$hidden', [pick('hidden')]);
+		assert.deepStrictEqual(loadIds(expansion.loads), ['comonad:hidden']);
 	});
 
-	test('an ambiguous ref with no user-invocable candidate lists them all', () => {
+	test('an ambiguous pick with no user-invocable candidate lists them all', () => {
 		const skills = [
 			build('demo', { source: 'comonad', frontmatter: 'user-invocable: false\n' }),
 			build('demo', { source: 'claude', frontmatter: 'user-invocable: false\n' }),
 		];
-		const expansion = expandSkillMentions(skills, 'use $demo');
+		const text = 'use $demo';
+		const expansion = expandSkillMentions(skills, text, [pick('demo')]);
 		assert.deepStrictEqual(expansion.loads, []);
 		assert.deepStrictEqual(expansion.notices, [
 			'Skill "$demo" matches 2 skills and none of them is user-invocable: $comonad:demo, $claude:demo.',
 		]);
-		assert.strictEqual(expansion.text, 'use $demo');
+		assert.strictEqual(expansion.text, text);
 	});
 
-	test('an ambiguous ref with two user-invocable candidates asks for an id', () => {
+	test('an ambiguous pick with two user-invocable candidates asks for an id', () => {
 		const skills = [build('demo', { source: 'comonad' }), build('demo', { source: 'claude' })];
-		const expansion = expandSkillMentions(skills, 'use $demo');
+		const expansion = expandSkillMentions(skills, 'use $demo', [pick('demo')]);
 		assert.deepStrictEqual(expansion.loads, []);
 		assert.deepStrictEqual(expansion.notices, [
-			'Skill "$demo" matches more than one skill; mention one by id: $comonad:demo, $claude:demo.',
+			'Skill "$demo" matches more than one skill; pick one by id: $comonad:demo, $claude:demo.',
 		]);
 	});
 
-	test('an ambiguous ref with exactly one user-invocable candidate loads it', () => {
+	test('an ambiguous pick with exactly one user-invocable candidate loads it', () => {
 		const skills = [
 			build('demo', { source: 'comonad', frontmatter: 'user-invocable: false\n' }),
 			build('demo', { source: 'claude' }),
 		];
-		const expansion = expandSkillMentions(skills, '$demo');
+		const expansion = expandSkillMentions(skills, '$demo', [pick('demo')]);
 		assert.deepStrictEqual(
 			expansion.loads.map((load) => [load.ref, load.skill.id]),
 			[['demo', 'claude:demo']],
@@ -239,53 +158,82 @@ suite('Skill mention expansion', () => {
 		assert.deepStrictEqual(expansion.notices, []);
 	});
 
-	test('a source:name ref sidesteps ambiguity', () => {
+	test('a source:name pick sidesteps ambiguity', () => {
 		const skills = [build('demo', { source: 'comonad' }), build('demo', { source: 'claude' })];
-		const expansion = expandSkillMentions(skills, '$comonad:demo');
-		assert.deepStrictEqual(
-			expansion.loads.map((load) => load.skill.id),
-			['comonad:demo'],
-		);
+		const expansion = expandSkillMentions(skills, '$comonad:demo', [pick('comonad:demo')]);
+		assert.deepStrictEqual(loadIds(expansion.loads), ['comonad:demo']);
 		assert.deepStrictEqual(expansion.notices, []);
 	});
 
-	test('an unknown ref gets a notice and keeps the text', () => {
-		const expansion = expandSkillMentions([build('demo')], 'run $nope now');
+	test('a pick that no longer resolves is stale and always notices', () => {
+		const text = 'run $nope now';
+		const expansion = expandSkillMentions([build('demo')], text, [pick('nope')]);
 		assert.deepStrictEqual(expansion.loads, []);
-		assert.deepStrictEqual(expansion.notices, [
-			'No skill matches "$nope". Run /skills to list the skills you can use.',
+		assert.deepStrictEqual(expansion.notices, ['Skill "$nope" is no longer available.']);
+		assert.strictEqual(expansion.text, text);
+		// A pick had a source: a digit-led ref notices too, with no letter-led exemption.
+		assert.deepStrictEqual(expandSkillMentions([build('demo')], '$1', [pick('1')]).notices, [
+			'Skill "$1" is no longer available.',
 		]);
-		assert.strictEqual(expansion.text, 'run $nope now');
 	});
 
-	test('a ref that matches nothing raises no notice unless it is letter-led', () => {
-		const text = '[$x](skill://PATH) and [$y](skill://1) and $1 and $5x';
-		assert.deepStrictEqual(expandSkillMentions([build('demo')], text), { text, loads: [], notices: [] });
+	test('a pick whose block the text already carries is skipped whole', () => {
+		const skill = build('demo');
+		const block = `<skill name="comonad:demo" path="/skills/demo/SKILL.md">\n${skill.body}\n</skill>`;
+		const text = `${block}\n\n${SKILL_FOOTER}\n\n## Task\n\nrun $demo now`;
+		const expansion = expandSkillMentions([skill], text, [pick('demo')]);
+		assert.deepStrictEqual(expansion, { text, loads: [], notices: [] }, 'no second injection, no load, no notice');
 	});
 
-	test('a digit-led skill name loads like any other', () => {
-		const expansion = expandSkillMentions([build('2024-report')], 'run $2024-report now');
-		assert.deepStrictEqual(
-			expansion.loads.map((load) => load.skill.id),
-			['comonad:2024-report'],
+	test('a resend of an expanded prompt never injects a block twice', () => {
+		const skill = build('demo');
+		const input = 'look $demo now';
+		const first = expandSkillMentions([skill], input, [pick('demo')]);
+		assert.strictEqual(first.loads.length, 1);
+		// The resend carries the stored text and the pills shifted onto it: same pick, no new block.
+		const shift = first.text.length - input.length;
+		const moved = [{ start: 5 + shift, end: 10 + shift, request: { kind: 'skill' as const, path: 'demo' } }];
+		const second = expandSkillMentions([skill], first.text, moved);
+		assert.deepStrictEqual(second, { text: first.text, loads: [], notices: [] });
+		assert.strictEqual(first.text.split('<skill ').length - 1, 1);
+	});
+
+	test('an already-expanded text gets only the new blocks prepended (the seam)', () => {
+		const alpha = build('alpha');
+		const beta = build('beta');
+		const input = 'look $alpha now';
+		const first = expandSkillMentions([alpha], input, [pick('alpha')]);
+		const grown = `${first.text}\n\nand $beta now`;
+		const expansion = expandSkillMentions([alpha, beta], grown, [pick('alpha'), pick('beta')]);
+		assert.deepStrictEqual(loadIds(expansion.loads), ['comonad:beta'], 'the old pick is skipped, the new one loads');
+		assert.ok(expansion.text.startsWith('<skill name="comonad:beta"'), 'the new block leads the text');
+		assert.ok(expansion.text.endsWith(grown), 'the text stays the exact suffix');
+		assert.strictEqual(
+			expansion.text,
+			`<skill name="comonad:beta" path="/skills/beta/SKILL.md">\n${beta.body}\n</skill>\n\n${grown}`,
+			'no second footer and no second ## Task',
 		);
-		assert.deepStrictEqual(expansion.notices, []);
-		assert.ok(expansion.text.startsWith('<skill name="comonad:2024-report" path='));
+		assert.strictEqual(expansion.text.split(SKILL_FOOTER).length - 1, 1);
+		assert.strictEqual(expansion.text.split('## Task').length - 1, 1);
+		// The suffix shift the panel stores by still moves every pill onto its notation.
+		const notation = '\x24alpha';
+		const at = grown.indexOf(notation);
+		assert.ok(at >= 0, 'the pill notation is in the text');
+		const shift = expansion.text.length - grown.length;
+		assert.strictEqual(expansion.text.slice(at + shift, at + shift + notation.length), notation);
 	});
 
 	test('loads and notices come together, one block per load', () => {
 		const skills = [build('demo'), build('hidden', { frontmatter: 'user-invocable: false\n' })];
-		const expansion = expandSkillMentions(skills, '$demo then $hidden then $nope');
-		assert.deepStrictEqual(
-			expansion.loads.map((load) => load.skill.id),
-			['comonad:demo'],
-		);
+		const text = '$demo then $hidden then $nope';
+		const expansion = expandSkillMentions(skills, text, [pick('demo'), pick('hidden'), pick('nope')]);
+		assert.deepStrictEqual(loadIds(expansion.loads), ['comonad:demo']);
 		assert.deepStrictEqual(expansion.notices, [
 			'Skill $comonad:hidden is not user-invocable (user-invocable: false). ' +
 				'The model can still load it when a task needs it.',
-			'No skill matches "$nope". Run /skills to list the skills you can use.',
+			'Skill "$nope" is no longer available.',
 		]);
 		assert.ok(expansion.text.startsWith('<skill name="comonad:demo" path='));
-		assert.ok(expansion.text.endsWith(`## Task\n\n$demo then $hidden then $nope`));
+		assert.ok(expansion.text.endsWith(`## Task\n\n${text}`));
 	});
 });

@@ -395,9 +395,10 @@ suite('Skill index', () => {
 		const text = skillIndexLines([build('demo')], full.length);
 		assert.strictEqual(indexOnly(text), full, 'the budget covers the index alone');
 		assert.strictEqual(text, `${full}\n\n${SKILL_TRIGGER_RULES}`);
-		assert.ok(SKILL_TRIGGER_RULES.includes('$name'), 'the rules teach the inline $name mention');
-		assert.ok(SKILL_TRIGGER_RULES.includes('$source:name'));
-		assert.ok(SKILL_TRIGGER_RULES.includes('skill tool'));
+		assert.ok(SKILL_TRIGGER_RULES.includes('picked from the `$` completion'), 'the pick is the only trigger');
+		assert.ok(SKILL_TRIGGER_RULES.includes('not a request'), 'a prose name is not a trigger');
+		assert.ok(SKILL_TRIGGER_RULES.includes('`skill` tool'), 'a description match still loads through the tool');
+		assert.ok(!SKILL_TRIGGER_RULES.includes('names a skill in plain text'), 'prose naming never triggers');
 	});
 });
 
@@ -430,7 +431,7 @@ suite('Skill formatting', () => {
 
 	test('a summary carries the metadata and usage but never the body', () => {
 		const text = formatSkillSummary(skill);
-		assert.match(text, /^Usage: \$comonad:demo <task>$/m);
+		assert.match(text, /^Pick \$comonad:demo in the composer and send a task\.$/m);
 		assert.ok(!text.includes('# demo'));
 		assert.ok(text.endsWith(SKILL_FOOTER));
 		const long = 'word '.repeat(100).trim();
@@ -445,7 +446,7 @@ suite('Skill formatting', () => {
 		const text = formatSkillSummary(hidden);
 		assert.match(
 			text,
-			/^Model invocation: disabled; the model cannot load it\. A user mention \$comonad:hidden still runs it\.$/m,
+			/^Model invocation: disabled; the model cannot load it\. A user pick \$comonad:hidden still runs it\.$/m,
 		);
 		assert.match(text, /^User invocation: disabled/m);
 	});
@@ -454,7 +455,7 @@ suite('Skill formatting', () => {
 		assert.match(formatSkillList([]), /^No skills available\./);
 		const text = formatSkillList([skill, build('hidden', { frontmatter: 'disable-model-invocation: true\n' })]);
 		assert.match(text, /^Skills \(2\)/);
-		assert.match(text, /^The user runs a skill by mentioning \$name in their message\.$/m);
+		assert.match(text, /^The user runs a skill by picking \$name from the `\$` completion in the composer\.$/m);
 		assert.match(text, /^- comonad:demo \(workspace\) — Extract text\.$/m);
 		assert.match(text, /^- comonad:hidden \(workspace, model-disabled\)/m);
 		assert.ok(text.endsWith(SKILL_FOOTER));
