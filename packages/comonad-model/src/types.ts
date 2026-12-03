@@ -136,8 +136,11 @@ export interface SourceRange {
  * it produced (a symbol's line range, the pages of a PDF the budgets allowed).
  */
 export interface ReferenceRequest {
-	kind: 'file' | 'folder' | 'symbol';
-	/** Workspace-relative, or absolute for a native selection. */
+	kind: 'file' | 'folder' | 'symbol' | 'skill';
+	/**
+	 * Workspace-relative, or absolute for a native selection. When `kind` is `skill`, `path` is a
+	 * skill ref — `name` or `source:name` — not a filesystem path.
+	 */
 	path: string;
 	/** 1-based; lines for text, pages for a document. Absent for folders and symbols. */
 	range?: { start: number; end: number };

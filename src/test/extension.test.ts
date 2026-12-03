@@ -81,6 +81,10 @@ import type { ApprovalDecision, ApprovalRequest, AttachmentPart, ImageAttachment
 import { objectSchema } from '../lib/types';
 import { turnsOf } from '../lib/turns';
 import { MAX_REFERENCES, asReferenceRequests, findSymbolRange, formatReference, normalizeQuery, pathEntry, rankEntries, rankPaths, referenceKey, referenceOfAttachment } from '../lib/references';
+import { SKILL_REF_PATTERN, asReferenceLike, isSkillRef, type ReferenceLike } from '../lib/reference-format';
+import { asReferenceSpans } from '../lib/reference-spans';
+import { expandSkillMentions } from '../lib/skill-mentions';
+import { parseSkill, type Skill } from '../lib/skills';
 import { pinyinOfPath, pinyinSupported } from '../lib/pinyin';
 import { mentionItems, mentionResults, WorkspaceFileCache } from '../ui/mentions';
 import { scopeOf } from '../services/references';
@@ -10174,7 +10178,7 @@ suite('Explicit references', () => {
 		assert.ok(panel.includes('expandSkillMentions(ctx.catalog.skills, input)'), 'the panel expands the mentions');
 		assert.ok(panel.includes('if (!slashName(input))'), 'a slash input is left to its command');
 		assert.ok(panel.includes("kind: 'skill'") && panel.includes("via: 'mention'"), 'every load writes its audit row');
-		assert.ok(panel.includes('turnText === input ? spans : []'), 'spans are compared against the pre-expansion text');
+		assert.ok(panel.includes('turnText.endsWith(input)'), 'spans follow the pre-expansion text as the tail');
 		assert.ok(
 			participant.includes('if (!request.command && !slashName(text))') &&
 				participant.includes('expandSkillMentions(ctx.catalog.skills, text)') &&
@@ -11333,6 +11337,45 @@ suite('Images', () => {
 		assert.match(panel, /post\(\{ type: 'addReference', reference, notation \}/);
 	});
 
+	test('a composer pill opens its pick when clicked', () => {
+		const root = join(__dirname, '..', '..');
+		const composerSource = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
+		// The pill carries its pick as data, mapped exactly as `promptPillHtml` maps a transcript pill.
+		assert.ok(composerSource.includes("node.setAttribute('data-ref-kind', request.kind)"), 'every pill names its kind');
+		assert.ok(
+			composerSource.includes("request.kind === 'file' || request.kind === 'symbol' || request.kind === 'skill'"),
+			'only a pick with a target is clickable',
+		);
+		assert.ok(
+			composerSource.includes("node.setAttribute('data-ref-path', request.path)"),
+			'a file, symbol or skill pill carries its path; a folder pill does not',
+		);
+		assert.ok(
+			composerSource.includes("node.setAttribute('data-ref-start', String(request.range.start))") &&
+				composerSource.includes("node.setAttribute('data-ref-end', String(request.range.end))"),
+			'a file pill carries its line range',
+		);
+		assert.ok(composerSource.includes("node.addEventListener('mousedown'"), 'the click still leaves the caret after the pill');
+		assert.ok(!composerSource.includes("node.addEventListener('click'"), 'the widget handles no click itself: the event bubbles to the chat');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		assert.ok(js.includes("event.target.closest('.cm-ref-pill[data-ref-path]')"), 'the delegation finds the clicked pill');
+		assert.ok(js.includes('openReference(pill)'), 'and opens it through the channel the transcript already uses');
+		assert.ok(
+			js.includes("composerMount.addEventListener('click', composerPillClick)") &&
+				js.includes("area.addEventListener('click', composerPillClick)"),
+			'both composers delegate: the main input and the edit box',
+		);
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		assert.match(
+			css,
+			/\.composer-input \.cm-editor \.cm-ref-pill\[data-ref-path\] \{\s*cursor: pointer;/,
+			'a clickable composer pill shows a pointer',
+		);
+		assert.ok(css.includes('.composer-input .cm-editor .cm-ref-pill[data-ref-path]:hover'), 'and brightens on hover');
+		assert.match(css, /\.ref-inline\[data-ref-path\] \{\s*cursor: pointer;/, 'a transcript pill shows the same pointer');
+		assert.ok(css.includes('.ref-inline[data-ref-path]:hover'), 'and the same hover');
+	});
+
 	test('a long paste becomes a chip instead of composer text', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
@@ -11571,5 +11614,167 @@ suite('PDF documents', () => {
 		assert.ok(js.includes('isPdfFile') && js.includes('composer-doc'));
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.ok(panel.includes('putDocument') && panel.includes('application\\/pdf'));
+	});
+});
+
+/** A real parsed skill, so the pill tests run the production parser over the ref they mention. */
+function skillOf(name: string): Skill {
+	const root = '/skills/' + name;
+	const parsed = parseSkill({
+		text: '---\nname: ' + name + '\ndescription: ' + name + ' does the thing.\n---\n\n# ' + name + '\n',
+		file: root + '/SKILL.md',
+		root,
+		source: 'comonad',
+		scope: 'workspace',
+	});
+	assert.ok(parsed.ok, 'the skill parses');
+	return parsed.skill;
+}
+
+/**
+ * Skill mentions as pills: the `skill` kind every layer agrees on, the notation that round-trips
+ * through ingest, the spans an expansion shifts onto its tail, and the host and webview wiring that
+ * opens a skill pill but never resolves one.
+ */
+suite('Skill mention pills', () => {
+	test('a skill pick round-trips its notation and refuses every malformed ref', () => {
+		// The notation is the sigil plus the bare ref: never quoted, because the ref grammar has no
+		// space or quote in it.
+		assert.strictEqual(formatReference({ kind: 'skill', path: 'demo' }), '$demo');
+		assert.strictEqual(formatReference({ kind: 'skill', path: 'comonad:demo' }), '$comonad:demo');
+		assert.strictEqual(SKILL_REF_PATTERN, '[a-z0-9][a-z0-9-]*(?::[a-z0-9-]+)?');
+		// The ref grammar is whole-string: `name` or `source:name`, lowercase, digit-led allowed.
+		for (const ref of ['demo', '2fa', 'a-b2', 'comonad:demo', 'source:a-b']) {
+			assert.ok(isSkillRef(ref), ref);
+		}
+		for (const ref of ['', 'Demo', 'a b', '\x241', 'a_b', '-a', 'a:b:c', 'a:', ':a', 'src/demo.md']) {
+			assert.ok(!isSkillRef(ref), JSON.stringify(ref));
+		}
+		// A pick parses back to the same request and formats back to the same notation.
+		const picked = asReferenceLike({ kind: 'skill', path: 'comonad:demo' });
+		assert.deepStrictEqual(picked, { kind: 'skill', path: 'comonad:demo' });
+		assert.strictEqual(formatReference(picked!), '$comonad:demo');
+		assert.strictEqual(referenceKey(picked!), 'skill|comonad:demo||');
+		// A skill ref is not a path: uppercase, a space, a dollar-led token and an overlong name are
+		// not refs, and a skill carries neither a range nor a symbol.
+		for (const path of ['Demo', 'a b', '\x241', 'src/demo.md', 'x'.repeat(1_025)]) {
+			assert.strictEqual(asReferenceLike({ kind: 'skill', path }), undefined, JSON.stringify(path));
+		}
+		assert.strictEqual(asReferenceLike({ kind: 'skill', path: 'demo', range: { start: 1, end: 2 } }), undefined);
+		assert.strictEqual(asReferenceLike({ kind: 'skill', path: 'demo', symbol: 'A' }), undefined);
+		assert.strictEqual(asReferenceLike({ kind: 'skill', path: '' }), undefined);
+		// The webview-facing list parser agrees, so a skill pick is a request on every surface.
+		assert.deepStrictEqual(asReferenceRequests([{ kind: 'skill', path: 'demo' }]), [{ kind: 'skill', path: 'demo' }]);
+	});
+
+	test('an ingest keeps a skill pill only verbatim and only as a pick the turn carries', () => {
+		const text = 'use $demo now';
+		const request: ReferenceLike = { kind: 'skill', path: 'demo' };
+		const span = { start: 4, end: 9, request };
+		assert.strictEqual(text.slice(span.start, span.end), formatReference(request), 'the notation reads back verbatim');
+		assert.deepStrictEqual(asReferenceSpans([span], text, [request], 'ingest'), [span]);
+		// The whitelist is the turn's picks: a span whose pick the turn does not carry is dropped.
+		assert.deepStrictEqual(asReferenceSpans([span], text, [], 'ingest'), []);
+		// A rewritten notation is not the one the formatter writes, so ingest refuses it.
+		assert.deepStrictEqual(asReferenceSpans([{ start: 4, end: 8, request }], text, [request], 'ingest'), []);
+		// A stored prompt is shape-checked only, so a session written by an older build keeps its pills.
+		assert.deepStrictEqual(asReferenceSpans([{ start: 4, end: 8, request }], text, [], 'load'), [{ start: 4, end: 8, request }]);
+	});
+
+	test('the expansion shifts spans onto its tail, where the notation still reads back verbatim', () => {
+		const skill = skillOf('demo');
+		const input = 'look $demo now';
+		const request: ReferenceLike = { kind: 'skill', path: 'demo' };
+		const spans = [{ start: 5, end: 10, request }];
+		const expansion = expandSkillMentions([skill], input);
+		assert.strictEqual(expansion.loads.length, 1);
+		const prompt = expansion.text;
+		assert.ok(prompt.endsWith(input), 'the original text is the exact suffix of the expansion');
+		// The rule the panel stores by: spans keep only under the suffix shift, and the shifted pill
+		// notation then passes ingest verbatim against the expanded turn text.
+		const shift = prompt.length - input.length;
+		assert.ok(shift > 0);
+		const moved = spans.map((span) => ({ ...span, start: span.start + shift, end: span.end + shift }));
+		for (const span of moved) {
+			assert.strictEqual(prompt.slice(span.start, span.end), formatReference(span.request), 'the shifted notation reads back verbatim');
+		}
+		assert.deepStrictEqual(asReferenceSpans(moved, prompt, [request], 'ingest'), moved, 'ingest accepts the shifted pills');
+		// A hand-typed mention has no pick and no span — and still loads its skill.
+		const typed = expandSkillMentions([skill], 'go $demo');
+		assert.strictEqual(typed.loads.length, 1);
+		assert.strictEqual(typed.loads[0]!.skill.id, skill.id);
+		assert.ok(typed.text.endsWith('go $demo'), 'the typed text stays the tail, pillless');
+	});
+
+	test('resolveAll skips a skill pick whole: no attachment, no error part', async () => {
+		const kernel = await createTestKernel();
+		try {
+			writeFileSync(join(kernel.host.workspace(), 'a.ts'), 'export const a = 1;\n');
+			const skill: ReferenceRequest = { kind: 'skill', path: 'demo' };
+			const scope = scopeOf(kernel.ctx.agent.policyFor());
+			const skipped = await kernel.ctx.references.resolveAll([skill], scope, new AbortController().signal);
+			assert.deepStrictEqual(skipped.attachments, [], 'a skill pick resolves to nothing');
+			assert.strictEqual(skipped.errors, undefined, 'and reports no error');
+			assert.strictEqual(skipped.notices, undefined);
+			const mixed = await kernel.ctx.references.resolveAll([skill, { kind: 'file', path: 'a.ts' }], scope, new AbortController().signal);
+			assert.strictEqual(mixed.attachments.length, 1, 'only the file beside it resolves');
+			assert.strictEqual(mixed.attachments[0]!.source?.path, 'a.ts');
+			assert.strictEqual(mixed.errors, undefined);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a skill pill in a prompt body is clickable and its notation is its text', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const render = promptRenderer(js);
+		const text = 'use $demo now';
+		const request: ReferenceLike = { kind: 'skill', path: 'demo' };
+		const html = render(text, [{ start: 4, end: 9, request }]);
+		assert.ok(html.includes('data-ref-path="demo"') && html.includes('data-ref-kind="skill"'), 'the pill carries its click target');
+		assert.ok(html.includes('data-ref-key="skill|demo||"'), 'and the pick it stands for');
+		assert.ok(html.includes('>$demo</span>'), 'the notation is the pill text');
+		assert.ok(!render(text).includes('ref-inline'), 'a mention with no pick is prose');
+	});
+
+	test('a skill pick travels as a pill through the webview and the host', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const agent = readFileSync(join(root, 'src', 'services', 'agent.ts'), 'utf8');
+		const references = readFileSync(join(root, 'src', 'services', 'references.ts'), 'utf8');
+		const mentions = readFileSync(join(root, 'src', 'lib', 'skill-mentions.ts'), 'utf8');
+		const dollar = '\x24';
+		// The picker row carries the pick beside the notation, and accepting it is a pill, not text.
+		assert.ok(js.includes("reference: { kind: 'skill', path: insert }"), 'a skill row carries its pick');
+		const accept = js.slice(js.indexOf('function acceptMention(item)'), js.indexOf('function mentionKey('));
+		assert.ok(accept.includes('composer.insertReference(item.reference, item.notation'), 'a skill pick becomes a pill like an @ pick');
+		assert.ok(!accept.includes("item.kind === 'command' || item.kind === 'skill'"), 'a skill is not text-completed like a command');
+		// The three mirrors know the kind: notation, glyph and validity.
+		assert.ok(js.includes("return '" + dollar + "' + reference.path;"), 'the notation is the sigil plus the bare ref');
+		assert.ok(js.includes("reference.kind === 'skill' ? ''"), 'a skill chip needs no glyph');
+		assert.ok(js.includes("reference.kind !== 'skill'"), 'the validity gate opens for skill');
+		// A skill pill is clickable: the pill carries the ref and the kind, and the click reports both.
+		assert.ok(js.includes('data-ref-kind="skill"') && js.includes('kind: element.dataset.refKind,'), 'the click names the kind');
+		// The picker row keeps its whole label: only the detail compresses.
+		assert.ok(!css.includes('max-width: 48%'), 'the label is no longer half-width');
+		assert.ok(/\.mention-label \{[^}]*flex: 0 0 auto/.test(css) && /\.mention-detail \{[^}]*min-width: 0/.test(css), 'the label never shrinks; the detail may');
+		assert.ok(js.includes("row.title = item.label + '\\n' + (item.description || '');"), 'the tooltip shows the full row');
+		// The host opens a skill pill through the catalog, without a workspace guard.
+		assert.ok(panel.includes("if (message.kind === 'skill') {"), 'the host knows the skill branch');
+		assert.ok(panel.includes("ctx.catalog.find(String(message.path ?? ''))"), 'the ref resolves through the catalog');
+		assert.ok(panel.includes('vscode.window.showTextDocument(vscode.Uri.file(skill.path))'), 'and opens the SKILL.md wherever it lives');
+		// Resolution skips a skill pick; the ingest whitelist never filters one away.
+		assert.ok(references.includes("if (request.kind === 'skill') {"), 'resolution skips skill picks');
+		const wanted = agent.slice(agent.indexOf('function wantedReferences('), agent.indexOf('function referenceRequests('));
+		assert.ok(!wanted.includes('skill'), 'the span ingest whitelist keeps skill picks');
+		// The scanner builds its ref from the one grammar the pill types export.
+		assert.ok(mentions.includes("new RegExp('^' + SKILL_REF_PATTERN)"), 'the mention scanner shares the ref grammar');
+		// The expansion shifts the spans onto its tail instead of clearing them.
+		assert.ok(panel.includes('const shift = turnText.length - input.length;'), 'the spans move by the suffix shift');
+		assert.ok(panel.includes('spans.map((span) => ({ ...span, start: span.start + shift, end: span.end + shift }))'), 'and keep their pills');
+		assert.ok(!panel.includes('turnText === input ? spans : []'), 'the old clearing rule is gone');
 	});
 });

@@ -111,7 +111,7 @@ depend on it; to remove them, turn off the `tools-skill` or `catalog` row in `co
 ## Running a skill
 
 A user runs a skill by mentioning it in a message: `$name`, or `$source:name` to pick a source. The
-mention may sit anywhere in the text.
+mention may sit anywhere in the text, as typed text or as a completion pill.
 
 | Rule | Behavior |
 | --- | --- |
@@ -123,7 +123,20 @@ mention may sit anywhere in the text.
 | Gating | A skill with `user-invocable: false` cannot be mentioned; the hint leaves it to the model, which can still load it. `disable-model-invocation: true` still runs from a mention while the `skill` tool refuses it |
 
 Typing `$` in the composer opens skill completion, beside the `@` reference picker and the `/`
-command picker; a pick inserts `$name`, or `$source:name` when the name exists in more than one source. The fullwidth `＄` triggers the same syntax.
+command picker. The list shows each skill's full name — nothing is truncated — and hovering a row
+shows its description. A pick writes the mention where you typed it as a **pill**, the same pill an
+`@` reference becomes: `$name`, or `$source:name` when the name exists in more than one source. The
+fullwidth `＄` triggers the same syntax.
+
+A pill is one unit of the text: Backspace or Delete removes it whole, and the caret never lands
+inside it. Skill pills and `@` reference pills are the same pills and mix in one message, which
+carries at most 20 of them, skill and reference together. Only a pick makes a pill: `$name` typed
+or pasted by hand is ordinary text — a pasted notation is not a pick — but it still works, loading
+the skill as the rules above describe. A sent message renders its mentions as the same pills in the
+bubble, they are kept when the session is reopened, and clicking a skill pill opens that skill's
+`SKILL.md`. A pill still sitting in the composer is clickable the same way: clicking it opens its
+target — a `$` skill pill opens that skill's `SKILL.md` — and only a folder pill merely places the
+caret.
 
 A bare name that exists in more than one source loads only when exactly one of the candidates is
 user-invocable; otherwise the text is kept and a hint lists the candidates — mention one by id, such

@@ -866,15 +866,15 @@ button.chat.is-active {
 	text-decoration-thickness: 1px;
 }
 
-.msg.user .ref-inline[data-ref-path] {
+.ref-inline[data-ref-path] {
 	cursor: pointer;
 }
 
-.msg.user .ref-inline[data-ref-path]:hover {
+.ref-inline[data-ref-path]:hover {
 	background: color-mix(in srgb, var(--vscode-button-foreground) 32%, transparent);
 }
 
-.msg.user .ref-inline[data-ref-path]:focus-visible {
+.ref-inline[data-ref-path]:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder, #007fd4);
 	outline-offset: 1px;
 }
@@ -2540,8 +2540,8 @@ footer {
 }
 
 .mention-label {
-	flex: 0 1 auto;
-	max-width: 48%;
+	flex: 0 0 auto;
+	max-width: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -2549,6 +2549,7 @@ footer {
 
 .mention-detail {
 	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -2631,6 +2632,16 @@ footer {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* A pill that names a target opens its pick on click, mirroring a reference chip's pointer and
+   hover; a folder pill without a target keeps the plain caret look. */
+.composer-input .cm-editor .cm-ref-pill[data-ref-path] {
+	cursor: pointer;
+}
+
+.composer-input .cm-editor .cm-ref-pill[data-ref-path]:hover {
+	background: color-mix(in srgb, var(--vscode-button-foreground) 28%, transparent);
 }
 
 .bubble.editing .edit-input .cm-scroller {

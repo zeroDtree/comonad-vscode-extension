@@ -3115,6 +3115,8 @@
 		area.className = 'edit-input composer-input';
 		area.setAttribute('aria-label', 'Edit prompt');
 		bubble.appendChild(area);
+		// The edit box is a composer too: its pills open their picks the same way.
+		area.addEventListener('click', composerPillClick);
 
 		// The editor is the composer again, in the bubble: the same module as a second instance. The
 		// stored spans put every pick back where the composer wrote it; a message stored before pills
@@ -4622,10 +4624,25 @@
 		vscode.postMessage({
 			type: 'openReference',
 			path: element.dataset.refPath,
+			kind: element.dataset.refKind,
 			start: element.dataset.refStart ? Number(element.dataset.refStart) : undefined,
 			end: element.dataset.refEnd ? Number(element.dataset.refEnd) : undefined,
 			sessionId: (state && state.sessionId) || undefined,
 		});
+	}
+
+	/**
+	 * A pill in a composer is clickable like one in the bubble: the widget's mousedown keeps the
+	 * caret work and lets the click bubble here, which opens the pick the pill stands for.
+	 */
+	function composerPillClick(event) {
+		const pill = event.target.closest('.cm-ref-pill[data-ref-path]');
+		if (!pill) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		openReference(pill);
 	}
 
 	/** Enter or Space on a focused reference is a click. */
@@ -5661,7 +5678,9 @@
 				name: skill.name,
 				label: '$' + insert,
 				description: [skill.source + ' · ' + skill.scope, skill.description].filter(Boolean).join(' · '),
-				// The completion the picker writes into the composer: a skill mention is text, not a reference.
+				// The pick the composer turns into a pill: the same insert the notation names — a
+				// bare name that names one skill, `source:name` when several share the name.
+				reference: { kind: 'skill', path: insert },
 				notation: '$' + insert,
 			};
 		});
@@ -5747,9 +5766,8 @@
 			detail.className = 'mention-detail';
 			detail.textContent = item.description || '';
 			row.append(label, detail);
-			if (item.notation) {
-				row.title = item.notation;
-			}
+			// The full row hovers: a label the width clamped is still readable in full.
+			row.title = item.label + '\n' + (item.description || '');
 			row.addEventListener('mousedown', (event) => event.preventDefault());
 			row.addEventListener('mouseenter', () => {
 				if (!mention) {
@@ -5922,10 +5940,9 @@
 			requestMention(true);
 			return;
 		}
-		if (item.kind === 'command' || item.kind === 'skill') {
-			// A command or a skill mention is text, not a reference: completing it writes its notation
-			// into the text. A mark that follows needs no space before it, so the completion stays
-			// inside the sentence.
+		if (item.kind === 'command') {
+			// A command is text, not a reference: completing it writes its notation into the text. A
+			// mark that follows needs no space before it, so the completion stays inside the sentence.
 			const after = composer.getText().slice(mention.end);
 			const suffix = /^\s/.test(after) || COMMAND_SUFFIX_PUNCT.test(after) ? '' : ' ';
 			composer.replaceQuery(item.notation + suffix);
@@ -6034,12 +6051,14 @@
 	function promptPillHtml(reference, notation) {
 		const range = reference.kind === 'file' && reference.range ? reference.range : undefined;
 		const target =
-			reference.kind === 'file' || reference.kind === 'symbol'
-				? ' data-ref-path="' +
-					esc(reference.path) +
-					'"' +
-					(range ? ' data-ref-start="' + range.start + '" data-ref-end="' + range.end + '"' : '')
-				: '';
+			reference.kind === 'skill'
+				? ' data-ref-path="' + esc(reference.path) + '" data-ref-kind="skill"'
+				: reference.kind === 'file' || reference.kind === 'symbol'
+					? ' data-ref-path="' +
+						esc(reference.path) +
+						'"' +
+						(range ? ' data-ref-start="' + range.start + '" data-ref-end="' + range.end + '"' : '')
+					: '';
 		// A folder pill has no target: it names what the pick was, and the picker already opened it.
 		const link = target ? ' role="link" tabindex="0"' : '';
 		return (
@@ -6195,6 +6214,10 @@
 
 	/** The notation the host's formatter writes: the same string a pill and a chip show. */
 	function referenceNotation(reference) {
+		// A skill ref forbids spaces and quotes, so its notation is the sigil plus the bare ref.
+		if (reference.kind === 'skill') {
+			return '$' + reference.path;
+		}
 		const path = quoteReferencePath(String(reference.path || ''));
 		if (reference.kind === 'symbol') {
 			return '@symbol:' + path + ':' + (reference.symbol || '');
@@ -6215,7 +6238,8 @@
 
 	/** The glyph a chip leads with, so a folder and a symbol read apart at a glance. */
 	function referenceGlyph(reference) {
-		return reference.kind === 'folder' ? '📁 ' : reference.kind === 'symbol' ? 'ƒ ' : '';
+		// A skill needs no glyph: its notation already leads with the sigil.
+		return reference.kind === 'skill' ? '' : reference.kind === 'folder' ? '📁 ' : reference.kind === 'symbol' ? 'ƒ ' : '';
 	}
 
 	function referenceIsValid(reference) {
@@ -6225,7 +6249,7 @@
 		if (typeof reference.path !== 'string' || !reference.path) {
 			return false;
 		}
-		if (reference.kind !== 'file' && reference.kind !== 'folder' && reference.kind !== 'symbol') {
+		if (reference.kind !== 'file' && reference.kind !== 'folder' && reference.kind !== 'symbol' && reference.kind !== 'skill') {
 			return false;
 		}
 		return reference.kind !== 'symbol' || Boolean(reference.symbol);
@@ -6466,6 +6490,8 @@
 	// pick is a pill inside that text rather than a chip beside it. This page keeps the picker, the
 	// menus and the protocol; the editor owns the caret, selection, paste, drop and undo.
 	composerMount.classList.add('composer-input');
+	// A click on a pill inside the composer opens its pick; the widget itself only moves the caret.
+	composerMount.addEventListener('click', composerPillClick);
 	const composer = window.__comonadComposer.create(
 		composerMount,
 		{

@@ -316,4 +316,53 @@ suite('Composer state', () => {
 		assert.strictEqual(proseOf('short', [{ start: 0, end: 99, request: note }]), 'short');
 		assert.strictEqual(referenceKey(note), 'file|note.txt||');
 	});
+
+	test('a skill pick becomes a pill: the query is replaced and Backspace takes it whole', () => {
+		const skill: ReferenceLike = { kind: 'skill', path: 'demo' };
+		const notation = formatReference(skill);
+		assert.strictEqual(notation, '$demo', 'the notation is the sigil plus the bare ref');
+		// The picker hands the query range over: the typed ref leaves, the notation arrives.
+		const state = type('$de');
+		const query = queryAt(state);
+		assert.deepStrictEqual(query, { kind: 'skill', start: 0, end: 3, text: 'de' });
+		const applied = state.update(insertReference(state, query!.start, query!.end, skill, notation)).state;
+		assert.strictEqual(applied.doc.toString(), '$demo', 'the query becomes the notation');
+		const pill = spansOf(applied);
+		assert.deepStrictEqual(pill, [{ start: 0, end: 5, request: skill }], 'one span covers the notation exactly');
+		assert.strictEqual(applied.doc.sliceString(pill[0]!.start, pill[0]!.end), formatReference(skill), 'the pill is the notation, verbatim');
+		assert.strictEqual(applied.selection.main.head, 5, 'the caret lands after the pill');
+
+		// The editor's Backspace handler: a caret at the pill's end deletes span.start..span.end as
+		// one change and takes the span with it.
+		const spans = spansOf(applied);
+		const at = spans.find((item) => item.end === applied.selection.main.head);
+		assert.ok(at, 'the caret sits at the pill boundary');
+		const gone = applied.update({
+			changes: { from: at.start, to: at.end },
+			effects: setSpans.of(spans.filter((item) => item !== at)),
+			selection: { anchor: at.start },
+		}).state;
+		assert.strictEqual(gone.doc.toString(), '', 'the pill leaves as one unit');
+		assert.deepStrictEqual(spansOf(gone), []);
+
+		// A ref that names its source round-trips the same way.
+		const named: ReferenceLike = { kind: 'skill', path: 'comonad:demo' };
+		const source = type('$comonad:de');
+		const picked = source.update(insertReference(source, 0, 11, named, formatReference(named))).state;
+		assert.strictEqual(picked.doc.toString(), '$comonad:demo');
+		assert.deepStrictEqual(spansOf(picked), [{ start: 0, end: 13, request: named }]);
+	});
+
+	test('a skill pill coexists with the mention and command queries', () => {
+		const skill: ReferenceLike = { kind: 'skill', path: 'demo' };
+		// A pill's notation never reads as a query, whatever trigger sits inside it.
+		assert.strictEqual(queryAt(type('$demo', 5, [spanOf('$demo', '$demo', skill)])), null);
+		// An @ after a skill pill still opens the picker.
+		const text = 'run $demo then @fi';
+		const state = type(text, text.length, [spanOf(text, '$demo', skill)]);
+		assert.deepStrictEqual(queryAt(state), { kind: 'mention', start: 15, end: 18, text: 'fi' });
+		// A slash on its own line still opens the command menu beside a skill pill.
+		const slash = type('$demo\n/re', 9, [spanOf('$demo\n/re', '$demo', skill)]);
+		assert.deepStrictEqual(queryAt(slash), { kind: 'command', start: 6, end: 9, text: 're' });
+	});
 });

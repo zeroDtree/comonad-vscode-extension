@@ -57,7 +57,7 @@ export interface ComposerApi {
 	getReferences(): ComposerReference[];
 	getQuery(): ComposerQuery | null;
 	setDocument(text: string, spans?: readonly ComposerSpan[]): void;
-	/** Replace an active mention query with the pick, or insert it at the selection. */
+	/** Replace an active mention or skill query with the pick, or insert it at the selection. */
 	insertReference(reference: ComposerReference, notation: string): void;
 	/** Command and skill completion: the typed `/…` or `$…` query becomes `text`. */
 	replaceQuery(text: string): void;
@@ -96,6 +96,18 @@ class RefPill extends WidgetType {
 		node.setAttribute('aria-label', `Reference ${this.notation}`);
 		node.title = this.notation;
 		node.textContent = this.notation;
+		// The pick behind the pill, mapped exactly as the transcript's `promptPillHtml` maps it: the
+		// chat delegates a click to `openReference`, which reads this dataset. A folder pick has no
+		// target, so its pill keeps the plain caret behaviour.
+		const request = this.request;
+		node.setAttribute('data-ref-kind', request.kind);
+		if (request.kind === 'file' || request.kind === 'symbol' || request.kind === 'skill') {
+			node.setAttribute('data-ref-path', request.path);
+		}
+		if (request.kind === 'file' && request.range) {
+			node.setAttribute('data-ref-start', String(request.range.start));
+			node.setAttribute('data-ref-end', String(request.range.end));
+		}
 		// A click on the pill puts the caret after it instead of selecting the whole notation; the
 		// next Backspace then removes the pick as one unit.
 		node.addEventListener('mousedown', (event) => {
@@ -417,7 +429,10 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 		insertReference: (reference, notation) => {
 			defer(() => {
 				const query = queryAt(view.state);
-				const range = query && query.kind === 'mention' ? query : { start: view.state.selection.main.from, end: view.state.selection.main.to };
+				const range =
+					query && (query.kind === 'mention' || query.kind === 'skill')
+						? query
+						: { start: view.state.selection.main.from, end: view.state.selection.main.to };
 				view.dispatch(insertReferenceSpec(view.state, range.start, range.end, reference, notation));
 			});
 		},

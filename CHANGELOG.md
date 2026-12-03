@@ -4,22 +4,23 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [0.4.1] — 2026-12-02
-
-quiet
-
-## [0.4.0] — 2026-12-02
-
-cache rate, llm auto review
-
-## [0.3.2] — 2026-11-30
-
-context
-
 ## [Unreleased]
 
 ### Added
 
+- **A `$name` mention renders as a pill, like an `@` reference.** A pick from the `$` completion
+  writes the mention as a pill — the same pill an `@` reference becomes: one atomic span that
+  Backspace or Delete removes whole — and a sent message renders its mentions as the same pills in
+  the bubble, kept when the session is reopened. Clicking a skill pill opens that skill's
+  `SKILL.md`. Only a pick makes a pill: `$name` typed or pasted by hand stays ordinary text (a
+  pasted notation is not a pick) and still loads the skill. Skill pills and `@` reference pills mix
+  in one message and share the cap of 20 pills per message.
+- **A pill in the composer opens its pick on click.** Clicking a pill in the input box opens its
+  target in the editor — a file or symbol pill with its line range selected, a skill pill its
+  `SKILL.md` — both in the main composer and when editing a sent prompt. A folder pill keeps its
+  caret-only behaviour, and clickable transcript pills now show a pointer and brighten on hover.
+- **The `$` completion list shows full skill names.** Names are never truncated, and hovering a row
+  shows the skill's description.
 - **Skills load in three stages from four agent directories.** A `SKILL.md` folder under the project
   or user `comonad`, `claude`, `codex` or `copilot` skill folder is discovered on start and on
   change; project folders are read only in a trusted workspace. The system prompt lists metadata
@@ -130,6 +131,18 @@ context
   which shell the mode allows. Mode ids, settings keys and the stored format are unchanged. The old
   `pl` alias is gone: a mode value the build does not know now reads as `ro`, never as a mode that
   can write.
+
+## [0.4.1] — 2026-12-02
+
+quiet
+
+## [0.4.0] — 2026-12-02
+
+cache rate, llm auto review
+
+## [0.3.2] — 2026-11-30
+
+context
 
 ## [0.3.1] — 2026-11-29
 

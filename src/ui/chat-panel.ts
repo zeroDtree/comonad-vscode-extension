@@ -1679,12 +1679,18 @@ export function chatPanel(ctx: Context): void {
 			// the turn's own streaming takes over.
 			flush();
 			const turnText = handled.text ?? prompt;
-			// A command that rewrote the prompt (`/review`) or a `$` expansion that loaded a skill
-			// names text the composer never measured: the offsets point into the old body, so the
-			// stored prompt carries no pills. The comparison is against `input`, the pre-expansion
-			// original, so a turn that carries skill mentions stores no spans. A refusal still hands
-			// the composer back its own text, so the spans survive for that draft.
-			let storedSpans = turnText === input ? spans : [];
+			// A command that rewrote the prompt (`/review`) names text the composer never measured: the
+			// offsets point into the old body, so the stored prompt carries no pills. A skill
+			// expansion keeps the composer's own text as the exact suffix of the turn text, so every
+			// span moves wholesale by `turnText.length - input.length` — a pill's notation still reads
+			// back verbatim and ingest still accepts it. Anything else that rewrote the text clears the
+			// spans: their offsets would point at prose the composer never measured. A refusal still
+			// hands the composer back its own text, so the spans survive for that draft.
+			const shift = turnText.length - input.length;
+			let storedSpans =
+				shift >= 0 && turnText.endsWith(input)
+					? spans.map((span) => ({ ...span, start: span.start + shift, end: span.end + shift }))
+					: [];
 			// Only a normal prompt carries picks. A generation trigger (`/quiet`, `/swipe`,
 			// `/regenerate`, `/impersonate`, `/continue`) answers from the transcript, so its references
 			// are dropped with a notice rather than resolved into a turn that will not present them.
@@ -2724,6 +2730,23 @@ export function chatPanel(ctx: Context): void {
 		// A stale render from a chat the user already left must not open against the new workspace.
 		if (typeof message.sessionId === 'string' && message.sessionId && message.sessionId !== session.id) {
 			post({ type: 'notice', text: 'This chat changed — click the reference again.' }, source);
+			return;
+		}
+		// A skill pill names a ref, not a path: it opens the SKILL.md the catalog resolves it to,
+		// wherever the skill lives. A user-level skill sits outside the workspace, so this is a plain
+		// showTextDocument — no workspace guard runs here.
+		if (message.kind === 'skill') {
+			const { skill } = ctx.catalog.find(String(message.path ?? ''));
+			if (!skill) {
+				post({ type: 'notice', text: 'That skill is not in the catalog anymore.' }, source);
+				return;
+			}
+			try {
+				await vscode.window.showTextDocument(vscode.Uri.file(skill.path));
+			} catch (error) {
+				ctx.log.message('open skill reference failed: ' + describe(error));
+				post({ type: 'notice', text: 'Could not open ' + skill.path + '.' }, source);
+			}
 			return;
 		}
 		const path = typeof message.path === 'string' ? message.path : '';

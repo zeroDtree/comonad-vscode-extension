@@ -207,7 +207,9 @@ range selected; a folder pill stays read-only, and a pick that resolved to a PDF
 alone. An image pick keeps its pill and adds its thumbnail under the message. A prompt stored
 before pills existed has no offsets to paint, so its references fall back to a chip row under the
 body. The `@` text in a body — old or new — is plain text: it is not parsed and not clickable, and
-only pills and stored chips open anything.
+only pills and stored chips open anything. A pill still in the composer is clickable the same way:
+clicking it opens its target — a skill pill opens that skill's `SKILL.md` — and only a folder pill
+merely places the caret.
 
 ## Summary and full history
 

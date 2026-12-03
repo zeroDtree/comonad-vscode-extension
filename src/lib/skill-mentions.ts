@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { SKILL_REF_PATTERN } from './reference-format';
 import { resolveSkill, SKILL_FOOTER, type Skill } from './skills';
 
 /**
@@ -9,7 +10,8 @@ import { resolveSkill, SKILL_FOOTER, type Skill } from './skills';
  * Parsing rules (every one of them has a test in the skill-mentions suite):
  * - The trigger is `$`; the fullwidth `＄` is the same trigger. A trigger is a candidate mention
  *   only when the next character is in `[a-z0-9]`.
- * - The ref is the greedy match of `^[a-z0-9][a-z0-9-]*(?::[a-z0-9-]+)?`, so every SKILL.md name is
+ * - The ref is the greedy match of `SKILL_REF_PATTERN` (the one ref grammar, shared with the pill
+ *   types in `reference-format`), so every SKILL.md name is
  *   mentionable, a digit-led one included. The character after the ref must not belong to
  *   `[a-z0-9_:-]`, otherwise the whole thing is not a mention: `$beta_extra`, `$node_modules` and
  *   `$demo:foo:bar` are not mentions, while the `.` in `$alpha.skill` is a legal boundary.
@@ -56,8 +58,8 @@ const FULLWIDTH_SIGIL = '\uFF04';
 const isSigil = (char: string | undefined): boolean => char === '$' || char === FULLWIDTH_SIGIL;
 /** A trigger is only a candidate when the next character is in `[a-z0-9]`. */
 const CANDIDATE = /[a-z0-9]/;
-/** The greedy ref: every SKILL.md name, a digit-led one included. */
-const REF = /^[a-z0-9][a-z0-9-]*(?::[a-z0-9-]+)?/;
+/** The greedy ref: every SKILL.md name, a digit-led one included. Built from the one ref grammar. */
+const REF = new RegExp('^' + SKILL_REF_PATTERN);
 /** A ref followed by one of these is not a mention: `$beta_extra`, `$node_modules`, `$demo:foo:bar`. */
 const BOUNDARY = /[a-z0-9_:-]/;
 const LINK = /^\[\$([^\]]*)\][ \t]*\(([^)]*)\)/;

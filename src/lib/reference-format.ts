@@ -7,17 +7,34 @@
  * is display only.
  */
 
-export type ReferenceKind = 'file' | 'folder' | 'symbol';
+export type ReferenceKind = 'file' | 'folder' | 'symbol' | 'skill';
 
 /** The structural part of one pick: `ReferenceRequest` in `@comonad/model` is this same shape. */
 export interface ReferenceLike {
 	kind: ReferenceKind;
-	/** Workspace-relative, or absolute for a native selection. */
+	/**
+	 * Workspace-relative, or absolute for a native selection. When `kind` is `skill` this is a skill
+	 * ref — `name` or `source:name` — not a filesystem path.
+	 */
 	path: string;
-	/** 1-based; lines for text, pages for a document. Absent for folders and symbols. */
+	/** 1-based; lines for text, pages for a document. Absent for folders, symbols and skills. */
 	range?: { start: number; end: number };
 	/** Required when `kind` is `symbol`. */
 	symbol?: string;
+}
+
+/**
+ * The one grammar a skill ref speaks: `name` or `source:name`, lowercase, no spaces or quotes. The
+ * mention scanner in `skill-mentions` builds its regex from this, so the pill types and the parser
+ * can never drift apart.
+ */
+export const SKILL_REF_PATTERN = '[a-z0-9][a-z0-9-]*(?::[a-z0-9-]+)?';
+
+const SKILL_REF = new RegExp(`^(?:${SKILL_REF_PATTERN})$`);
+
+/** Whether the whole string is exactly one skill ref. */
+export function isSkillRef(ref: string): boolean {
+	return SKILL_REF.test(ref);
 }
 
 /** The most picks one prompt may carry; the composer and the host agree on this number. */
@@ -34,6 +51,11 @@ export function referenceKey(reference: ReferenceLike): string {
  * and resolution never reads this string back.
  */
 export function formatReference(reference: ReferenceLike): string {
+	// A skill ref forbids spaces and quotes, so its notation is the sigil plus the bare ref — never
+	// quoted, and never a range or a symbol.
+	if (reference.kind === 'skill') {
+		return '$' + reference.path;
+	}
 	const path = quotePath(reference.path);
 	if (reference.kind === 'symbol') {
 		return `@symbol:${path}:${reference.symbol ?? ''}`;
@@ -64,7 +86,7 @@ export function asReferenceLike(value: unknown): ReferenceLike | undefined {
 	}
 	const record = value as Record<string, unknown>;
 	const kind = record.kind;
-	if (kind !== 'file' && kind !== 'folder' && kind !== 'symbol') {
+	if (kind !== 'file' && kind !== 'folder' && kind !== 'symbol' && kind !== 'skill') {
 		return undefined;
 	}
 	const path = typeof record.path === 'string' ? record.path.trim() : '';
@@ -72,11 +94,16 @@ export function asReferenceLike(value: unknown): ReferenceLike | undefined {
 		return undefined;
 	}
 	const range = requestRange(record.range);
-	// A range is a file's lines or a document's pages; folders and symbols have neither.
+	// A range is a file's lines or a document's pages; folders, symbols and skills have neither.
 	if (kind !== 'file' && record.range !== undefined) {
 		return undefined;
 	}
 	if (kind === 'file' && record.range !== undefined && !range) {
+		return undefined;
+	}
+	// A skill's `path` is a skill ref — `name` or `source:name` — and it carries neither a range
+	// nor a symbol: the ref grammar is the only thing a skill pick may name.
+	if (kind === 'skill' && (record.symbol !== undefined || !isSkillRef(path))) {
 		return undefined;
 	}
 	let symbol: string | undefined;

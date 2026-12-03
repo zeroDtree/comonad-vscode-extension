@@ -99,7 +99,8 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
 
 ## 使用
 
-用户在消息里提及 skill 来运行它：`$name`，或用 `$source:name` 指定来源。提及可以出现在文本的任意位置。
+用户在消息里提及 skill 来运行它：`$name`，或用 `$source:name` 指定来源。提及可以出现在文本的任意
+位置，可以是键入的文本，也可以是补全产生的 pill。
 
 | 规则 | 行为 |
 | --- | --- |
@@ -110,8 +111,16 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
 | 不是提及 | `$PATH`、`$ARGUMENTS`、`$Demo`、`$(`、`$ 5` 保持字面——提及必须是小写的 skill 名——`$$` 转义为字面 `$`，所以 `$$name` 不加载任何东西 |
 | 门控 | `user-invocable: false` 不能被提及，提示会说明留给模型，模型仍可加载；`disable-model-invocation: true` 可被提及运行，而 `skill` 工具仍拒绝 |
 
-输入区里敲 `$` 会弹出 skill 补全，与 `@` 引用选择器、`/` 命令选择器并列，选中后插入 `$name`；名字出现在多个来源时插入 `$source:name`。全角 `＄`
-同样触发。
+输入区里敲 `$` 会弹出 skill 补全，与 `@` 引用选择器、`/` 命令选择器并列。列表显示 skill 的完整名字，
+不截断，悬停一行可以看到它的描述。选中补全会把提及写成 **pill**（胶囊），和 `@` 引用的 pill 是同一
+种，写在你输入的位置：`$name`；名字出现在多个来源时是 `$source:name`。全角 `＄` 同样触发。
+
+pill 是文本中的一个整体：Backspace 或 Delete 一次删掉整个 pill，光标不会落进它里面。skill pill 和
+`@` 引用 pill 可以在同一条消息里混用；每条消息最多 20 个，skill 与引用共用这个上限。只有选中补全
+才会产生 pill：手输或粘贴的 `$name` 是普通文本——粘贴的记号不是 pick——但同样生效，照上文规则加载
+skill。消息发送后，气泡里的提及渲染成同样的 pill，重新打开会话后仍然保留；点击 skill pill 会打开该
+skill 的 `SKILL.md`。还在输入框里的 pill 同样可点击跳转：点击即打开对应目标——`$` skill pill 打开该
+skill 的 `SKILL.md`——只有文件夹 pill 仅落光标。
 
 裸名存在于多个来源时，只有恰好一个候选是 user-invocable 才会加载；否则保留原文并提示候选——按 id
 提及，如 `$claude:demo`。解析器也接受链接形式 `[$name](skill://source:name)` 用于精确定位；输入区

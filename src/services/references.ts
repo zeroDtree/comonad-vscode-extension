@@ -348,6 +348,11 @@ export class References extends Service {
 		const notices: string[] = [];
 		const errors: { token: string; message: string }[] = [];
 		for (const request of requests) {
+			// A skill pick is never read as a file: the mention expansion already injected its body
+			// into the turn text, so it is skipped whole — no attachment, no error, no budget spent.
+			if (request.kind === 'skill') {
+				continue;
+			}
 			signal.throwIfAborted();
 			const key = referenceKey(request);
 			if (budget.seen.has(key)) {
@@ -381,6 +386,11 @@ export class References extends Service {
 		budget: ReferenceBudget,
 		wholeFile: WholeFile,
 	): Promise<OneResult> {
+		// Defensive: a skill ref is not a path. The list path skips skill picks before budget; this
+		// covers any other caller of the per-request dispatch.
+		if (request.kind === 'skill') {
+			return { attachments: [] };
+		}
 		try {
 			const absolute = await guardPath(scope.workingDirectory, request.path, {
 				access: 'read',
