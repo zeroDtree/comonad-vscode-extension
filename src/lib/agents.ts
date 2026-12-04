@@ -43,7 +43,15 @@ export interface AgentRole {
 }
 
 /** Tools only the root orchestrator may call. They are never offered to a child. */
-export const ORCHESTRATOR_TOOLS = ['task_graph', 'delegate', 'task_wait', 'task_cancel', 'task_status', 'resume'] as const;
+export const ORCHESTRATOR_TOOLS = [
+	'task_graph',
+	'delegate',
+	'task_wait',
+	'task_cancel',
+	'task_status',
+	'task_report',
+	'resume',
+] as const;
 
 /**
  * Tools a child must never be offered, in addition to the capability cap. Both plan writers and

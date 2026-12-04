@@ -307,6 +307,37 @@ export function orchestrateTools(ctx: Context): void {
 	});
 
 	ctx.tools.register({
+		name: 'task_report',
+		description:
+			"Read the worker's own final report for a task, paged. A completion notice carries only a clamped summary (2,000 characters); this returns the stored report (up to 20,000 characters) from the newest run, states when it is a stored prefix of a longer report, and pages with offset/limit. Use it before judging or summarising work whose notice was cut short.",
+		capability: 'ro',
+		needsNetwork: false,
+		needsWorkspace: false,
+		parameters: objectSchema(
+			{
+				task: { type: 'string', description: 'Task id from the board.' },
+				offset: { type: 'number', description: 'Character offset to start at (default 0).' },
+				limit: { type: 'number', description: 'Characters to return (default 4000, max 20000).' },
+			},
+			['task'],
+		),
+		async execute(args, toolCtx) {
+			const access = toolCtx.taskGraph;
+			if (!access) {
+				return 'Error: task reports are only available to the Orchestrator';
+			}
+			const input = args as { task?: unknown; offset?: unknown; limit?: unknown };
+			const task = typeof input.task === 'string' ? input.task.trim() : '';
+			if (!task) {
+				return 'Error: task must name one task id';
+			}
+			const offset = typeof input.offset === 'number' && Number.isFinite(input.offset) ? input.offset : 0;
+			const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : undefined;
+			return ctx.runs.report(access.sessionId, task, offset, limit);
+		},
+	});
+
+	ctx.tools.register({
 		name: 'resume',
 		description:
 			'Resume 1..8 paused or interrupted tasks in the background. A paused worker continues its child transcript; an interrupted verification restarts only the verifier. Returns immediately; end the turn after a one-line dispatch summary and wait for a runtime task update. If the user explicitly asked to wait, call task_wait afterwards.',

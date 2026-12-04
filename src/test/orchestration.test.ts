@@ -330,6 +330,59 @@ suite('Orchestrator task loop', () => {
 		}
 	});
 
+	test('a worker report longer than the storage bound is still accepted', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const report = JSON.stringify({
+				status: 'ok',
+				summary: 'mapped everything',
+				evidence: [{ kind: 'note', text: 'entry points found' }],
+				acceptance: [{ id: 'a1', met: true }],
+				padding: 'x'.repeat(20_200),
+			});
+			assert.ok(report.length > 20_000, 'the fixture must exceed MAX_REPORT');
+			useFakeModel(kernel, {
+				name: 'long-report',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the explorer subagent of Comonad')) {
+						return reply(report);
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							graphCall([
+								{
+									id: 'look',
+									title: 'Map the entry points',
+									role: 'explorer',
+									objective: 'List the entry points.',
+									acceptance: [{ id: 'a1', description: 'Entry points listed', check: 'evidence' }],
+								},
+							]),
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [delegateCall(['look'])]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'map it', surface: 'test' });
+			const session = kernel.ctx.sessions.active()!;
+			const node = session.taskGraph!.nodes[0]!;
+			assert.strictEqual(node.status, 'accepted', 'a longer report must not be read as invalid output');
+			assert.strictEqual(node.result?.summary, 'mapped everything');
+			const run = Object.values(session.runs ?? {}).find((entry) => entry.nodeId === 'look');
+			assert.strictEqual(run?.outcome?.report.length, 20_000, 'storage still bounds the report');
+			assert.strictEqual(run?.outcome?.reportLength, report.length);
+			assert.strictEqual(run?.outcome?.truncated, true);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('parallel write tasks run together and coordinate through the mailbox', async () => {
 		const kernel = await createTestKernel({ config: { checkpoints: true } });
 		try {

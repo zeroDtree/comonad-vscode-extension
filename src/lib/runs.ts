@@ -22,6 +22,12 @@ import type { AgentSpawnOutcome } from './types';
 export const MAX_RUN_HISTORY = 256;
 export const MAX_INBOX = 200;
 export const MAX_REPORT = 20_000;
+/** Bound on the wake-up text: a hundred notices must not become one giant prompt message. */
+export const MAX_NOTICE_TEXT = 8_000;
+/** A claim older than this is treated as abandoned (host crash, preempted turn). */
+export const CLAIM_STALE_MS = 10 * 60_000;
+/** `claimedAt = 0` releases a claim durably; `undefined` cannot, because the save merge keeps the stored one. */
+export const CLAIM_RELEASED = 0;
 
 export function newRunId(): string {
 	return `run-${randomUUID()}`;
@@ -140,6 +146,8 @@ export function boundedOutcome(outcome: AgentSpawnOutcome): PersistedOutcome {
 	return {
 		ok: outcome.ok,
 		report: outcome.report.slice(0, MAX_REPORT),
+		reportLength: outcome.report.length,
+		...(outcome.report.length > MAX_REPORT ? { truncated: true } : {}),
 		writes: [...new Set(outcome.writes)].slice(0, 256),
 		...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
 		...(outcome.stopped ? { stopped: true } : {}),
@@ -154,6 +162,21 @@ export function boundedOutcome(outcome: AgentSpawnOutcome): PersistedOutcome {
 
 export function outcomeReport(outcome: PersistedOutcome | undefined): string {
 	return outcome?.report ?? '';
+}
+
+export const DEFAULT_REPORT_LIMIT = 4_000;
+
+/** Slice a stored report for one tool call, so the model pages through it instead of a silent clamp. */
+export function pageReport(
+	report: string,
+	offset = 0,
+	limit = DEFAULT_REPORT_LIMIT,
+): { text: string; offset: number; total: number; hasMore: boolean } {
+	const total = report.length;
+	const start = Number.isFinite(offset) ? Math.max(0, Math.min(Math.trunc(offset), total)) : 0;
+	const size = Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit), MAX_REPORT)) : DEFAULT_REPORT_LIMIT;
+	const end = Math.min(total, start + size);
+	return { text: report.slice(start, end), offset: start, total, hasMore: end < total };
 }
 
 /** Observed commands whose exact criterion command matches, first; the cap is the evidence budget. */
@@ -188,6 +211,56 @@ export function notificationFor(
 		...(options.reason ? { reason: options.reason.slice(0, 2000) } : {}),
 		...(options.resumable !== undefined ? { resumable: options.resumable } : {}),
 	};
+}
+
+/** One wording for a notification line, shared by the wake text, task_status and the prompt state. */
+export function noticeText(item: RunNotification): string {
+	const detail = item.summary || item.reason || '';
+	const extra = item.summary && item.reason && item.reason !== item.summary ? ` [${item.reason}]` : '';
+	return `${item.nodeId} (${item.role}): ${item.title} — ${item.kind}${detail ? `: ${detail}${extra}` : ''}${
+		item.resumable ? '; resumable' : ''
+	}`;
+}
+
+/** The wake-up body, bounded as a whole so a hundred notices cannot become one giant message. */
+export function noticeDigest(items: readonly RunNotification[], budget = MAX_NOTICE_TEXT): string[] {
+	const lines: string[] = [];
+	let used = 0;
+	for (const [index, item] of items.entries()) {
+		const line = `- ${noticeText(item)}`;
+		if (used + line.length > budget) {
+			lines.push(`- (+${items.length - index} more; call task_status)`);
+			break;
+		}
+		lines.push(line);
+		used += line.length;
+	}
+	return lines;
+}
+
+/**
+ * Merge an in-flight inbox into the stored one. Read/claim state is sticky on purpose, but a
+ * released claim (`claimedAt = 0`) must win, or a preempted notification turn can never be retried.
+ */
+export function mergeInbox(
+	current: readonly RunNotification[] | undefined,
+	incoming: readonly RunNotification[] | undefined,
+): RunNotification[] {
+	const inbox = new Map((current ?? []).map((item) => [item.id, item]));
+	for (const item of incoming ?? []) {
+		const before = inbox.get(item.id);
+		inbox.set(item.id, {
+			...before,
+			...item,
+			...(before?.readAt || item.readAt ? { readAt: item.readAt ?? before?.readAt } : {}),
+			...(item.claimedAt === CLAIM_RELEASED
+				? { claimedAt: CLAIM_RELEASED }
+				: before?.claimedAt || item.claimedAt
+					? { claimedAt: item.claimedAt ?? before?.claimedAt }
+					: {}),
+		});
+	}
+	return [...inbox.values()].slice(-MAX_INBOX);
 }
 
 export function budgetSummary(budget: BudgetReport | undefined): string {

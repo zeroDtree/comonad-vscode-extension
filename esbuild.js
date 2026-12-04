@@ -200,6 +200,7 @@ async function main() {
 						'task-graph.test': 'src/test/task-graph.test.ts',
 						'locks.test': 'src/test/locks.test.ts',
 						'mailbox.test': 'src/test/mailbox.test.ts',
+						'notification.test': 'src/test/notification.test.ts',
 						'orchestration.test': 'src/test/orchestration.test.ts',
 						'plans.test': 'src/test/plans.test.ts',
 						'review.test': 'src/test/review.test.ts',

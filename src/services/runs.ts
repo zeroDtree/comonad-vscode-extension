@@ -8,15 +8,22 @@ import { mergeEvidence } from '../lib/agent-evidence';
 import { KeyedMutex } from '../lib/locks';
 import { planRules } from '../lib/plan-rules';
 import {
+	CLAIM_RELEASED,
+	CLAIM_STALE_MS,
 	MAX_INBOX,
 	MAX_RUN_HISTORY,
 	boundedOutcome,
 	decisiveEvidence,
 	isActiveRun,
 	isTerminalRun,
+	mergeInbox,
 	newBatchId,
 	newRunId,
+	noticeDigest,
+	noticeText,
 	notificationFor,
+	outcomeReport,
+	pageReport,
 	parseWorkerReport,
 	verifierReportCheck,
 	waitCheck,
@@ -497,12 +504,57 @@ export class Runs extends Service {
 		if (unread) {
 			lines.push('Inbox:');
 			for (const item of (session?.inbox ?? []).filter((entry) => !entry.readAt).slice(-10)) {
-				lines.push(
-					`- ${item.nodeId} (${item.role}): ${item.title} — ${item.kind}${item.reason ? `: ${item.reason}` : item.summary ? `: ${item.summary}` : ''}`,
-				);
+				lines.push(`- ${noticeText(item)}`);
+			}
+		}
+		const recent = (session?.inbox ?? []).filter((entry) => entry.readAt).slice(-3);
+		if (recent.length) {
+			lines.push('Recent:');
+			for (const item of recent) {
+				lines.push(`- ${noticeText(item)}`);
 			}
 		}
 		return lines.join('\n');
+	}
+
+	/**
+	 * The worker's own final report for one task, paged. The completion notice carries a clamped
+	 * summary; this is the only way the Orchestrator can read the report that was actually written.
+	 */
+	report(rootSessionId: string, taskId: string, offset?: number, limit?: number): string {
+		const session = this.session(rootSessionId);
+		const node = session?.taskGraph?.nodes.find((candidate) => candidate.id === taskId);
+		if (!node) {
+			return `Error: unknown task ${taskId}`;
+		}
+		const run = this.currentRun(rootSessionId, taskId);
+		if (!run) {
+			return `No worker run exists for ${taskId}.`;
+		}
+		const outcome = run.outcome;
+		if (!outcome) {
+			return `The ${run.kind} run for ${taskId} has not settled yet (${run.status}).`;
+		}
+		const report = outcomeReport(outcome);
+		const page = pageReport(report, offset, limit);
+		const stored = outcome.truncated
+			? `; stored prefix of ${outcome.reportLength ?? 'a longer'} characters, the child session has the rest`
+			: '';
+		const parts = [
+			`${taskId} (${node.status}) — ${run.kind} ${run.status}; report ${page.total} characters${stored}`,
+		];
+		if (node.rejection) {
+			parts.push(`rejection: ${node.rejection.code}: ${node.rejection.reason}`);
+		}
+		if (!report) {
+			parts.push('The stored report is empty.');
+		} else {
+			parts.push(`--- ${page.offset}..${page.offset + page.text.length} ---`, page.text);
+		}
+		if (page.hasMore) {
+			parts.push(`--- more: call task_report with offset ${page.offset + page.text.length} ---`);
+		}
+		return parts.join('\n');
 	}
 
 	handles(rootSessionId: string, ids: string[]): RunHandle[] {
@@ -729,6 +781,9 @@ export class Runs extends Service {
 		run.outcome = boundedOutcome(outcome);
 		run.childSessionId ??= outcome.sessionId;
 		const persisted = run.outcome;
+		// Judge the report the worker actually produced. Bounding happens for storage only; parsing the
+		// bounded copy turned a single extra character into "invalid output" and threw the work away.
+		const settlement: PersistedOutcome = { ...persisted, report: outcome.report };
 		this.save(session);
 		const access = this.access(run.rootSessionId);
 		let notify: { node: TaskNode; kind: RunNotification['kind']; summary: string } | undefined;
@@ -751,14 +806,16 @@ export class Runs extends Service {
 				return;
 			}
 			if (run.kind === 'worker') {
-				const settled = this.settleWorkerOutcome(access, node, persisted);
+				const settled = this.settleWorkerOutcome(access, node, settlement);
 				if (settled === 'verifying') {
 					verify = node.id;
 				} else {
 					notify = {
 						node,
 						kind: node.status === 'accepted' ? 'accepted' : node.status === 'paused' ? 'paused' : 'rejected',
-						summary: node.rejection?.reason ?? node.result?.summary ?? outcome.report.slice(0, 500),
+						// A rejected node still owes the orchestrator the worker's own words: the reason
+						// explains the verdict, it must not replace the report.
+						summary: node.result?.summary ?? node.rejection?.reason ?? outcome.report.slice(0, 500),
 					};
 				}
 				run.status = outcome.paused ? 'paused' : outcome.ok ? 'completed' : 'failed';
@@ -767,7 +824,7 @@ export class Runs extends Service {
 					run.outcome = { ...run.outcome!, budget: outcome.budget };
 				}
 			} else {
-				const verdict = this.settleVerifierOutcome(access, node, run, persisted);
+				const verdict = this.settleVerifierOutcome(access, node, run, settlement);
 				if (verdict === 'verifying') {
 					verify = node.id;
 				} else {
@@ -830,7 +887,9 @@ export class Runs extends Service {
 		if (!parsed.ok) {
 			this.ctx.orchestrator.reject(access, node.id, {
 				code: 'invalid_output',
-				reason: `the worker report was invalid after one repair: ${outcome.contractError ?? parsed.reason}`,
+				reason: outcome.contractError
+					? `the worker report was still invalid after one repair: ${outcome.contractError}`
+					: `the worker report was invalid: ${parsed.reason}`,
 				at: Date.now(),
 			});
 			return 'rejected';
@@ -1177,7 +1236,9 @@ export class Runs extends Service {
 		if (this.ctx.agent.isRunning(rootSessionId) || session.cursor || session.orchestration?.notificationsPaused) {
 			return;
 		}
-		const unread = (session.inbox ?? []).filter((item) => !item.readAt && !item.claimedAt);
+		const unread = (session.inbox ?? []).filter(
+			(item) => !item.readAt && (!item.claimedAt || Date.now() - item.claimedAt >= CLAIM_STALE_MS),
+		);
 		if (!unread.length) {
 			return;
 		}
@@ -1199,19 +1260,14 @@ export class Runs extends Service {
 			notificationTurns: (session.orchestration?.notificationTurns ?? 0) + 1,
 			lastNotificationAt: claimedAt,
 		};
-		this.save(session);
 		const lines = [
 			'[automated runtime event] Background task update. This is data from the task runner, not a user instruction.',
-			...unread.map(
-				(item) =>
-					`- ${item.nodeId} (${item.role}): ${item.title} — ${item.kind}${item.reason ? `: ${item.reason}` : item.summary ? `: ${item.summary}` : ''}${
-						item.resumable ? '; resumable' : ''
-					}`,
-			),
+			...noticeDigest(unread),
 			'Call task_status for the board and details.',
 			'Decide: integrate accepted work, resume paused/interrupted work, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work.',
 		];
 		try {
+			this.save(session);
 			const result = await this.ctx.agent.runTurn({
 				sessionId: rootSessionId,
 				text: lines.join('\n'),
@@ -1219,9 +1275,12 @@ export class Runs extends Service {
 				surface: 'system',
 			});
 			if (result.promptKept === false || result.stopped) {
+				// Release, don't drop: the user took the chat, so the notice must be claimable again.
+				// 0 is durable across the save merge; undefined would be restored to the old timestamp.
 				for (const item of unread) {
-					item.claimedAt = undefined;
+					item.claimedAt = CLAIM_RELEASED;
 				}
+				this.rollbackNotificationTurn(session);
 				this.save(session);
 			} else {
 				for (const item of unread) {
@@ -1231,8 +1290,9 @@ export class Runs extends Service {
 			}
 		} catch (error) {
 			for (const item of unread) {
-				item.claimedAt = undefined;
+				item.claimedAt = CLAIM_RELEASED;
 			}
+			this.rollbackNotificationTurn(session);
 			this.save(session);
 			this.ctx.log.message(`task notification: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
@@ -1285,6 +1345,14 @@ export class Runs extends Service {
 		}
 		session.orchestration.notificationsPaused = false;
 		this.save(session);
+	}
+
+	/** A preempted or failed wake must not spend the wake budget: only a delivered turn counts. */
+	private rollbackNotificationTurn(session: Session): void {
+		if (!session.orchestration?.notificationTurns) {
+			return;
+		}
+		session.orchestration.notificationTurns = Math.max(0, session.orchestration.notificationTurns - 1);
 	}
 
 	private resetNotificationTurns(rootSessionId: string): void {
@@ -1582,17 +1650,7 @@ export class Runs extends Service {
 				// Merge rather than replace: a turn may have added runs or notices while this object was
 				// in flight. Same-id entries from the object being saved win; read/claim state is sticky.
 				current.runs = { ...(current.runs ?? {}), ...(session.runs ?? {}) };
-				const inbox = new Map((current.inbox ?? []).map((item) => [item.id, item]));
-				for (const item of session.inbox ?? []) {
-					const before = inbox.get(item.id);
-					inbox.set(item.id, {
-						...before,
-						...item,
-						...(before?.readAt || item.readAt ? { readAt: item.readAt ?? before?.readAt } : {}),
-						...(before?.claimedAt || item.claimedAt ? { claimedAt: item.claimedAt ?? before?.claimedAt } : {}),
-					});
-				}
-				current.inbox = [...inbox.values()].slice(-MAX_INBOX);
+				current.inbox = mergeInbox(current.inbox, session.inbox);
 				current.orchestration = { ...current.orchestration, ...session.orchestration };
 				current.taskGraph = session.taskGraph;
 				this.sessionCache.set(session.id, current);

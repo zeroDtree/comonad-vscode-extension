@@ -3,6 +3,7 @@ import type { AgentRole } from './agents';
 import { agentLines } from './agents';
 import { describeBudget, type BudgetLimits } from './budget';
 import type { PlanRules } from './plan-rules';
+import { MAX_REPORT } from './runs';
 import { WRITE_TASK_CRITERION_RULE, type AcceptanceCriterion } from './task-graph';
 import type { Capability } from './types';
 
@@ -24,7 +25,8 @@ const workerContract = `Your final message must be exactly one JSON object, with
 {"status":"ok|blocked|failed","summary":"...","evidence":[{"kind":"file","path":"..."}],"acceptance":[{"id":"<criterion id>","met":true,"note":"..."}],"questions":[]}
 Evidence kinds are file (path, note), search (query, note) and note (text). The runtime records every shell command and its exit code from your tool calls, so do not transcribe commands into evidence. Report only the decisive file/search/note evidence, at most 16 items.
 Use the exact acceptance ids from the task, one entry per criterion; never invent ids such as a1.
-Base every acceptance claim on evidence you actually produced.`;
+Base every acceptance claim on evidence you actually produced.
+Keep the whole JSON object under ${MAX_REPORT} characters. The runtime stores only a prefix, so put long detail in files and summarise it in "summary".`;
 
 const verifierContract = `Your final message must be exactly one JSON object, with no prose outside it:
 {"verdict":"pass|fail","summary":"...","evidence":[{"kind":"file","path":"..."}],"acceptance":[{"id":"<criterion id>","met":true,"note":"..."}]}

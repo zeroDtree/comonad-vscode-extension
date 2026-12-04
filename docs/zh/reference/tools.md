@@ -14,7 +14,7 @@
 | 数学 | `calculate`、`describe_numbers`、`percentile`、`convert_units` |
 | Web | `fetch_url`、`web_search` |
 | VS Code | `find_files`、`find_symbols`、`get_diagnostics`、`edit_ranges`、`git_diff`、`run_task` |
-| 编排 | `task_graph`、`delegate`、`task_status`、`resume`（仅编排器）、`message` |
+| 编排 | `task_graph`、`delegate`、`task_status`、`task_report`、`resume`（仅编排器）、`message` |
 | Agent | `ask_user`、`skill`、`memory` |
 | MCP | 每个服务器暴露的 `server__tool` |
 
@@ -30,7 +30,9 @@
 ## 编排工具
 
 `task_graph` 记录或修订编排器的任务图；`delegate` 并行执行 1–8 个 ready 任务；`task_status` 返回任务板、
-ready 节点、拒绝原因、子会话和最近邮箱消息；`resume` 用新的分段预算继续 paused 任务，分段预算不能小于
+ready 节点、拒绝原因、子会话和最近邮箱消息；`task_report` 取回某个 worker 的最终报告，用 `offset`/`limit`
+分页（默认 4,000、上限 20,000 字符）——完成通知只带被裁剪的摘要，所以被截断的报告要用它读，它会说明
+落盘副本是否为更长报告的截断前缀；`resume` 用新的分段预算继续 paused 任务，分段预算不能小于
 上一段（更小的维度会被抬高并报告），用完最后一次 resume 的 pause 会提示改定义或换新节点 id。只有根轮次
 能看到这些工具，子级白名单永远排除它们。
 

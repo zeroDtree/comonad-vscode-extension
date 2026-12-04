@@ -6,6 +6,7 @@ import type { BudgetReport } from '../lib/budget';
 import { KeyedMutex } from '../lib/locks';
 import { labelOf } from '../lib/mailbox';
 import type { PlanRules } from '../lib/plan-rules';
+import { noticeText } from '../lib/runs';
 import {
 	MAX_ATTEMPTS,
 	boardOf,
@@ -630,10 +631,7 @@ export class Orchestrator extends Service {
 			...(graph ? { mode: graph.mode, concurrency: this.ctx.settings.get().subagentConcurrency, active, queued } : {}),
 			...(unread.length
 				? {
-						inbox: unread.slice(-8).map(
-							(item) =>
-								`${item.nodeId} (${item.role}): ${item.title} — ${item.kind}${item.reason ? `: ${item.reason}` : item.summary ? `: ${item.summary}` : ''}`,
-						),
+						inbox: unread.slice(-8).map((item) => noticeText(item)),
 					}
 				: {}),
 			...(messages.length ? { messages: messages.map((message) => `${message.from} -> ${message.to}: ${message.text}`) } : {}),

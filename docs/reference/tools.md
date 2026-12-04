@@ -14,7 +14,7 @@ Every tool declares a **capability**, whether it needs **network**, and whether 
 | Math | `calculate`, `describe_numbers`, `percentile`, `convert_units` |
 | Web | `fetch_url`, `web_search` |
 | VS Code | `find_files`, `find_symbols`, `get_diagnostics`, `edit_ranges`, `git_diff`, `run_task` |
-| Orchestration | `task_graph`, `delegate`, `task_status`, `resume` (Orchestrator only), `message` |
+| Orchestration | `task_graph`, `delegate`, `task_status`, `task_report`, `resume` (Orchestrator only), `message` |
 | Agent | `ask_user`, `skill`, `memory` |
 | MCP | `server__tool` for every tool the server exposes |
 
@@ -42,7 +42,11 @@ pauses, the runtime writes a completion notice to the task inbox; an idle chat m
 (`until: "settled"|"verified"`, timeout); use it only when the user asks to wait or the answer needs
 the result. `task_cancel` stops selected runs; failures never abort siblings automatically.
 `task_status` returns the board, scheduler, concurrency, active/queued runs, inbox, rejection
-reasons, child sessions and recent mailbox notes. `resume` continues paused or interrupted tasks in
+reasons, child sessions and recent mailbox notes. `task_report` returns the worker's own final
+report for one task, paged with `offset`/`limit` (default 4,000, max 20,000 characters): a
+completion notice carries only a clamped summary, so this is how the Orchestrator reads a report
+that was cut short, and it says when the stored copy is a prefix of a longer one. `resume` continues
+paused or interrupted tasks in
 the background; a resume segment cannot be smaller than the previous one (smaller dimensions are
 raised and reported). Only the root turn sees these tools; a child's allowlist always excludes them.
 

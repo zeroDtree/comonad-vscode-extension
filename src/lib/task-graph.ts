@@ -47,6 +47,10 @@ export type TaskRunStatus = 'queued' | 'running' | 'settling' | 'completed' | 'f
 export interface PersistedOutcome {
 	ok: boolean;
 	report: string;
+	/** Length of the report the worker actually returned, before the storage bound. */
+	reportLength?: number;
+	/** `report` is a prefix of a longer report; the tail is only in the child session. */
+	truncated?: boolean;
 	writes: string[];
 	sessionId?: string;
 	stopped?: boolean;
@@ -99,7 +103,7 @@ export interface RunNotification {
 	summary: string;
 	reason?: string;
 	resumable?: boolean;
-	/** Set when a notification turn claimed it; `readAt` makes delivery idempotent. */
+	/** Set when a notification turn claimed it; `readAt` makes delivery idempotent. 0 releases the claim. */
 	claimedAt?: number;
 	readAt?: number;
 }
