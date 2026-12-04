@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { abortable } from '../lib/cancel';
 import { runGraph, type CompiledGraph } from '../lib/graph';
 import { runProcess } from '../lib/sandbox';
 import { objectSchema, type Message, type ToolCall, type ToolContext } from '../lib/types';
+import { sanitizeTodos, todosFromTranscript } from '../lib/util';
 import { shellTools } from '../tools/shell';
 import { todoTools } from '../tools/todo';
 import { createTestKernel, useFakeModel } from './harness';
@@ -50,7 +51,6 @@ function context(kernel: Awaited<ReturnType<typeof createTestKernel>>, signal: A
 		ask: async () => [],
 		todos: () => [],
 		tasks: kernel.ctx.tasks,
-		spawnAgent: async () => ({ ok: true, report: '', writes: [] }),
 	};
 }
 
@@ -701,6 +701,9 @@ suite('Turn settlement', () => {
 		arguments: JSON.stringify({ items }),
 	});
 
+	const todoMessage = (calls: ToolCall[]): Message => ({ role: 'assistant', content: '', toolCalls: calls });
+	const toolResult = (id: string, content: string): Message => ({ role: 'tool', toolCallId: id, content });
+
 	const reply = (content: string): { message: Message; toolCalls: ToolCall[]; usage: { input: number; output: number } } => ({
 		message: { role: 'assistant', content },
 		toolCalls: [],
@@ -792,6 +795,136 @@ suite('Turn settlement', () => {
 			await kernel.ctx.agent.runTurn({ text: 'go', sessionId: session.id, surface: 'test' });
 			assert.strictEqual(requests, 2);
 		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('the list is recovered from the last successful todo_write', () => {
+		assert.strictEqual(todosFromTranscript([]), undefined, 'a chat that never had a list has none to recover');
+		const transcript: Message[] = [
+			{ role: 'user', content: 'go' },
+			todoMessage([todoCall('a', [{ text: 'old', status: 'pending' }])]),
+			toolResult('a', '[ ] old'),
+			todoMessage([todoCall('b', [{ text: 'new', status: 'in_progress' }])]),
+			toolResult('b', '[>] new'),
+		];
+		assert.deepStrictEqual(todosFromTranscript(transcript), [{ text: 'new', status: 'in_progress' }]);
+		// Only a call that really ran proves anything: a denied, stopped or dangling one is skipped,
+		// and the earlier successful call is the list the chat still has.
+		for (const result of ['Error: denied by the approval surface', 'Stopped by the user.', undefined]) {
+			const tail = [...transcript.slice(0, 3), todoMessage([todoCall('c', [{ text: 'lost', status: 'completed' }])])];
+			if (result !== undefined) {
+				tail.push(toolResult('c', result));
+			}
+			assert.deepStrictEqual(todosFromTranscript(tail), [{ text: 'old', status: 'pending' }], `skips ${result ?? 'a call with no result'}`);
+		}
+	});
+
+	test('reused synthetic call ids are matched inside their own round', () => {
+		const transcript: Message[] = [
+			todoMessage([todoCall('call_0', [{ text: 'earlier', status: 'pending' }])]),
+			toolResult('call_0', '[ ] earlier'),
+			{ role: 'user', content: 'again' },
+			todoMessage([todoCall('call_0', [{ text: 'later', status: 'completed' }])]),
+			toolResult('call_0', 'Error: denied by the approval surface'),
+		];
+		assert.deepStrictEqual(
+			todosFromTranscript(transcript),
+			[{ text: 'earlier', status: 'pending' }],
+			'the denied call does not borrow the earlier round’s success',
+		);
+		transcript[4] = toolResult('call_0', '[x] later');
+		assert.deepStrictEqual(
+			todosFromTranscript(transcript),
+			[{ text: 'later', status: 'completed' }],
+			'the later round still replaces the list when its own call succeeds',
+		);
+	});
+
+	test('an empty items array is a cleared list, not a missing one', () => {
+		const transcript: Message[] = [
+			todoMessage([todoCall('a', [{ text: 'done', status: 'completed' }])]),
+			toolResult('a', '[x] done'),
+			todoMessage([todoCall('b', [])]),
+			toolResult('b', '(todo list cleared)'),
+		];
+		assert.deepStrictEqual(todosFromTranscript(transcript), []);
+	});
+
+	test('a hand-edited list is sanitized before it reaches the footer', () => {
+		assert.strictEqual(sanitizeTodos('nope'), undefined);
+		assert.deepStrictEqual(sanitizeTodos([]), []);
+		assert.strictEqual(sanitizeTodos([{ text: '', status: 'pending' }]), undefined, 'an unusable list cannot clear a live one');
+		assert.deepStrictEqual(
+			sanitizeTodos([
+				{ text: '  one\n two  ', status: 'completed' },
+				{ text: '', status: 'pending' },
+				{ text: 'two', status: 'not-a-status' },
+				{ text: 3, status: 'pending' },
+			]),
+			[
+				{ text: 'one two', status: 'completed' },
+				{ text: 'two', status: 'pending' },
+			],
+		);
+		const long = sanitizeTodos([{ text: 'x'.repeat(500), status: 'pending' }]);
+		assert.strictEqual(long?.[0]?.text.length, 201, '200 characters plus the ellipsis');
+		const many = sanitizeTodos(Array.from({ length: 60 }, (_, index) => ({ text: `t${index}`, status: 'pending' })));
+		assert.strictEqual(many?.length, 50, 'the persisted list is bounded');
+	});
+
+	test('a fresh agent reads the list back from the session transcript', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'reload-todos');
+			session.transcript.push(
+				{ role: 'user', content: 'go', at: 1 },
+				todoMessage([todoCall('a', [{ text: 'kept', status: 'pending' }])]),
+				toolResult('a', '[ ] kept'),
+				todoMessage([todoCall('b', [{ text: 'denied', status: 'completed' }])]),
+				toolResult('b', 'Error: denied by the approval surface'),
+			);
+			kernel.ctx.sessions.save(session);
+			// Nothing wrote this process's map: this is the first read after a window reload.
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), [{ text: 'kept', status: 'pending' }]);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a real turn leaves a transcript a reloaded host can rebuild the list from', async () => {
+		const kernel = await createTestKernel({ config: { mode: 'aw', approval: 'universal_accept' } });
+		let reloaded: Awaited<ReturnType<typeof createTestKernel>> | undefined;
+		try {
+			await kernel.ctx.plugin(todoTools);
+			let requests = 0;
+			useFakeModel(kernel, {
+				name: 'todo-persist',
+				async chat() {
+					requests += 1;
+					if (requests === 1) {
+						return { ...reply(''), toolCalls: [todoCall('w1', [{ text: 'ship the fix', status: 'completed' }])] };
+					}
+					return reply('Done.');
+				},
+			});
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			await kernel.ctx.agent.runTurn({ text: 'go', sessionId: session.id, surface: 'test' });
+			const file = JSON.parse(readFileSync(join(kernel.host.storage.sessions, `${session.id}.json`), 'utf8')) as {
+				todos?: unknown;
+			};
+			assert.strictEqual(file.todos, undefined, 'the list is not a second source of truth on disk');
+
+			// A second kernel is the window reload: same session file, empty Agent memo.
+			reloaded = await createTestKernel();
+			assert.deepStrictEqual(reloaded.ctx.sessions.list(), [], 'the reloaded host starts with no chat of its own');
+			copyFileSync(
+				join(kernel.host.storage.sessions, `${session.id}.json`),
+				join(reloaded.host.storage.sessions, `${session.id}.json`),
+			);
+			assert.deepStrictEqual(reloaded.ctx.agent.todos(session.id), [{ text: 'ship the fix', status: 'completed' }]);
+		} finally {
+			await reloaded?.dispose();
 			await kernel.dispose();
 		}
 	});
@@ -955,5 +1088,25 @@ suite('Idle chat panel', () => {
 		assert.match(sessions, /return replies\.length \? replies : undefined;/, 'every stored card survives a reload');
 		assert.match(sessions, /session\.quietReplies = \[\.\.\.\(session\.quietReplies \?\? \[\]\), clean\];/, 'a new card is appended, never trimmed');
 		assert.doesNotMatch(sessions, /MAX_QUIET_REPLIES/, 'the history is not capped: a card is never dropped for being old');
+	});
+
+	test('the todo head folds the chips without losing its own state', () => {
+		const root = join(__dirname, '..', '..');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const render = guest.slice(guest.indexOf('function renderTodos()'), guest.indexOf('/* ------------------------------------------------------------------ inbound messages */'));
+		assert.match(render, /todosTitle\.textContent = 'Todos ' \+ done \+ '\/' \+ list\.length/);
+		assert.match(render, /todosList\.hidden = !todosOpen/, 'the chips fold under the head');
+		assert.match(render, /todosToggle\.setAttribute\('aria-expanded', String\(todosOpen\)\)/);
+		assert.match(render, /oneLine\(todo\.text, 120\)/, 'a long todo cannot stretch the footer');
+		assert.doesNotMatch(render, /todosEl\.innerHTML|node\.innerHTML/, 'the toggle node survives a repaint');
+		assert.match(guest, /todosToggle\.addEventListener\('click', \(\) => \{\s*todosOpen = !todosOpen;/);
+		assert.match(guest, /localStorage\.setItem\(TODOS_FOLDED_KEY/);
+
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		assert.match(panel, /<button id="todos-toggle" type="button" aria-expanded="true"/);
+		assert.match(panel, /<div id="todos-list"><\/div>/);
+
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		assert.match(css, /#todos-list \{\s*display: contents;/);
 	});
 });

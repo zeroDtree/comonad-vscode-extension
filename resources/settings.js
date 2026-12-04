@@ -845,6 +845,12 @@
 		const config = state.config;
 		put($('subagent-budget-mode'), config.subagentBudgetMode);
 		renderBudget('subagent-', config.subagentBudget);
+		put($('subagent-concurrency'), String(config.subagentConcurrency || 4));
+		put($('orchestration-mode'), config.orchestrationMode || 'model');
+		const notifications = $('background-notifications');
+		if (notifications) {
+			notifications.checked = config.backgroundNotifications !== false;
+		}
 		syncSubagentBudget();
 		const data = state.subagents;
 		const list = $('subagent-rows');

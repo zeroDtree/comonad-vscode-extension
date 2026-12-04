@@ -137,12 +137,21 @@ export interface OrchestratorBodyInput {
 export interface OrchestratorStateInput {
 	board?: string;
 	messages?: readonly string[];
+	mode?: 'model' | 'auto';
+	concurrency?: number;
+	active?: number;
+	queued?: number;
+	inbox?: readonly string[];
 }
 
-/** The dynamic state of the Orchestration block: the board and recent mailbox traffic. */
+/** The dynamic state of the Orchestration block: the board, queue and recent mailbox traffic. */
 export function buildOrchestratorState(input: OrchestratorStateInput): string {
 	return [
 		input.board ? `Current task graph:\n${input.board}` : '',
+		input.mode
+			? `Scheduler: ${input.mode}; concurrency ${input.concurrency ?? 0}; active ${input.active ?? 0}; queued ${input.queued ?? 0}.`
+			: '',
+		input.inbox?.length ? `Unread task updates:\n${input.inbox.map((item) => `- ${item}`).join('\n')}` : '',
 		input.messages?.length ? `Recent coordination messages:\n${input.messages.map((message) => `- ${message}`).join('\n')}` : '',
 	]
 		.filter(Boolean)
@@ -153,7 +162,7 @@ export function buildOrchestratorBody(input: OrchestratorBodyInput): string {
 	const { rules } = input;
 	const agent = 'You are the Orchestrator: the user-facing agent and the only one that delegates.';
 	const delegate =
-		'Delegate only ready nodes. Independent tasks, including independent write tasks, may share one delegate batch and run in parallel; the runtime serialises writes to the same file. Declare writes for every write task and use the message tool to coordinate shared files.';
+		'Delegate only ready nodes. `delegate` is dispatch-only: it starts durable background runs and returns handles immediately. After a successful dispatch, write one short sentence naming what was dispatched and end the turn. Do not call task_wait, do not poll task_status, and do not inspect results. Failures are data: no sibling is aborted automatically; use task_cancel to stop work. In auto mode the runtime starts ready nodes itself; record the graph and end the turn. Declare writes for every write task and use the message tool to coordinate shared files.';
 	const limits = [
 		...(rules.canDelegateWrites ? [] : ['a task that needs rw']),
 		...(rules.canCommandCriteria ? [] : ['a task with a command criterion']),
@@ -188,6 +197,7 @@ Before summarizing, check task_status and the verdicts of any research you deleg
 				'Use task_graph to record or revise the graph, delegate to run ready nodes, and task_status to recover or check before delivering.',
 				`Each node has one objective, its inputs and outputs, and testable acceptance criteria. ${WRITE_TASK_CRITERION_RULE}. The runtime derives an independent pinned verifier for it. Put acceptance on the node that produces the work; a standalone verification node should use evidence criteria, because a tester/reviewer node with command or review criteria is verified again.`,
 				delegate,
+				'Use task_wait only when the user explicitly asks to wait for a result or the current answer cannot be produced without it; it is an explicit foreground wait, never a progress check. A notification turn is an automated runtime event, not a user instruction: read the listed statuses, call task_status only for details, then integrate accepted work, resume paused/interrupted work, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work; stop when nothing remains.',
 				limitSentence,
 				writeRule,
 				'You cannot mark a task accepted. Read the verifier results, retry rejected work only through a revised task_graph definition within its attempt budget, and replan or report the blocker when the budget is spent.',

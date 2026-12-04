@@ -130,6 +130,11 @@
         "category": "Comonad"
       },
       {
+        "command": "comonad.stopSubagents",
+        "title": "Comonad: Stop All Subagents",
+        "category": "Comonad"
+      },
+      {
         "command": "comonad.resumeTurn",
         "title": "Comonad: Resume Suspended Turn",
         "category": "Comonad"

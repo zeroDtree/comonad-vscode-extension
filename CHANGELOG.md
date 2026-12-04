@@ -12,6 +12,21 @@ skill system
 
 ### Added
 
+- **Background dispatch with completion notifications.** `delegate` and `resume` now only dispatch
+  durable background work and return handles immediately; the Orchestrator writes a one-line
+  dispatch summary and ends its turn. When a task finishes or pauses, a completion notice is written
+  to the task inbox; an idle chat wakes one low-priority automated `notification` turn to resume,
+  replan, cancel or tidy up. A user prompt always wins and preempts a notification turn.
+  `backgroundNotifications` controls the wake; with it off the notice waits for the next user turn.
+  `task_wait` remains an explicit foreground wait, used only when the user asks to wait or the answer
+  needs the result. `task_cancel` leaves sibling failures alone unless the Orchestrator decides to
+  stop them. `task_graph` can run in `model` or `auto` mode; auto starts ready nodes as their
+  dependencies are accepted. Worker and verifier runs share one durable, persisted queue, honour
+  `subagentConcurrency` (default 4), and settle idempotently after an extension-host restart. Stop on
+  the main turn leaves background work running; **Stop All Subagents** cancels it. Verification is
+  per node, so a fast worker no longer waits for a slow sibling. See
+  [Orchestration](docs/guide/orchestration.md) and
+  [Claude Code background subagents](https://code.claude.com/docs/en/sub-agents#run-subagents-in-foreground-or-background).
 - **A `$name` mention renders as a pill, like an `@` reference.** A pick from the `$` completion
   writes the mention as a pill — the same pill an `@` reference becomes: one atomic span that
   Backspace or Delete removes whole — and a sent message renders its mentions as the same pills in
@@ -44,6 +59,11 @@ skill system
 
 ### Fixed
 
+- **The footer todo list survives a window reload and can be folded.** The live list was only an
+  in-memory map on `Agent`, so reloading the window erased it even though the chat's transcript
+  still held every `todo_write` call. A first read now rebuilds the list from the transcript's
+  last successful `todo_write` (denied, stopped and unfinished calls are skipped), and the `Todos
+  n/m` head is a toggle that folds the chips away and remembers the choice.
 - **Quiet replies stay where they were asked.** A quiet turn writes no transcript, so the card is
   now anchored by the transcript length it ended at (`QuietReply.anchor`, written by
   `Sessions.addQuietReply()`) and redrawn at that boundary instead of piling up at the end of the

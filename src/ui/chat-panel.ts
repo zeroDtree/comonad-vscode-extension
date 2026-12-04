@@ -675,6 +675,8 @@ export function chatPanel(ctx: Context): void {
 				// the `turn-end` that settles it.
 				sessionId: session.id,
 				prompt: turn.prompt,
+				...(turn.synthetic ? { synthetic: true } : {}),
+				...(turn.origin ? { origin: turn.origin } : {}),
 				promptAttachments: ctx.attachments.publicAttachments(turn.promptAttachments),
 				references: turn.references,
 				// The pills of the stored prompt, so a redrawn turn paints what the composer wrote.
@@ -3183,7 +3185,13 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 	<!-- Floats at the bottom of the transcript, above every footer row, whenever the reader has
 	     scrolled away from the newest message. -->
 	<button id="jump-latest" type="button" hidden data-tip="Jump to the newest message">↓ Latest</button>
-	<div id="todos" hidden></div>
+	<div id="todos" hidden>
+		<button id="todos-toggle" type="button" aria-expanded="true" data-tip="Collapse the todo list">
+			<span id="todos-chevron" aria-hidden="true">▾</span>
+			<span id="todos-title" class="todo-head"></span>
+		</button>
+		<div id="todos-list"></div>
+	</div>
 	<div id="changes-panel" hidden>
 		<div id="changes-head">
 			<button id="changes-toggle" type="button" class="ghost" data-tip="Collapse the changed files" aria-expanded="true">▾</button>

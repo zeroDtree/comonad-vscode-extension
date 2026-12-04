@@ -21,6 +21,7 @@ import {
 	type TaskGraphInput,
 	type TaskRejection,
 	type TaskResult,
+	type TaskStatus,
 	type TaskVerificationCheck,
 } from '../lib/task-graph';
 import type { Session } from './sessions';
@@ -37,7 +38,7 @@ declare module 'cordis' {
 }
 
 export class Orchestrator extends Service {
-	static inject = ['catalog', 'sessions', 'audit', 'mailbox', 'log'];
+	static inject = ['catalog', 'sessions', 'settings', 'audit', 'mailbox', 'log'];
 
 	private readonly chains = new KeyedMutex();
 
@@ -68,15 +69,13 @@ export class Orchestrator extends Service {
 		let changed = false;
 		const now = Date.now();
 		for (const node of session.taskGraph.nodes) {
-			if (node.status !== 'running' && node.status !== 'verifying') {
+			if (node.status !== 'running' && node.status !== 'verifying' && node.status !== 'queued') {
 				continue;
 			}
-			// A root turn cannot still be running when a new one starts, so any in-flight node was
-			// left behind by a stopped or crashed turn. Its child may look done, but the parent never
-			// recorded the result; accepting the stale node would skip verification.
-			node.status = 'rejected';
+			const phase = node.status === 'verifying' ? 'verification' : 'worker';
+			node.status = 'interrupted';
 			node.finishedAt = now;
-			node.rejection = { code: 'interrupted', reason: 'the turn ended before the task was recorded', at: now };
+			node.interrupted = { phase, at: now };
 			changed = true;
 		}
 		if (changed) {
@@ -201,6 +200,172 @@ export class Orchestrator extends Service {
 		}
 		this.emit(access, graph);
 		return runs;
+	}
+
+	/** Claims ready nodes for the durable queue; every node becomes `queued`, not yet running. */
+	queue(access: TaskGraphAccess, items: Array<{ id: string; runId: string }>): TaskNode[] {
+		const graph = this.require(access);
+		if (!items.length || items.length > 32) {
+			throw new Error('an orchestration queue needs 1..32 tasks');
+		}
+		if (new Set(items.map((item) => item.id)).size !== items.length) {
+			throw new Error('an orchestration queue contains a duplicate task id');
+		}
+		const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+		const ready = new Set(readyNodes(graph).map((node) => node.id));
+		for (const item of items) {
+			const node = byId.get(item.id);
+			if (!node) {
+				throw new Error(`unknown task ${item.id}`);
+			}
+			if (node.status !== 'pending') {
+				throw new Error(`${item.id} is ${node.status}, not pending`);
+			}
+			if (!ready.has(item.id)) {
+				throw new Error(`${item.id} is not ready; complete its dependencies first`);
+			}
+			if (node.attempts >= node.maxAttempts) {
+				const next = node.attempts >= MAX_ATTEMPTS ? 'add a new node id' : 'raise maxAttempts or add a new node id';
+				throw new Error(`${item.id} has spent its ${node.maxAttempts} attempts; ${next}`);
+			}
+		}
+		const now = Date.now();
+		for (const item of items) {
+			const node = byId.get(item.id)!;
+			node.status = 'queued';
+			node.attempts += 1;
+			node.runId = item.runId;
+			node.startedAt = undefined;
+			node.finishedAt = undefined;
+			node.blockedBy = undefined;
+			node.interrupted = undefined;
+			node.cancelReason = undefined;
+			node.subagentSessionId = undefined;
+			node.verificationSessionIds = [];
+			node.result = undefined;
+			node.verification = undefined;
+			node.rejection = undefined;
+		}
+		graph.updatedAt = now;
+		access.set(graph);
+		for (const item of items) {
+			const node = byId.get(item.id)!;
+			this.audit(access.sessionId, {
+				kind: 'task-start',
+				node: node.id,
+				role: node.role,
+				attempt: node.attempts,
+				runId: item.runId,
+			});
+		}
+		this.emit(access, graph);
+		return items.map((item) => byId.get(item.id)!);
+	}
+
+	/** Re-queues a paused or interrupted worker for a continuation segment. */
+	requeue(access: TaskGraphAccess, items: Array<{ id: string; runId: string }>): TaskNode[] {
+		const graph = this.require(access);
+		const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+		for (const item of items) {
+			const node = byId.get(item.id);
+			if (!node) {
+				throw new Error(`unknown task ${item.id}`);
+			}
+			if (node.status !== 'paused' && node.status !== 'interrupted') {
+				throw new Error(`${item.id} is ${node.status}, not paused or interrupted`);
+			}
+			if (node.resumes >= node.maxResumes) {
+				throw new Error(`${item.id} has spent its ${node.maxResumes} resumes`);
+			}
+		}
+		const now = Date.now();
+		for (const item of items) {
+			const node = byId.get(item.id)!;
+			node.status = 'queued';
+			node.runId = item.runId;
+			node.resumes += 1;
+			node.startedAt = undefined;
+			node.finishedAt = undefined;
+			node.interrupted = undefined;
+			node.cancelReason = undefined;
+			node.blockedBy = undefined;
+			node.result = undefined;
+			node.verification = undefined;
+			node.rejection = undefined;
+			node.verificationSessionIds = [];
+		}
+		graph.updatedAt = now;
+		access.set(graph);
+		this.emit(access, graph);
+		return items.map((item) => byId.get(item.id)!);
+	}
+
+	/** Moves a queued node into its child turn. */
+	start(access: TaskGraphAccess, id: string, runId: string): TaskNode {
+		const graph = this.require(access);
+		const node = this.nodeOf(graph, id);
+		node.status = 'running';
+		node.runId = runId;
+		node.startedAt = Date.now();
+		node.finishedAt = undefined;
+		graph.updatedAt = Date.now();
+		access.set(graph);
+		this.emit(access, graph);
+		return node;
+	}
+
+	cancel(access: TaskGraphAccess, id: string, reason: string): TaskNode {
+		const graph = this.require(access);
+		const node = this.nodeOf(graph, id);
+		node.status = 'cancelled';
+		node.finishedAt = Date.now();
+		node.cancelReason = reason;
+		node.interrupted = undefined;
+		graph.updatedAt = Date.now();
+		access.set(graph);
+		this.audit(access.sessionId, { kind: 'task-end', node: id, status: node.status, reason });
+		this.emit(access, graph);
+		return node;
+	}
+
+	interrupt(access: TaskGraphAccess, id: string, phase: 'worker' | 'verification', reason: string): TaskNode {
+		const graph = this.require(access);
+		const node = this.nodeOf(graph, id);
+		node.status = 'interrupted';
+		node.finishedAt = Date.now();
+		node.interrupted = { phase, at: Date.now() };
+		node.cancelReason = undefined;
+		graph.updatedAt = Date.now();
+		access.set(graph);
+		this.audit(access.sessionId, { kind: 'task-end', node: id, status: node.status, reason });
+		this.emit(access, graph);
+		return node;
+	}
+
+	block(access: TaskGraphAccess, id: string, blockedBy: { id: string; status: TaskStatus; reason: string }): TaskNode {
+		const graph = this.require(access);
+		const node = this.nodeOf(graph, id);
+		node.status = 'blocked';
+		node.blockedBy = blockedBy;
+		node.finishedAt = undefined;
+		node.startedAt = undefined;
+		graph.updatedAt = Date.now();
+		access.set(graph);
+		this.emit(access, graph);
+		return node;
+	}
+
+	unblock(access: TaskGraphAccess, id: string): TaskNode {
+		const graph = this.require(access);
+		const node = this.nodeOf(graph, id);
+		if (node.status === 'blocked') {
+			node.status = 'pending';
+			node.blockedBy = undefined;
+			graph.updatedAt = Date.now();
+			access.set(graph);
+			this.emit(access, graph);
+		}
+		return node;
 	}
 
 	/**
@@ -452,12 +617,25 @@ export class Orchestrator extends Service {
 		});
 	}
 
-	/** The turn-scoped state of the Orchestration block: the board and recent mailbox traffic. */
+	/** The turn-scoped state of the Orchestration block: board, queue and recent mailbox traffic. */
 	state(session: Session): string {
 		const graph = session.taskGraph;
 		const messages = this.messages(session.id);
+		const runs = Object.values(session.runs ?? {});
+		const active = runs.filter((run) => run.status === 'running' || run.status === 'settling').length;
+		const queued = runs.filter((run) => run.status === 'queued').length;
+		const unread = (session.inbox ?? []).filter((item) => !item.readAt);
 		return buildOrchestratorState({
 			...(graph ? { board: formatBoard(boardOf(graph, messages)) } : {}),
+			...(graph ? { mode: graph.mode, concurrency: this.ctx.settings.get().subagentConcurrency, active, queued } : {}),
+			...(unread.length
+				? {
+						inbox: unread.slice(-8).map(
+							(item) =>
+								`${item.nodeId} (${item.role}): ${item.title} — ${item.kind}${item.reason ? `: ${item.reason}` : item.summary ? `: ${item.summary}` : ''}`,
+						),
+					}
+				: {}),
 			...(messages.length ? { messages: messages.map((message) => `${message.from} -> ${message.to}: ${message.text}`) } : {}),
 		});
 	}

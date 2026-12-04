@@ -1183,6 +1183,11 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(normalizeAgentPatch({ subagentBudgetMode: 'nonsense' }, current), {
 			subagentBudgetMode: 'inherit',
 		});
+		assert.deepStrictEqual(normalizeAgentPatch({ subagentConcurrency: 2 }, current), { subagentConcurrency: 2 });
+		assert.deepStrictEqual(normalizeAgentPatch({ subagentConcurrency: 99 }, current), { subagentConcurrency: 32 });
+		assert.deepStrictEqual(normalizeAgentPatch({ orchestrationMode: 'auto' }, current), { orchestrationMode: 'auto' });
+		assert.deepStrictEqual(normalizeAgentPatch({ orchestrationMode: 'nonsense' }, current), { orchestrationMode: 'model' });
+		assert.deepStrictEqual(normalizeAgentPatch({ backgroundNotifications: false }, current), { backgroundNotifications: false });
 		assert.deepStrictEqual(
 			normalizeAgentPatch(
 				{ workingDirectory: '  /next  ', commandTimeout: '45', denyReadPaths: 'a\n b ', mode: 'nonsense', network: true },
@@ -4637,6 +4642,9 @@ suite('Cordis kernel', () => {
 			}
 			assert.match(document, /id="subagent-budget-mode"[^>]*data-key="subagentBudgetMode"/, 'the child budget source is a control');
 			assert.match(document, /id="subagent-budget-note"/, 'with an effective-value note');
+			assert.match(document, /id="subagent-concurrency"[^>]*data-key="subagentConcurrency"/, 'the global child concurrency control');
+			assert.match(document, /id="orchestration-mode"[^>]*data-key="orchestrationMode"/, 'the scheduler mode control');
+			assert.match(document, /id="background-notifications"[^>]*data-key="backgroundNotifications"/, 'the background notification control');
 			const hostScript = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
 			assert.match(hostScript, /function renderBudget\(/, 'the client draws all four dimensions');
 			assert.match(hostScript, /saveBudget\('budget'/, 'and saves the root budget as one object');
@@ -10929,7 +10937,6 @@ function directToolContext(kernel: Awaited<ReturnType<typeof createTestKernel>>,
 			stop: () => false,
 			list: () => [],
 		},
-		spawnAgent: async () => ({ ok: true, report: '', writes: [] }),
 	};
 }
 

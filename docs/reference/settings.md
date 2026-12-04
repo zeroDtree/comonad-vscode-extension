@@ -95,6 +95,9 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | `budget` | `{turns:0, tools:0, tokens:0, milliseconds:0}` | Four independent hard budgets for the main agent; `0` means no limit |
 | `subagentBudget` | `{turns:24, tools:100, tokens:0, milliseconds:0}` | Child budget under `subagentBudgetMode: custom`; a role or task can only tighten each dimension |
 | `subagentBudgetMode` | `inherit` | `inherit` copies the main agent's four limits; `custom` spends `subagentBudget` |
+| `subagentConcurrency` | `4` | Global cap on active worker/verifier children across all chats; 1..32 |
+| `orchestrationMode` | `model` | `model`: the Orchestrator delegates each batch; `auto`: the runtime starts ready nodes itself |
+| `backgroundNotifications` | `true` | Wake the main agent with a runtime task update when background work settles or pauses; off keeps updates in the inbox for the next user turn |
 | `filterSensitiveEnv` | `true` | Strip keys, tokens and passwords from command environments |
 | `permissions` | `{allow:[], ask:[], deny:[]}` | User rules; see [Safety](/guide/safety#_3-user-rules) |
 | `subagents` | `{}` | Per-role subagent grants: `files` (tracked file tools) and `test` (`run_shell_test`). Defaults come from the role table: `coder`, `tester`, `data-analyst` and `scientist` get both; `technical-writer` gets files; `math-researcher` gets test; every other built-in is read-only. |
@@ -150,6 +153,14 @@ continues the same child session with a new segment budget; it does not count as
 the new segment cannot be smaller than the previous one (smaller dimensions are raised and
 reported). Because the root default is all zeros, `inherit` with the default root settings leaves a
 child unlimited; set a finite root budget if you want a cap.
+
+`subagentConcurrency` is one global pool shared by workers and verifiers. Extra runs are persisted
+and queued, and roots are scheduled round-robin so one chat cannot starve another. `orchestrationMode`
+chooses whether ready nodes start on their own (`auto`) or only when the Orchestrator calls
+`delegate`/`resume` (`model`). Background work always writes a completion/pause notice to the task
+inbox. `backgroundNotifications` decides whether an idle chat also wakes one low-priority
+`notification` turn to act on it; off leaves the notice for the next user turn. The notification
+turn is debounced, capped, never preempts a user turn, and is suppressed after Stop.
 
 ## Skills
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
@@ -10,11 +10,13 @@ import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleS
 import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
-import { sanitizeTaskGraph, type TaskGraph } from '../lib/task-graph';
+import { sanitizeTaskGraph, type RunNotification, type TaskGraph, type TaskRun } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
 import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
 
 /** Session persistence and the active-session pointer. One JSON document per chat. */
+
+let saveCounter = 0;
 
 /** The variants of the reply a regenerate or a swipe is about, handed to the turn that replaces it. */
 export interface SwipeCarry {
@@ -216,6 +218,16 @@ export interface Session {
 	taskGraph?: TaskGraph;
 	/** Task graphs archived by Build; root chats only, newest last. */
 	archivedTaskGraphs?: TaskGraph[];
+	/** Durable execution attempts, keyed by run id; root chats only. */
+	runs?: Record<string, TaskRun>;
+	/** Completion notices waiting for a turn; root chats only. */
+	inbox?: RunNotification[];
+	/** Background notification bookkeeping. */
+	orchestration?: {
+		notificationsPaused?: boolean;
+		notificationTurns?: number;
+		lastNotificationAt?: number;
+	};
 	usage: SessionUsage;
 	/**
 	 * The prompt size the provider reported for the last request, in tokens. It is the only exact
@@ -588,6 +600,9 @@ export class SessionStore {
 			// A fork is a new chat: accepted tasks belong to the conversation it copied, not to it.
 			taskGraph: undefined,
 			archivedTaskGraphs: undefined,
+			runs: undefined,
+			inbox: undefined,
+			orchestration: undefined,
 			// A fork is a new chat: the source chat's quiet history is not its own.
 			quietReplies: undefined,
 			usage: emptyUsage(),
@@ -599,7 +614,23 @@ export class SessionStore {
 	save(session: Session): void {
 		session.updatedAt = Date.now();
 		mkdirSync(this.dir, { recursive: true });
-		writeFileSync(this.file(session.id), JSON.stringify(session));
+		const file = this.file(session.id);
+		// A crash halfway through a rewrite must not lose the durable run state. Rename is atomic on
+		// the same filesystem; the temp file is unique even when two saves share a millisecond.
+		const temp = `${file}.${process.pid}.${Date.now()}.${saveCounter += 1}.tmp`;
+		writeFileSync(temp, JSON.stringify(session));
+		try {
+			renameSync(temp, file);
+		} catch {
+			// Windows does not replace an existing destination with rename(); the brief gap is still
+			// safer than writing the live document in place.
+			try {
+				unlinkSync(file);
+			} catch {
+				// A missing destination is the easy case.
+			}
+			renameSync(temp, file);
+		}
 	}
 
 	remove(id: string): void {
@@ -1306,6 +1337,9 @@ export class Sessions extends Service {
 	}
 
 	remove(id: string): void {
+		// Stop durable orchestration before the file disappears; a running child must not settle into
+		// a session that no longer exists.
+		this.ctx.emit('sessions/deleted', id);
 		// A removed chat must not leave a broker listener or a running nested child behind.
 		this.ctx.broker?.closeSession(id);
 		// A subagent's conversation has no life of its own: removing its parent removes it too.

@@ -79,12 +79,16 @@ worker 在汇报前就 pause。触顶时任务进入 `paused` 而不是 `rejecte
 
 ## 委派
 
-`delegate` 接收 1–8 个任务 id。任务必须 `pending` 且依赖全部 `accepted`；批次内不得互相依赖。读任务与
-写任务可以同批并行；超过 4 个活跃子代理时运行时排队。
+`delegate` 接收 1–8 个任务 id，只负责**派发**。任务必须 `pending` 且依赖全部 `accepted`。所有 run 都是
+durable 后台任务：Stop 主 turn 不会杀死它们。主 Agent 写一句派发摘要后结束 turn，不等待、不轮询。子任务
+完成或暂停时写入任务 inbox；聊天空闲且 `backgroundNotifications` 开启时，运行时会启动一个
+`notification` turn 唤醒主 Agent，由它决定 resume、replan、cancel 或收尾。用户 prompt 始终优先，可抢占
+notification turn。`task_wait` 只是显式前台等待，仅在用户要求等待或回答必须依赖结果时使用。全局
+`subagentConcurrency`（默认 4）控制活跃子代理数，跨聊天公平排队。
 
-worker 子代理一结束就立即记录结果——accepted、rejected、paused，或暂时没有验证者会话的 `verifying`
-（worker 已完成，等待验收）——因此 Task Graph 能在同批其他 worker 仍在运行时先显示它的完成状态。
-验收仍然等待整个批次结束，然后运行时对成功节点做验收：
+worker 子代理一结束就立即记录结果——accepted、rejected、paused，或已排队验证者的 `verifying`——因此
+Task Graph 能在同批其他 worker 仍在运行时先显示它的完成状态。验收按节点进行，worker settle 后立即启动，
+不再等待整批：
 
 1. `evidence` 标准由 worker 的 JSON envelope 判定。
 2. `review` 标准派生一个**固定内置 `reviewer`** 子代理。
@@ -104,6 +108,19 @@ command 标准在只读工作区中运行，只有 scratch 树可写。优先选
 
 写任务必须至少有一条 `review` 或 `command` 标准。模型没有任何工具能把任务标成 `accepted`。被拒绝的节点
 带 code 与原因；在尝试预算内修订任务图，或报告阻塞。
+
+## 等待、取消与调度
+
+`task_wait` 只等主 Agent 指定的任务：`until: "settled"` 等 worker 结果，`until: "verified"` 等最终
+accepted/rejected/paused；`mode: "any"` 在第一个满足时返回，`mode: "all"` 等全部。超时返回当前快照，
+不抛错。
+
+`task_cancel` 取消指定的 queued/running/verifying run。兄弟失败时不会自动取消任何任务；失败是数据，由
+主 Agent 决定取消、重规划还是继续。
+
+`task_graph({ mode: "auto" })` 让运行时在依赖 accepted 后自动启动 ready 节点；`mode: "model"`（默认）
+仍由模型显式 `delegate`/`resume`。auto 模式会拒绝与活跃写任务声明 `writes` 重叠的写启动，并在启动前
+重新校验当前策略。后台完成通知与 inbox 见 [设置](/reference/settings)。
 
 ## 并行写与邮箱
 

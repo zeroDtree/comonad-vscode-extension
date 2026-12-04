@@ -38,6 +38,12 @@ const resumeCall = (ids: string[], budget: unknown): ToolCall => ({
 	arguments: JSON.stringify({ tasks: ids, budget }),
 });
 
+const waitCall = (ids: string[], until: 'settled' | 'verified' = 'verified', mode: 'any' | 'all' = 'all'): ToolCall => ({
+	id: 'wait',
+	name: 'task_wait',
+	arguments: JSON.stringify({ tasks: ids, mode, until, timeoutMs: 5000 }),
+});
+
 function rootStep(request: { messages: Array<{ role: string; toolCalls?: ToolCall[] }> }): ToolCall['name'] | undefined {
 	const calls = request.messages.filter((message) => message.role === 'assistant').flatMap((message) => message.toolCalls ?? []);
 	return calls[calls.length - 1]?.name;
@@ -96,6 +102,9 @@ suite('Orchestrator task loop', () => {
 					}
 					if (last === 'task_graph') {
 						return reply('', [delegateCall(['code'])]);
+					}
+					if (last === 'delegate') {
+						return reply('', [waitCall(['code'])]);
 					}
 					return reply('done');
 				},
@@ -216,11 +225,17 @@ suite('Orchestrator task loop', () => {
 						return reply('', [delegateCall(['code'])]);
 					}
 					if (last === 'delegate') {
+						return reply('', [waitCall(['code'])]);
+					}
+					if (last === 'task_wait') {
 						const paused = request.messages.find(
 							(message) => message.role === 'tool' && (message.content ?? '').includes('budget_exhausted'),
 						);
-						assert.ok(paused, 'the delegate result reports the pause');
+						assert.ok(paused, 'the wait result reports the pause');
 						return reply('', [resumeCall(['code'], { turns: 4, tools: 4 })]);
+					}
+					if (last === 'resume') {
+						return reply('', [waitCall(['code'])]);
 					}
 					return reply('done');
 				},
@@ -234,6 +249,10 @@ suite('Orchestrator task loop', () => {
 			assert.strictEqual(node.status, 'accepted');
 			assert.strictEqual(node.attempts, 1);
 			assert.strictEqual(node.resumes, 1);
+			assert.ok(
+				parent.inbox?.some((item) => item.kind === 'paused' && item.resumable === true),
+				'the pause produced a resumable inbox notice',
+			);
 			assert.ok(node.subagentSessionId, 'the child session survives the pause');
 			assert.strictEqual(childCalls, 2, 'the resumed child asks the model again in the same session');
 			assert.strictEqual(readFileSync(join(workspace, 'a.txt'), 'utf8'), 'a\n');
@@ -375,6 +394,9 @@ suite('Orchestrator task loop', () => {
 					if (last === 'task_graph') {
 						return reply('', [delegateCall(['a', 'b'])]);
 					}
+					if (last === 'delegate') {
+						return reply('', [waitCall(['a', 'b'])]);
+					}
 					return reply('done');
 				},
 			});
@@ -411,6 +433,674 @@ suite('Orchestrator task loop', () => {
 			messages.push(...mailbox.map((record) => record.text));
 			assert.strictEqual(messages.length, 2);
 		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('auto mode starts ready nodes without a delegate and task_wait waits for acceptance', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto', subagentConcurrency: 2 } });
+		try {
+			const workspace = kernel.host.workspace();
+			useFakeModel(kernel, {
+				name: 'auto-orchestrator',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-auto', name: 'write_file', arguments: JSON.stringify({ path: 'auto.txt', content: 'auto\n' }) }]);
+						}
+						return reply(
+							JSON.stringify({
+								status: 'ok',
+								summary: 'wrote auto.txt',
+								evidence: [{ kind: 'file', path: 'auto.txt' }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(
+							JSON.stringify({
+								verdict: 'pass',
+								summary: 'auto.txt exists',
+								evidence: [{ kind: 'file', path: 'auto.txt' }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-auto',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'auto',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'auto',
+											title: 'Write auto.txt',
+											role: 'coder',
+											objective: 'Create auto.txt.',
+											writes: ['auto.txt'],
+											acceptance: [{ id: 'a1', description: 'auto.txt exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [
+							{
+								id: 'wait-auto',
+								name: 'task_wait',
+								arguments: JSON.stringify({ tasks: ['auto'], mode: 'all', until: 'verified', timeoutMs: 5000 }),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'auto run', surface: 'test' });
+			assert.strictEqual(readFileSync(join(workspace, 'auto.txt'), 'utf8'), 'auto\n');
+			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('auto mode starts a dependent node only after its dependency is accepted', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		try {
+			const workspace = kernel.host.workspace();
+			const order: string[] = [];
+			useFakeModel(kernel, {
+				name: 'auto-dependent',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const prompt = request.messages.find((message) => message.role === 'user')?.content ?? '';
+						const task = prompt.includes('# Task a') ? 'a' : 'b';
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							order.push(task);
+							return reply('', [{ id: `write-${task}`, name: 'write_file', arguments: JSON.stringify({ path: `${task}.txt`, content: `${task}\n` }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: `${task}`, evidence: [{ kind: 'file', path: `${task}.txt` }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-dependent',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'dependent',
+									mode: 'auto',
+									nodes: [
+										{ id: 'a', title: 'A', role: 'coder', objective: 'Create a.txt.', writes: ['a.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+										{ id: 'b', title: 'B', role: 'coder', objective: 'Create b.txt.', writes: ['b.txt'], dependsOn: ['a'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+									],
+								}),
+							},
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [{ id: 'wait-b', name: 'task_wait', arguments: JSON.stringify({ tasks: ['b'], mode: 'all', until: 'verified', timeoutMs: 5000 }) }]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'dependent auto', surface: 'test' });
+			assert.deepStrictEqual(order, ['a', 'b']);
+			assert.deepStrictEqual(
+				kernel.ctx.sessions.active()!.taskGraph!.nodes.map((node) => node.status),
+				['accepted', 'accepted'],
+			);
+			assert.strictEqual(readFileSync(join(workspace, 'b.txt'), 'utf8'), 'b\n');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('delegate returns before the child finishes and the child outlives the turn', async () => {
+		const kernel = await createTestKernel();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			const workspace = kernel.host.workspace();
+			let childStarted = false;
+			useFakeModel(kernel, {
+				name: 'detach-orchestrator',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						childStarted = true;
+						await gate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-detach', name: 'write_file', arguments: JSON.stringify({ path: 'detach.txt', content: 'detach\n' }) }]);
+						}
+						return reply(
+							JSON.stringify({
+								status: 'ok',
+								summary: 'wrote detach.txt',
+								evidence: [{ kind: 'file', path: 'detach.txt' }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(
+							JSON.stringify({
+								verdict: 'pass',
+								summary: 'detach.txt exists',
+								evidence: [{ kind: 'file', path: 'detach.txt' }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [graphCall([{ id: 'detach', title: 'Write detach.txt', role: 'coder', objective: 'Create detach.txt.', writes: ['detach.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] }])]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [
+							{
+								id: 'delegate-detach',
+								name: 'delegate',
+								arguments: JSON.stringify({ tasks: ['detach'] }),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			const turn = kernel.ctx.agent.runTurn({ text: 'detach run', surface: 'test' });
+			await turn;
+			assert.ok(childStarted, 'the child was started');
+			assert.strictEqual(existsSync(join(workspace, 'detach.txt')), false, 'the turn returned before the child wrote');
+			release();
+			const deadline = Date.now() + 2000;
+			while (Date.now() < deadline && kernel.ctx.sessions.active()!.taskGraph?.nodes[0]?.status !== 'accepted') {
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('the concurrency setting queues extra background work and runs it in order', async () => {
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 1 } });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			const workspace = kernel.host.workspace();
+			useFakeModel(kernel, {
+				name: 'concurrency',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const prompt = request.messages.find((message) => message.role === 'user')?.content ?? '';
+						const task = prompt.includes('# Task a') ? 'a' : 'b';
+						await gate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: `write-${task}`, name: 'write_file', arguments: JSON.stringify({ path: `${task}.txt`, content: `${task}\n` }) }]);
+						}
+						return reply(
+							JSON.stringify({
+								status: 'ok',
+								summary: `wrote ${task}.txt`,
+								evidence: [{ kind: 'file', path: `${task}.txt` }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [graphCall([
+							{ id: 'a', title: 'A', role: 'coder', objective: 'Create a.txt.', writes: ['a.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+							{ id: 'b', title: 'B', role: 'coder', objective: 'Create b.txt.', writes: ['b.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+						])]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [{ id: 'delegate-many', name: 'delegate', arguments: JSON.stringify({ tasks: ['a', 'b'] }) }]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'queue them', surface: 'test' });
+			const statuses = kernel.ctx.sessions.active()!.taskGraph!.nodes.map((node) => node.status).sort();
+			assert.deepStrictEqual(statuses, ['queued', 'running']);
+			release();
+			const deadline = Date.now() + 2000;
+			const accepted = (): boolean =>
+				(kernel.ctx.sessions.active()!.taskGraph?.nodes ?? []).every((node) => node.status === 'accepted');
+			while (Date.now() < deadline && !accepted()) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.deepStrictEqual(
+				kernel.ctx.sessions.active()!.taskGraph!.nodes.map((node) => node.status),
+				['accepted', 'accepted'],
+			);
+			assert.strictEqual(readFileSync(join(workspace, 'a.txt'), 'utf8'), 'a\n');
+			assert.strictEqual(readFileSync(join(workspace, 'b.txt'), 'utf8'), 'b\n');
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('task_cancel stops one run without aborting its sibling', async () => {
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 2 } });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			useFakeModel(kernel, {
+				name: 'cancel-one',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const prompt = request.messages.find((message) => message.role === 'user')?.content ?? '';
+						const task = prompt.includes('# Task a') ? 'a' : 'b';
+						if (task === 'a') {
+							await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+						} else {
+							await gate;
+						}
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: `write-${task}`, name: 'write_file', arguments: JSON.stringify({ path: `${task}.txt`, content: `${task}\n` }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: `${task}`, evidence: [{ kind: 'file', path: `${task}.txt` }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [graphCall([
+							{ id: 'a', title: 'A', role: 'coder', objective: 'Create a.txt.', writes: ['a.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+							{ id: 'b', title: 'B', role: 'coder', objective: 'Create b.txt.', writes: ['b.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+						])]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [{ id: 'delegate-cancel', name: 'delegate', arguments: JSON.stringify({ tasks: ['a', 'b'] }) }]);
+					}
+					if (last === 'delegate') {
+						return reply('', [{ id: 'cancel-a', name: 'task_cancel', arguments: JSON.stringify({ tasks: ['a'], reason: 'no longer needed' }) }]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'cancel one', surface: 'test' });
+			const statusOf = (id: string): string | undefined =>
+				kernel.ctx.sessions.active()!.taskGraph?.nodes.find((node) => node.id === id)?.status;
+			assert.strictEqual(statusOf('a'), 'cancelled');
+			release();
+			const deadline = Date.now() + 2000;
+			while (Date.now() < deadline && statusOf('b') !== 'accepted') {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(statusOf('b'), 'accepted');
+			assert.strictEqual(statusOf('a'), 'cancelled');
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('a settled background run wakes a notification turn', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			const workspace = kernel.host.workspace();
+			let updates = 0;
+			useFakeModel(kernel, {
+				name: 'notify',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						await gate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-notify', name: 'write_file', arguments: JSON.stringify({ path: 'notify.txt', content: 'notify\n' }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: 'wrote notify.txt', evidence: [{ kind: 'file', path: 'notify.txt' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (request.messages.some((message) => message.role === 'user' && message.content.includes('[automated runtime event]'))) {
+						updates += 1;
+						return reply('notified');
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-notify',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'notify',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'notify',
+											title: 'Write notify.txt',
+											role: 'coder',
+											objective: 'Create notify.txt.',
+											writes: ['notify.txt'],
+											acceptance: [{ id: 'a1', description: 'exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('done');
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'notify me', surface: 'test' });
+			release();
+			const deadline = Date.now() + 1500;
+			const synthetic = (): boolean =>
+				kernel.ctx.sessions.active()!.transcript.some((message) => message.role === 'user' && message.synthetic === true);
+			while (Date.now() < deadline && (updates === 0 || !synthetic())) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(updates, 1, 'a notification turn ran');
+			assert.ok(synthetic(), 'the update is a synthetic prompt');
+			assert.strictEqual(
+				kernel.ctx.sessions.active()!.transcript.find((message) => message.synthetic === true)?.origin,
+				'runtime',
+				'the update is marked as a runtime event',
+			);
+			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
+			assert.strictEqual(readFileSync(join(workspace, 'notify.txt'), 'utf8'), 'notify\n');
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('a user turn wins over a background notification and the notice arrives afterwards', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		let releaseChild!: () => void;
+		let releaseUser!: () => void;
+		const childGate = new Promise<void>((resolve) => {
+			releaseChild = resolve;
+		});
+		const userGate = new Promise<void>((resolve) => {
+			releaseUser = resolve;
+		});
+		let userStarted!: () => void;
+		const userRunning = new Promise<void>((resolve) => {
+			userStarted = resolve;
+		});
+		let notifications = 0;
+		try {
+			useFakeModel(kernel, {
+				name: 'user-priority',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						await childGate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-user', name: 'write_file', arguments: JSON.stringify({ path: 'user.txt', content: 'user\n' }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: 'wrote user.txt', evidence: [{ kind: 'file', path: 'user.txt' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (request.messages.some((message) => message.role === 'user' && message.content.includes('[automated runtime event]'))) {
+						notifications += 1;
+						return reply('notified');
+					}
+					const prompt = request.messages.filter((message) => message.role === 'user').at(-1)?.content ?? '';
+					if (prompt.includes('chat now')) {
+						userStarted();
+						await userGate;
+						return reply('chat reply');
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-user',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'user priority',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'user',
+											title: 'Write user.txt',
+											role: 'coder',
+											objective: 'Create user.txt.',
+											writes: ['user.txt'],
+											acceptance: [{ id: 'a1', description: 'exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'dispatch', surface: 'test' });
+			const userTurn = kernel.ctx.agent.runTurn({ text: 'chat now', surface: 'test' });
+			await userRunning;
+			releaseChild();
+			await new Promise((resolve) => setTimeout(resolve, 700));
+			assert.strictEqual(notifications, 0, 'the notification did not interrupt the user turn');
+			releaseUser();
+			await userTurn;
+			const deadline = Date.now() + 1200;
+			while (Date.now() < deadline && notifications === 0) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(notifications, 1, 'the notice arrived after the user turn');
+		} finally {
+			releaseChild();
+			releaseUser();
+			await kernel.dispose();
+		}
+	});
+
+	test('background notifications off leaves the notice in the inbox', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto', backgroundNotifications: false } });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let notifications = 0;
+		try {
+			useFakeModel(kernel, {
+				name: 'inbox-only',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						await gate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-inbox', name: 'write_file', arguments: JSON.stringify({ path: 'inbox.txt', content: 'inbox\n' }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: 'wrote inbox.txt', evidence: [{ kind: 'file', path: 'inbox.txt' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (request.messages.some((message) => message.role === 'user' && message.content.includes('[automated runtime event]'))) {
+						notifications += 1;
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-inbox',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'inbox',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'inbox',
+											title: 'Write inbox.txt',
+											role: 'coder',
+											objective: 'Create inbox.txt.',
+											writes: ['inbox.txt'],
+											acceptance: [{ id: 'a1', description: 'exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'quiet', surface: 'test' });
+			release();
+			const deadline = Date.now() + 900;
+			while (Date.now() < deadline && kernel.ctx.sessions.active()!.taskGraph?.nodes[0]?.status !== 'accepted') {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			await new Promise((resolve) => setTimeout(resolve, 600));
+			assert.strictEqual(notifications, 0, 'no notification turn starts when the setting is off');
+			assert.ok(kernel.ctx.sessions.active()!.inbox?.some((item) => !item.readAt), 'the notice stays unread in the inbox');
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('Stop on the main turn leaves background work running and pauses notifications', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		let releaseChild!: () => void;
+		const childGate = new Promise<void>((resolve) => {
+			releaseChild = resolve;
+		});
+		let holding!: () => void;
+		const holdingStarted = new Promise<void>((resolve) => {
+			holding = resolve;
+		});
+		let notifications = 0;
+		try {
+			useFakeModel(kernel, {
+				name: 'stop-background',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						await childGate;
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [{ id: 'write-stop', name: 'write_file', arguments: JSON.stringify({ path: 'stop.txt', content: 'stop\n' }) }]);
+						}
+						return reply(JSON.stringify({ status: 'ok', summary: 'wrote stop.txt', evidence: [{ kind: 'file', path: 'stop.txt' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					if (request.messages.some((message) => message.role === 'user' && message.content.includes('[automated runtime event]'))) {
+						notifications += 1;
+						return reply('notified');
+					}
+					const prompt = request.messages.filter((message) => message.role === 'user').at(-1)?.content ?? '';
+					if (prompt.includes('hold')) {
+						holding();
+						await new Promise<void>((_resolve, reject) => {
+							if (request.signal.aborted) {
+								reject(new Error('stopped'));
+								return;
+							}
+							request.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+						});
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-stop',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'stop background',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'stop',
+											title: 'Write stop.txt',
+											role: 'coder',
+											objective: 'Create stop.txt.',
+											writes: ['stop.txt'],
+											acceptance: [{ id: 'a1', description: 'exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'dispatch', surface: 'test' });
+			const controller = new AbortController();
+			const held = kernel.ctx.agent.runTurn({ text: 'hold', surface: 'test', signal: controller.signal });
+			await holdingStarted;
+			releaseChild();
+			await new Promise((resolve) => setTimeout(resolve, 700));
+			controller.abort();
+			await held;
+			await new Promise((resolve) => setTimeout(resolve, 700));
+			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
+			assert.strictEqual(notifications, 0, 'Stop paused the notification turn');
+		} finally {
+			releaseChild();
 			await kernel.dispose();
 		}
 	});
@@ -463,6 +1153,9 @@ suite('Orchestrator task loop', () => {
 					}
 					if (last === 'task_graph') {
 						return reply('', [delegateCall(['alpha', 'beta'])]);
+					}
+					if (last === 'delegate') {
+						return reply('', [waitCall(['alpha', 'beta'])]);
 					}
 					return reply('done');
 				},
@@ -544,11 +1237,68 @@ suite('Orchestrator task loop', () => {
 			kernel.ctx.sessions.save(session);
 
 			kernel.ctx.orchestrator.recover(session);
-			assert.strictEqual(session.taskGraph!.nodes[0]!.status, 'rejected');
-			assert.strictEqual(session.taskGraph!.nodes[0]!.rejection?.code, 'interrupted');
+			assert.strictEqual(session.taskGraph!.nodes[0]!.status, 'interrupted');
+			assert.strictEqual(session.taskGraph!.nodes[0]!.interrupted?.phase, 'worker');
 
 			const fork = kernel.ctx.sessions.fork(session.id);
 			assert.strictEqual(fork.taskGraph, undefined, 'a fork is a new chat and inherits no tasks');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('recoverAll marks a running durable run interrupted and leaves a recoverable inbox note', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'recover-durable');
+			const result = reconcileTaskGraph(
+				undefined,
+				{
+					objective: 'recover a durable run',
+					nodes: [
+						{
+							id: 'code',
+							title: 'Code',
+							role: 'coder',
+							objective: 'do the work',
+							writes: ['x.ts'],
+							acceptance: [{ id: 'a1', description: 'is correct', check: 'review' }],
+						},
+					],
+				},
+				new Map(BUILTIN_ROLES.map((role) => [role.id, role])),
+				0,
+				1,
+			);
+			assert.ok(result.ok);
+			const node = result.graph.nodes[0]!;
+			node.status = 'running';
+			node.runId = 'run-recover';
+			session.taskGraph = result.graph;
+			session.transcript = [{ role: 'user', content: 'do the work', at: 1 }];
+			const now = Date.now();
+			session.runs = {
+				'run-recover': {
+					id: 'run-recover',
+					rootSessionId: session.id,
+					nodeId: 'code',
+					kind: 'worker',
+					attempt: 1,
+					resume: 0,
+					status: 'running',
+					seq: 1,
+					createdAt: now,
+					queuedAt: now,
+					startedAt: now,
+				},
+			};
+			kernel.ctx.sessions.save(session);
+			await kernel.ctx.runs.recoverAll();
+			const recovered = kernel.ctx.sessions.require(session.id);
+			assert.strictEqual(recovered.taskGraph!.nodes[0]!.status, 'interrupted');
+			assert.strictEqual(recovered.taskGraph!.nodes[0]!.interrupted?.phase, 'worker');
+			assert.strictEqual(recovered.runs!['run-recover']!.status, 'interrupted');
+			assert.ok(recovered.inbox?.some((item) => item.kind === 'interrupted'));
 		} finally {
 			await kernel.dispose();
 		}
@@ -993,6 +1743,9 @@ suite('Verifier acceptance mapping', () => {
 				}
 				if (last === 'task_graph') {
 					return reply('', [delegateCall(['code'])]);
+				}
+				if (last === 'delegate') {
+					return reply('', [waitCall(['code'])]);
 				}
 				return reply('done');
 			},

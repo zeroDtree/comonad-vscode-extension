@@ -34,12 +34,17 @@ decoding the bytes as UTF-8.
 
 ## Orchestration tools
 
-`task_graph` records or revises the Orchestrator's task graph. `delegate` runs 1–8 ready tasks in one
-parallel batch. `task_status` returns the board, ready nodes, rejection reasons, child sessions and
-recent mailbox notes. `resume` continues paused tasks with a new segment budget; a resume segment
-cannot be smaller than the previous one (smaller dimensions are raised and reported), and a pause
-that spent the last resume says to replan with a changed definition or a new node id. Only the root
-turn sees these tools; a child's allowlist always excludes them.
+`task_graph` records or revises the Orchestrator's task graph; `mode: "auto"` lets the runtime start
+ready nodes itself. `delegate` dispatches 1–8 ready tasks and returns handles immediately; it never
+waits. The Orchestrator writes one short dispatch summary and ends its turn. When work finishes or
+pauses, the runtime writes a completion notice to the task inbox; an idle chat may wake one runtime
+`notification` turn to act on it. `task_wait` is the explicit foreground wait on a subset
+(`until: "settled"|"verified"`, timeout); use it only when the user asks to wait or the answer needs
+the result. `task_cancel` stops selected runs; failures never abort siblings automatically.
+`task_status` returns the board, scheduler, concurrency, active/queued runs, inbox, rejection
+reasons, child sessions and recent mailbox notes. `resume` continues paused or interrupted tasks in
+the background; a resume segment cannot be smaller than the previous one (smaller dimensions are
+raised and reported). Only the root turn sees these tools; a child's allowlist always excludes them.
 
 A read-only session runs read-only tasks only: `task_graph`, `delegate` and `resume` refuse a new or
 revised task whose effective capabilities include `rw` or whose acceptance needs a `command`
@@ -49,9 +54,9 @@ is available after **Build plan** switches to Edit or Execute. Build archives th
 graph, so the build turn starts fresh with the plan file as its handoff.
 
 A task whose effective capabilities include `rw` must carry at least one `review` or `command`
-acceptance criterion. After the worker batch finishes, the runtime derives a **pinned built-in**
-`reviewer` or `tester` child for those criteria; a project file with the same name cannot weaken
-acceptance. The worker/verifier final message is a JSON envelope. It is read tolerantly: malformed
+acceptance criterion. As soon as that worker settles, the runtime derives a **pinned built-in**
+`reviewer` or `tester` child for its criteria; a project file with the same name cannot weaken
+acceptance. Verification is per node, not per batch. The worker/verifier final message is a JSON envelope. It is read tolerantly: malformed
 evidence items are dropped and over-long lists are trimmed with warnings. A report that still fails
 the contract gets one repair round in the same child session; a worker that remains invalid is an
 `invalid_output` rejection, while a verifier that remains invalid is `verification_unavailable` —

@@ -187,8 +187,9 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
   partial transcript，任务进入 `paused`；`resume` 用新的分段预算继续同一子会话，不消耗 attempt。
   resume 分段不能小于上一段：更小的维度会被抬高并报告。改定义的 paused/rejected 节点会重置 resume
   计数，但保留 attempts。
-- 最多 4 个活跃子级；更大的 delegate 批次按 FIFO 排队。任务图默认最多 32 个节点、6 次重规划、每节点 2 次
-  尝试。
+- 活跃子级由 `subagentConcurrency` 限制（默认 4，跨聊天）；额外 run 持久化排队，并按聊天 round-robin
+  公平调度。任务图默认最多 32 个节点、6 次重规划、每节点 2 次尝试。所有委派都是 durable 后台任务：
+  Stop 主 turn 不会取消；`Stop All Subagents` 或 `task_cancel` 才会结束。
 
 详见[编排](/zh/guide/orchestration)。
 

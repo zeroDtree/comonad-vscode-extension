@@ -20,6 +20,11 @@
 	const changesList = $('changes-list');
 	const changesToggle = $('changes-toggle');
 	const changesActions = $('changes-actions');
+	const todosEl = $('todos');
+	const todosToggle = $('todos-toggle');
+	const todosChevron = $('todos-chevron');
+	const todosTitle = $('todos-title');
+	const todosList = $('todos-list');
 	const barEl = $('bar');
 	const chatsEl = $('chats');
 	const chatsList = $('chats-list');
@@ -1334,15 +1339,17 @@
 	function taskGlyph(status) {
 		return status === 'accepted'
 			? '✔'
-			: status === 'rejected'
+			: status === 'rejected' || status === 'cancelled'
 				? '✕'
 				: status === 'running'
 					? '◐'
 					: status === 'verifying'
 						? '◑'
-						: status === 'paused'
+						: status === 'paused' || status === 'interrupted'
 							? '⏸'
-							: '○';
+							: status === 'blocked'
+								? '⊘'
+								: '○';
 	}
 
 	/** The word after a task id: the rejection code when one exists, so `stopped` is not `coder`. */
@@ -3032,7 +3039,7 @@
 		root._turn = turn;
 
 		const prompt = document.createElement('div');
-		prompt.className = 'msg user';
+		prompt.className = turn && turn.synthetic ? 'msg user synthetic' : 'msg user';
 		// The text alone is wrapped: reference chips and image thumbnails stay visible when it folds.
 		prompt.innerHTML =
 			'<div class="bubble"><div class="prompt-body">' + renderPromptHtml(turn.prompt, promptSpansOf(turn)) + '</div></div>';
@@ -3755,6 +3762,8 @@
 		const counts = (view && view.counts) || {};
 		const tasks = view && Array.isArray(view.tasks) ? view.tasks : [];
 		const accepted = counts.accepted || 0;
+		const background = (view && view.background) || 0;
+		const unread = (view && view.unread) || 0;
 		return (
 			'<div class="tg-card tg-root-card">' +
 			'<div class="tg-task-head"><span class="tg-dot ' +
@@ -3765,7 +3774,7 @@
 			'<div class="tg-task-meta"><span class="tg-state">' +
 			esc('Orchestrator · ' + (working ? 'working' : 'idle')) +
 			'</span><span class="tg-tokens">' +
-			esc(accepted + '/' + tasks.length + ' accepted') +
+			esc(accepted + '/' + tasks.length + ' accepted · ' + background + ' background' + (unread ? ' · ' + unread + ' new' : '')) +
 			'</span></div>' +
 			(root && root.detail ? '<div class="tg-detail" data-tip="' + esc(root.detail) + '">' + esc(root.detail) + '</div>' : '') +
 			(view && view.objective
@@ -5243,27 +5252,48 @@
 		}
 	}
 
+	// The footer list folds like the changes panel. The preference is best effort: a webview whose
+	// storage refuses to answer must never hide a non-empty list, so the fallback is open.
+	const TODOS_FOLDED_KEY = 'comonad.todos.folded';
+	let todosOpen = true;
+	try {
+		todosOpen = localStorage.getItem(TODOS_FOLDED_KEY) !== '1';
+	} catch {
+		// No storage in this webview: leave the list open.
+	}
+
 	function renderTodos() {
 		const list = (state && state.todos) || [];
-		const node = $('todos');
 		if (!list.length) {
-			node.hidden = true;
-			node.innerHTML = '';
+			todosEl.hidden = true;
+			todosList.innerHTML = '';
 			return;
 		}
 		const done = list.filter((todo) => todo.status === 'completed').length;
 		const glyph = (status) => (status === 'completed' ? '✔' : status === 'in_progress' ? '◐' : '○');
-		node.hidden = false;
-		node.innerHTML =
-			'<span class="todo-head">Todos ' +
-			done +
-			'/' +
-			list.length +
-			'</span>' +
-			list
-				.slice(0, 6)
-				.map((todo) => '<span class="todo ' + esc(todo.status) + '">' + glyph(todo.status) + ' ' + esc(todo.text) + '</span>')
-				.join('');
+		todosEl.hidden = false;
+		todosTitle.textContent = 'Todos ' + done + '/' + list.length;
+		todosChevron.textContent = todosOpen ? '▾' : '▸';
+		todosToggle.setAttribute('aria-expanded', String(todosOpen));
+		todosToggle.dataset.tip = todosOpen ? 'Collapse the todo list' : 'Expand the todo list';
+		todosList.hidden = !todosOpen;
+		// Only the chips are rebuilt: the toggle stays the same node, so a state push cannot take
+		// the focus away from the reader's keyboard.
+		todosList.innerHTML = list
+			.slice(0, 6)
+			.map(
+				(todo) =>
+					'<span class="todo ' +
+					esc(todo.status) +
+					'" data-tip="' +
+					esc(todo.text) +
+					'">' +
+					glyph(todo.status) +
+					' ' +
+					esc(oneLine(todo.text, 120)) +
+					'</span>',
+			)
+			.join('');
 	}
 
 	/* ------------------------------------------------------------------ inbound messages */
@@ -6744,6 +6774,15 @@
 		}
 		changesOpen = !changesOpen;
 		renderChanges(pendingChanges, reviewedChanges);
+	});
+	todosToggle.addEventListener('click', () => {
+		todosOpen = !todosOpen;
+		try {
+			localStorage.setItem(TODOS_FOLDED_KEY, todosOpen ? '0' : '1');
+		} catch {
+			// The fold still works for this session; only the remembered preference is lost.
+		}
+		renderTodos();
 	});
 	$('changes-undo').addEventListener('click', () => vscode.postMessage({ type: 'undoAll' }));
 	$('changes-keep').addEventListener('click', () => vscode.postMessage({ type: 'keepAll' }));

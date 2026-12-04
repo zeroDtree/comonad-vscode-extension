@@ -37,6 +37,7 @@ import { brokerPlugin } from '../services/broker';
 import { graphPlugin } from '../services/graph';
 import { mailboxPlugin } from '../services/mailbox';
 import { orchestratorPlugin } from '../services/orchestrator';
+import { runsPlugin } from '../services/runs';
 import { agentPlugin } from '../services/agent';
 
 /**
@@ -272,6 +273,7 @@ export async function createTestKernel(
 		'mailbox',
 		'orchestrator',
 		'agent',
+		'runs',
 	].filter((name) => !skipped.has(name));
 	const fiber: Fiber & PromiseLike<Fiber> = ctx.plugin(function kernel(child: Context) {
 		child.provide('host', host);
@@ -300,6 +302,7 @@ export async function createTestKernel(
 		child.plugin(mailboxPlugin);
 		child.plugin(orchestratorPlugin);
 		child.plugin(agentPlugin);
+		child.plugin(runsPlugin);
 		child.plugin(waitForServices);
 	});
 	await fiber;

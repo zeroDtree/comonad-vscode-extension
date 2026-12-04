@@ -189,7 +189,7 @@ suite('Orchestrator prompt', () => {
 	test('a read-only session keeps the full protocol and adds the read-only rule', () => {
 		const text = body({ canWrite: false });
 		assert.match(text, /This session is read-only: delegate only read-only tasks/);
-		assert.match(text, /Independent tasks, including independent write tasks/, 'the full protocol is kept');
+		assert.match(text, /dispatch-only/, 'the full protocol is kept');
 		assert.ok(!text.includes('This is Plan mode'));
 	});
 

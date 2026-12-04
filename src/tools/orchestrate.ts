@@ -1,70 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'cordis';
-import { effectiveCapabilities } from '../lib/agents';
-import { commandMatches, mergeEvidence } from '../lib/agent-evidence';
-import { clampResumeBudget, type BudgetDimension, type BudgetInput } from '../lib/budget';
-import { buildVerifierPrompt, buildWorkerTaskPrompt } from '../lib/agent-prompts';
-import { parseAgentEnvelope } from '../lib/agent-output';
 import { planRules } from '../lib/plan-rules';
-import { SUBAGENT_CAPABILITIES } from '../lib/subagent';
-import {
-	ACCEPTANCE_CHECKS,
-	WRITE_TASK_CRITERION_RULE,
-	boardOf,
-	formatBoard,
-	mapReportedCriteria,
-	type AcceptanceCriterion,
-	type AgentEvidence,
-	type TaskGraphAccess,
-	type TaskNode,
-	type TaskNodeInput,
-	type TaskRejection,
-	type TaskResult,
-	type TaskVerificationCheck,
-} from '../lib/task-graph';
-import { objectSchema, type AgentSpawnOutcome, type ToolContext } from '../lib/types';
+import { WRITE_TASK_CRITERION_RULE, type TaskGraphInput } from '../lib/task-graph';
+import { objectSchema, type ToolContext } from '../lib/types';
+import type { WaitUntil } from '../services/runs';
 
-/** The Orchestrator's task tools and the shared coordination mailbox. */
+/** The Orchestrator's task tools. Execution lives in `Runs`; these are thin adapters. */
 
 const FAILED = (error: unknown): string => `Error: ${error instanceof Error ? error.message : String(error)}`;
-
-/** A worker report only has to be a usable envelope; its criterion coverage is checked at finish. */
-const parseCheck = (report: string): string | null => {
-	const parsed = parseAgentEnvelope(report);
-	return parsed.ok ? null : parsed.reason;
-};
-
-/** A verifier owns exactly its kind of criteria, so parse and coverage are both part of the contract. */
-const verifierCheck =
-	(criteria: readonly AcceptanceCriterion[]) =>
-	(report: string): string | null => {
-		const parsed = parseAgentEnvelope(report);
-		if (!parsed.ok) {
-			return parsed.reason;
-		}
-		const match = mapReportedCriteria(criteria, parsed.value.acceptance ?? []);
-		return match.ok ? null : `the acceptance does not cover the criteria: ${match.reason}`;
-	};
-
-function attemptAdvice(node: TaskNode): string {
-	const left = node.maxAttempts - node.attempts;
-	return left > 0
-		? ` (attempt ${node.attempts}/${node.maxAttempts} used; revise the task and delegate again)`
-		: ' (attempt budget spent)';
-}
-
-function warningsText(warnings: readonly string[]): string {
-	const unique = [...new Set(warnings.filter(Boolean))];
-	return unique.length ? `\n\nReport warnings:\n${unique.map((warning) => `- ${warning}`).join('\n')}` : '';
-}
-
-/** The phase rules for the current tool context, from the one visible tool set. */
-function rulesOf(ctx: Context, toolCtx: ToolContext) {
-	return planRules({
-		policy: toolCtx.policy,
-		visible: new Set(ctx.tools.visible(toolCtx.policy).map((tool) => tool.name)),
-	});
-}
 
 const budgetSchema = {
 	type: 'object',
@@ -75,8 +18,7 @@ const budgetSchema = {
 		milliseconds: { type: 'integer', minimum: 0, description: 'Wall-clock milliseconds. 0 = no limit.' },
 	},
 	additionalProperties: false,
-	description:
-		'Per-task native budget; each dimension can only tighten the role/global default. On resume, a dimension below the previous segment is raised to it.',
+	description: 'Per-task native budget; each dimension can only tighten the role/global default.',
 };
 
 const acceptanceSchema = {
@@ -84,7 +26,7 @@ const acceptanceSchema = {
 	properties: {
 		id: { type: 'string', description: 'Slug, unique within the node.' },
 		description: { type: 'string', description: 'What must be true; testable by a reviewer.' },
-		check: { type: 'string', enum: [...ACCEPTANCE_CHECKS] },
+		check: { type: 'string', enum: ['evidence', 'review', 'command'] },
 		command: { type: 'string', description: 'Required for a command criterion; the tester runs it exactly.' },
 		files: { type: 'array', items: { type: 'string' }, description: 'Context for the verifier.' },
 	},
@@ -97,118 +39,56 @@ const nodeSchema = {
 	properties: {
 		id: { type: 'string', description: 'Slug, unique in the task graph.' },
 		title: { type: 'string' },
-		role: { type: 'string', description: 'One of the roles in the Orchestration block or a custom role.' },
-		objective: { type: 'string', description: 'A self-contained brief for one worker.' },
-		inputs: { type: 'string', description: 'Facts, files or prior results the worker needs.' },
-		outputs: { type: 'string', description: 'The deliverable the worker should produce.' },
-		writes: {
-			type: 'array',
-			items: { type: 'string' },
-			description: 'Workspace-relative paths or globs this task expects to modify; used for coordination.',
-		},
-		capabilities: {
-			type: 'array',
-			items: { type: 'string', enum: [...SUBAGENT_CAPABILITIES] },
-			description: 'Further narrow the role capabilities; never widen them.',
-		},
-		network: { type: 'boolean', description: 'false narrows network off; true only when the role allows it.' },
+		role: { type: 'string', description: 'A built-in or project role id.' },
+		objective: { type: 'string' },
+		inputs: { type: 'string', description: 'What the worker receives.' },
+		outputs: { type: 'string', description: 'The expected deliverable.' },
+		writes: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative paths this task may modify.' },
+		capabilities: { type: 'array', items: { type: 'string' } },
+		network: { type: 'boolean' },
 		dependsOn: { type: 'array', items: { type: 'string' } },
 		acceptance: { type: 'array', minItems: 1, maxItems: 8, items: acceptanceSchema },
 		maxAttempts: { type: 'integer', minimum: 1, maximum: 3 },
-		maxResumes: { type: 'integer', minimum: 0, maximum: 10, description: 'How many times a paused budget run may be resumed. Default 3.' },
 		budget: budgetSchema,
+		maxResumes: { type: 'integer', minimum: 0, maximum: 10 },
 	},
 	required: ['id', 'title', 'role', 'objective', 'acceptance'],
 	additionalProperties: false,
 };
 
+function rulesOf(ctx: Context, toolCtx: ToolContext) {
+	return planRules({
+		policy: toolCtx.policy,
+		visible: new Set(ctx.tools.visible(toolCtx.policy).map((tool) => tool.name)),
+	});
+}
+
+orchestrateTools.inject = ['tools', 'orchestrator', 'runs'];
+
+function handlesText(handles: Array<{ taskId: string; runId: string; status: string; queuePosition?: number; childSessionId?: string }>): string {
+	if (!handles.length) {
+		return '';
+	}
+	return [
+		'Handles:',
+		...handles.map(
+			(handle) =>
+				`- ${handle.taskId}: ${handle.status}, run ${handle.runId}${handle.queuePosition ? `, queue #${handle.queuePosition}` : ''}${
+					handle.childSessionId ? `, child ${handle.childSessionId}` : ''
+				}`,
+		),
+	].join('\n');
+}
+
+function warningsText(warnings: readonly string[]): string {
+	return warnings.length ? `\n\nWarnings:\n${[...new Set(warnings)].map((warning) => `- ${warning}`).join('\n')}` : '';
+}
+
 export function orchestrateTools(ctx: Context): void {
-	interface PendingVerification {
-		node: TaskNode;
-		report: string;
-		writes: string[];
-	}
-
-	interface SettleResult {
-		pending?: PendingVerification;
-		warnings: string[];
-	}
-
-	/**
-	 * Applies one settled worker to the graph as soon as its child ends. It runs inside the
-	 * delegate's `orchestrator.run` lock, so the mutators are called directly: the KeyedMutex is not
-	 * reentrant and a nested `run` would deadlock. Warnings are returned per worker so sibling
-	 * settlements cannot interleave them.
-	 */
-	function settleWorker(
-		access: TaskGraphAccess,
-		node: TaskNode,
-		outcome: AgentSpawnOutcome,
-		writes: string[],
-		failedCode: (settled: AgentSpawnOutcome) => TaskRejection['code'],
-	): SettleResult {
-		const warnings: string[] = [];
-		if (outcome.paused) {
-			ctx.orchestrator.pause(
-				access,
-				node.id,
-				outcome.budget ?? {
-					limits: { turns: 0, tools: 0, tokens: 0, milliseconds: 0 },
-					usage: { turns: 0, tools: 0, tokens: 0, milliseconds: 0 },
-				},
-				outcome.report,
-				outcome.lastTool,
-				writes,
-			);
-			return { warnings };
-		}
-		if (!outcome.ok) {
-			ctx.orchestrator.reject(access, node.id, {
-				code: failedCode(outcome),
-				reason: outcome.error ?? outcome.report ?? 'the worker failed',
-				at: Date.now(),
-			});
-			return { warnings };
-		}
-		const parsed = parseAgentEnvelope(outcome.report);
-		if (!parsed.ok) {
-			ctx.orchestrator.reject(access, node.id, {
-				code: 'invalid_output',
-				reason: `${outcome.contractError ?? parsed.reason}${attemptAdvice(node)}`,
-				at: Date.now(),
-			});
-			return { warnings };
-		}
-		warnings.push(...parsed.warnings);
-		const envelope = parsed.value;
-		const merged = mergeEvidence(envelope.evidence, outcome.observedCommands);
-		warnings.push(...merged.warnings);
-		const result: TaskResult = {
-			status: envelope.status === 'blocked' || envelope.status === 'failed' ? envelope.status : 'ok',
-			summary: envelope.summary,
-			evidence: merged.items,
-			criteria: envelope.acceptance ?? [],
-			writes,
-			...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
-			at: Date.now(),
-		};
-		ctx.orchestrator.recordWorker(access, node.id, result);
-		if (result.status !== 'ok' || node.acceptance.every((criterion) => criterion.check === 'evidence')) {
-			ctx.orchestrator.finish(access, node.id);
-			return { warnings };
-		}
-		return { pending: { node, report: outcome.report, writes }, warnings };
-	}
-
-	const delegateFailure = (outcome: AgentSpawnOutcome): TaskRejection['code'] =>
-		outcome.stopped ? 'stopped' : 'worker_failed';
-	const resumeFailure = (outcome: AgentSpawnOutcome): TaskRejection['code'] =>
-		outcome.error?.startsWith('cannot resume') ? 'resume_unavailable' : outcome.stopped ? 'stopped' : 'worker_failed';
-
 	ctx.tools.register({
 		name: 'task_graph',
 		description:
-			`Record or revise the Orchestrator task graph. Send the complete desired node set on every revision. ${WRITE_TASK_CRITERION_RULE}. Dependencies must be acyclic; only pending, ready nodes can be delegated. The runtime derives a fixed independent reviewer/tester for review/command criteria, so you cannot mark a task accepted yourself. The runtime refuses a new or revised task the session cannot run; accepted tasks are kept as history.`,
+			`Record or revise the Orchestrator task graph. Send the complete desired node set on every revision; in-flight nodes are frozen individually. ${WRITE_TASK_CRITERION_RULE}. mode "auto" lets the runtime start ready nodes itself; "model" waits for delegate. Dependencies must be acyclic. The runtime derives a fixed independent reviewer/tester for review/command criteria.`,
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,
@@ -217,6 +97,7 @@ export function orchestrateTools(ctx: Context): void {
 			{
 				objective: { type: 'string', description: 'The user goal this task graph serves.' },
 				nodes: { type: 'array', minItems: 1, maxItems: 32, items: nodeSchema },
+				mode: { type: 'string', enum: ['model', 'auto'], description: 'Who starts ready nodes. Default from settings.' },
 			},
 			['objective', 'nodes'],
 		),
@@ -225,20 +106,14 @@ export function orchestrateTools(ctx: Context): void {
 			if (!access) {
 				return 'Error: the task graph is only available to the Orchestrator';
 			}
-			const input = args as { objective: string; nodes: TaskNodeInput[] };
+			const input = args as TaskGraphInput;
 			const rules = rulesOf(ctx, toolCtx);
 			try {
-				return await ctx.orchestrator.run(access, async () => {
-					const result = ctx.orchestrator.recordTaskGraph(
-						access,
-						{ objective: input.objective, nodes: input.nodes },
-						rules,
-					);
-					const warnings = result.warnings.length
-						? `\n\nWarnings:\n${result.warnings.map((warning) => `- ${warning}`).join('\n')}`
-						: '';
-					return `${formatBoard(boardOf(result.graph))}${warnings}`;
-				});
+				const result = await ctx.orchestrator.run(access, async () =>
+					ctx.orchestrator.recordTaskGraph(access, input, rules),
+				);
+				await ctx.runs.afterGraphChange(access.sessionId);
+				return `${ctx.runs.status(access.sessionId)}${warningsText(result.warnings)}`;
 			} catch (error) {
 				return FAILED(error);
 			}
@@ -248,14 +123,20 @@ export function orchestrateTools(ctx: Context): void {
 	ctx.tools.register({
 		name: 'delegate',
 		description:
-			'Run 1..8 ready tasks from the current task graph in parallel. All selected tasks must be pending and ready; a batch may not contain dependencies within itself. Read and write tasks may run together; the runtime serialises writes to the same file and parallel workers can coordinate through the message tool. A worker that exhausts a native budget is paused, not rejected: use resume to continue its session when it has resumes left. After the workers finish, the runtime derives fixed independent reviewer/tester children for review/command criteria. You cannot mark a task accepted; read the board and verifier results, then replan rejected work within its attempt budget.',
+			'Dispatch 1..8 ready tasks to the durable background queue. Returns immediately; never waits. Failures never abort siblings. After a successful dispatch, write one short sentence naming what was dispatched and end the turn: do not call task_wait or poll task_status. A runtime task update starts a later turn when a task finishes or pauses.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: true,
 		serial: true,
 		parameters: objectSchema(
 			{
-				tasks: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' }, description: 'Task ids from the current task graph.' },
+				tasks: {
+					type: 'array',
+					minItems: 1,
+					maxItems: 8,
+					items: { type: 'string' },
+					description: 'Ready task ids from the current graph.',
+				},
 			},
 			['tasks'],
 		),
@@ -264,109 +145,129 @@ export function orchestrateTools(ctx: Context): void {
 			if (!access) {
 				return 'Error: delegation is only available to the Orchestrator';
 			}
-			const ids = (args as { tasks?: unknown }).tasks;
-			const tasks = Array.isArray(ids)
-				? ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim())
+			const input = args as { tasks?: unknown };
+			const tasks = Array.isArray(input.tasks)
+				? input.tasks.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim())
 				: [];
 			if (!tasks.length) {
 				return 'Error: tasks must name at least one task id';
 			}
 			try {
-				return await ctx.orchestrator.run(access, async () => {
-					const graph = access.get();
-					if (!graph) {
-						return 'Error: no task graph exists; call task_graph first';
-					}
-					const roles = ctx.orchestrator.roles();
-					const rules = rulesOf(ctx, toolCtx);
-					for (const id of tasks) {
-						const node = graph.nodes.find((candidate) => candidate.id === id);
-						if (!node) {
-							return `Error: unknown task ${id}`;
-						}
-						const role = roles.get(node.role);
-						if (!role) {
-							return `Error: ${id}: role ${node.role} is not available`;
-						}
-						const caps = effectiveCapabilities(role, node.capabilities);
-						const write = rules.writeRefusal(id, caps);
-						if (write) {
-							return `Error: ${write}`;
-						}
-						const network = node.network ?? role.network;
-						if (network && !toolCtx.policy.network) {
-							return `Error: ${id} needs network, but the session has network off`;
-						}
-						const command = rules.commandRefusal(id, node.acceptance);
-						if (command) {
-							return `Error: ${command}`;
-						}
-					}
-					const runs = ctx.orchestrator.begin(access, tasks);
-					const peersOf = (self: string) =>
-						runs
-							.filter((run) => run.node.id !== self)
-							.map((run) => ({ id: run.node.id, role: run.role.id, writes: run.node.writes ?? [] }));
-					const outcomes: Array<SettleResult | undefined> = new Array(runs.length);
-					let firstError: unknown;
-					await Promise.all(
-						runs.map(async (run, index) => {
-							const node = run.node;
-							const outcome = await toolCtx.spawnAgent({
-								prompt: buildWorkerTaskPrompt({
-									taskId: node.id,
-									title: node.title,
-									objective: node.objective,
-									inputs: node.inputs,
-									outputs: node.outputs,
-									acceptance: node.acceptance,
-									peers: peersOf(node.id),
-								}),
-								agent: run.role.id,
-								taskId: node.id,
-								contract: 'worker',
-								capabilities: effectiveCapabilities(run.role, node.capabilities),
-								network: node.network ?? run.role.network,
-								budget: node.budget,
-								description: node.title,
-								...(tasks.length === 1 && toolCtx.callId ? { callId: toolCtx.callId } : {}),
-								onStart: (sessionId) => ctx.orchestrator.attach(access, node.id, sessionId),
-								checkReport: parseCheck,
-								signal: toolCtx.signal,
-							});
-							try {
-								outcomes[index] = settleWorker(access, node, outcome, outcome.writes, delegateFailure);
-							} catch (error) {
-								firstError ??= error;
-							}
-						}),
-					);
-					if (firstError) {
-						throw firstError;
-					}
-					const settledOutcomes = outcomes.filter((settled): settled is SettleResult => settled !== undefined);
-					const pendingVerification = settledOutcomes
-						.map((settled) => settled.pending)
-						.filter((item): item is PendingVerification => item !== undefined);
-					const warnings = settledOutcomes.flatMap((settled) => settled.warnings);
-					// Review verifiers run in parallel; command verifiers run one at a time so two test
-					// processes cannot fight over the same scratch or build outputs.
-					const review = pendingVerification.filter((item) => item.node.acceptance.some((criterion) => criterion.check === 'review'));
-					await Promise.all(review.map((item) => runVerifier(ctx, toolCtx, access, item, 'reviewer', warnings)));
-					for (const item of pendingVerification.filter((entry) => entry.node.acceptance.some((criterion) => criterion.check === 'command'))) {
-						await runVerifier(ctx, toolCtx, access, item, 'tester', warnings);
-					}
-					for (const item of pendingVerification) {
-						const node = access.get()?.nodes.find((candidate) => candidate.id === item.node.id);
-						if (node?.status === 'verifying' || node?.status === 'running') {
-							ctx.orchestrator.finish(access, node.id);
-						}
-					}
-					const final = access.get();
-					return final
-						? `${formatBoard(boardOf(final))}\n\n${detailsOf(final, tasks)}${warningsText(warnings)}`
-						: 'The task graph disappeared.';
+				const result = await ctx.runs.delegate(access, tasks, {
+					...(toolCtx.callId ? { callId: toolCtx.callId } : {}),
 				});
+				return [
+					`Batch ${result.batchId}: dispatched ${result.handles.length} task(s)`,
+					handlesText(result.handles),
+					'',
+					result.note,
+				]
+					.filter(Boolean)
+					.join('\n');
+			} catch (error) {
+				return FAILED(error);
+			}
+		},
+	});
+
+	ctx.tools.register({
+		name: 'task_wait',
+		description:
+			'Explicit foreground wait for selected tasks. Use only when the user asked to wait for them or the current answer cannot be produced without their result; never use it just to check progress. until "settled" waits for the worker run; "verified" waits for the final accepted/rejected/paused/blocked state. On timeout it returns the current snapshot instead of failing.',
+		capability: 'ro',
+		needsNetwork: false,
+		needsWorkspace: false,
+		serial: true,
+		parameters: objectSchema(
+			{
+				tasks: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string' } },
+				mode: { type: 'string', enum: ['any', 'all'], description: 'Default all.' },
+				until: { type: 'string', enum: ['settled', 'verified'], description: 'Default verified.' },
+				timeoutMs: {
+					type: 'integer',
+					minimum: 0,
+					maximum: 600000,
+					description: 'Default 60000; 0 waits until the turn stops.',
+				},
+			},
+			['tasks'],
+		),
+		async execute(args, toolCtx) {
+			const access = toolCtx.taskGraph;
+			if (!access) {
+				return 'Error: task waiting is only available to the Orchestrator';
+			}
+			const input = args as {
+				tasks?: unknown;
+				mode?: 'any' | 'all';
+				until?: WaitUntil;
+				timeoutMs?: number;
+			};
+			const tasks = Array.isArray(input.tasks)
+				? input.tasks.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim())
+				: [];
+			if (!tasks.length) {
+				return 'Error: tasks must name at least one task id';
+			}
+			try {
+				const result = await ctx.runs.wait(
+					access.sessionId,
+					tasks,
+					{
+						...(input.mode ? { mode: input.mode } : {}),
+						...(input.until ? { until: input.until } : {}),
+						...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+					},
+					toolCtx.signal,
+				);
+				return [
+					result.timedOut ? `Timed out after ${result.elapsedMs} ms.` : `Waited ${result.elapsedMs} ms.`,
+					`Satisfied: ${result.check.satisfied.join(', ') || 'none'}; pending: ${result.check.pending.join(', ') || 'none'}`,
+					handlesText(result.handles),
+					'',
+					result.board,
+					result.details ? `\n${result.details}` : '',
+				]
+					.filter(Boolean)
+					.join('\n');
+			} catch (error) {
+				return FAILED(error);
+			}
+		},
+	});
+
+	ctx.tools.register({
+		name: 'task_cancel',
+		description:
+			'Cancel selected active runs, or all active runs in this chat. Nothing is cancelled automatically when a sibling fails; this tool is how the Orchestrator decides. Queued, running and verifying runs stop; independent siblings keep running.',
+		capability: 'ro',
+		needsNetwork: false,
+		needsWorkspace: false,
+		serial: true,
+		parameters: objectSchema({
+			tasks: { type: 'array', items: { type: 'string' }, description: 'Task ids; omit when all is true.' },
+			all: { type: 'boolean', description: 'Cancel every active run in this chat.' },
+			reason: { type: 'string', description: 'Why the work is stopped; shown in the board and audit.' },
+		}),
+		async execute(args, toolCtx) {
+			const access = toolCtx.taskGraph;
+			if (!access) {
+				return 'Error: cancellation is only available to the Orchestrator';
+			}
+			const input = args as { tasks?: unknown; all?: boolean; reason?: string };
+			const tasks = Array.isArray(input.tasks)
+				? input.tasks.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim())
+				: [];
+			if (!tasks.length && input.all !== true) {
+				return 'Error: name tasks or set all: true';
+			}
+			try {
+				const handles = await ctx.runs.cancel(
+					access.sessionId,
+					input.all === true ? undefined : tasks,
+					input.reason?.trim() || 'cancelled by the Orchestrator',
+				);
+				return [handlesText(handles), '', ctx.runs.board(access.sessionId)].filter(Boolean).join('\n');
 			} catch (error) {
 				return FAILED(error);
 			}
@@ -376,46 +277,46 @@ export function orchestrateTools(ctx: Context): void {
 	ctx.tools.register({
 		name: 'task_status',
 		description:
-			'Read the current task board, ready nodes, rejection reasons, paused budgets, child/verifier session ids and recent coordination messages. Use it before delivering, after a rejection before replanning, and before resuming a paused task.',
+			'Read the task board, scheduler mode, concurrency, active/queued runs, queue positions, unread completion notices, rejection reasons, child/verifier sessions and recent coordination messages.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,
 		parameters: objectSchema({
-			tasks: { type: 'array', items: { type: 'string' }, description: 'Only show these task ids; omit for the whole task graph.' },
+			tasks: { type: 'array', items: { type: 'string' }, description: 'Only show these task ids; omit for the whole graph.' },
 		}),
 		async execute(args, toolCtx) {
 			const access = toolCtx.taskGraph;
 			if (!access) {
 				return 'Error: task status is only available to the Orchestrator';
 			}
-			const graph = access.get();
-			if (!graph) {
+			if (!access.get()) {
 				return 'No task graph exists for this chat.';
 			}
 			const wanted = (args as { tasks?: unknown }).tasks;
 			const ids = Array.isArray(wanted) ? wanted.filter((id): id is string => typeof id === 'string') : [];
-			const messages = ctx.mailbox.recent(access.sessionId, 10).map((record) => ({
-				at: record.at,
-				from: record.from.task ?? record.from.agent ?? record.from.session ?? 'unknown',
-				to: record.to,
-				text: record.text,
-			}));
-			const board = formatBoard(boardOf(graph, messages));
-			return ids.length ? `${board}\n\n${detailsOf(graph, ids)}` : `${board}\n\n${detailsOf(graph, graph.nodes.map((node) => node.id))}`;
+			const status = ctx.runs.status(access.sessionId);
+			if (!ids.length) {
+				return status;
+			}
+			const details = ids
+				.map((id) => ctx.runs.handles(access.sessionId, [id])[0])
+				.filter(Boolean)
+				.map((handle) => `- ${handle!.taskId}: ${handle!.status}, run ${handle!.runId}`);
+			return `${status}\n\n${details.join('\n')}`;
 		},
 	});
 
 	ctx.tools.register({
 		name: 'resume',
 		description:
-			'Resume 1..8 paused tasks with a new segment budget. Resuming continues the same child session and transcript; it does not spend an attempt. A segment budget is an upper bound and cannot be smaller than the previous segment: smaller dimensions are raised to its limits and reported in the result. Omit budget to use the node or default budget. If the pause reason says the resume limit is spent, replan instead.',
+			'Resume 1..8 paused or interrupted tasks in the background. A paused worker continues its child transcript; an interrupted verification restarts only the verifier. Returns immediately; end the turn after a one-line dispatch summary and wait for a runtime task update. If the user explicitly asked to wait, call task_wait afterwards.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: true,
 		serial: true,
 		parameters: objectSchema(
 			{
-				tasks: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' }, description: 'Paused task ids from the current task graph.' },
+				tasks: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
 				budget: budgetSchema,
 			},
 			['tasks'],
@@ -425,288 +326,28 @@ export function orchestrateTools(ctx: Context): void {
 			if (!access) {
 				return 'Error: resuming is only available to the Orchestrator';
 			}
-			const input = args as { tasks?: unknown; budget?: BudgetInput };
+			const input = args as { tasks?: unknown; budget?: unknown };
 			const tasks = Array.isArray(input.tasks)
 				? input.tasks.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim())
 				: [];
 			if (!tasks.length) {
-				return 'Error: tasks must name at least one paused task id';
+				return 'Error: tasks must name at least one paused or interrupted task id';
 			}
 			try {
-				return await ctx.orchestrator.run(access, async () => {
-					const graph = access.get();
-					if (!graph) {
-						return 'Error: no task graph exists; call task_graph first';
-					}
-					const roles = ctx.orchestrator.roles();
-					const rules = rulesOf(ctx, toolCtx);
-					const priorWrites = new Map<string, string[]>();
-					const budgets = new Map<string, BudgetInput | undefined>();
-					const raised: Array<{ id: string; dimensions: BudgetDimension[]; from: BudgetInput; to: BudgetInput }> = [];
-					for (const id of tasks) {
-						const node = graph.nodes.find((candidate) => candidate.id === id);
-						if (!node) {
-							return `Error: unknown task ${id}`;
-						}
-						if (node.status !== 'paused') {
-							return `Error: ${id} is ${node.status}, not paused`;
-						}
-						if (!node.subagentSessionId) {
-							return `Error: ${id} has no child session to resume`;
-						}
-						const role = roles.get(node.role);
-						if (!role) {
-							return `Error: ${id}: role ${node.role} is not available`;
-						}
-						const caps = effectiveCapabilities(role, node.capabilities);
-						const write = rules.writeRefusal(id, caps);
-						if (write) {
-							return `Error: ${write}`;
-						}
-						if ((node.network ?? role.network) && !toolCtx.policy.network) {
-							return `Error: ${id} needs network, but the session has network off`;
-						}
-						const command = rules.commandRefusal(id, node.acceptance);
-						if (command) {
-							return `Error: ${command}`;
-						}
-						priorWrites.set(id, [...(node.rejection?.writes ?? [])]);
-						const requested = input.budget ?? node.budget;
-						const adjusted = clampResumeBudget(node.rejection?.budget?.limits, requested);
-						budgets.set(id, adjusted.budget);
-						if (adjusted.clamped.length && adjusted.budget) {
-							raised.push({ id, dimensions: adjusted.clamped, from: requested ?? {}, to: adjusted.budget });
-						}
-					}
-					const runs = ctx.orchestrator.resume(access, tasks);
-					const outcomes: Array<SettleResult | undefined> = new Array(runs.length);
-					let firstError: unknown;
-					await Promise.all(
-						runs.map(async (run, index) => {
-							const node = run.node;
-							const outcome = await toolCtx.spawnAgent({
-								prompt: buildWorkerTaskPrompt({
-									taskId: node.id,
-									title: node.title,
-									objective: node.objective,
-									inputs: node.inputs,
-									outputs: node.outputs,
-									acceptance: node.acceptance,
-								}),
-								agent: run.role.id,
-								taskId: node.id,
-								contract: 'worker',
-								capabilities: effectiveCapabilities(run.role, node.capabilities),
-								network: node.network ?? run.role.network,
-								budget: budgets.get(node.id),
-								resumeSessionId: node.subagentSessionId,
-								description: node.title,
-								...(tasks.length === 1 && toolCtx.callId ? { callId: toolCtx.callId } : {}),
-								onStart: (sessionId) => ctx.orchestrator.attach(access, node.id, sessionId),
-								checkReport: parseCheck,
-								signal: toolCtx.signal,
-							});
-							try {
-								const writes = [...new Set([...(priorWrites.get(node.id) ?? []), ...outcome.writes])];
-								outcomes[index] = settleWorker(access, node, outcome, writes, resumeFailure);
-							} catch (error) {
-								firstError ??= error;
-							}
-						}),
-					);
-					if (firstError) {
-						throw firstError;
-					}
-					const settledOutcomes = outcomes.filter((settled): settled is SettleResult => settled !== undefined);
-					const pendingVerification = settledOutcomes
-						.map((settled) => settled.pending)
-						.filter((item): item is PendingVerification => item !== undefined);
-					const warnings = settledOutcomes.flatMap((settled) => settled.warnings);
-					const review = pendingVerification.filter((item) => item.node.acceptance.some((criterion) => criterion.check === 'review'));
-					await Promise.all(review.map((item) => runVerifier(ctx, toolCtx, access, item, 'reviewer', warnings)));
-					for (const item of pendingVerification.filter((entry) => entry.node.acceptance.some((criterion) => criterion.check === 'command'))) {
-						await runVerifier(ctx, toolCtx, access, item, 'tester', warnings);
-					}
-					for (const item of pendingVerification) {
-						const node = access.get()?.nodes.find((candidate) => candidate.id === item.node.id);
-						if (node?.status === 'verifying' || node?.status === 'running') {
-							ctx.orchestrator.finish(access, node.id);
-						}
-					}
-					const limitText = (value: number | undefined): string => (value && value > 0 ? String(value) : '∞');
-					const notice = raised.length
-						? `\n\nResume budgets raised (a segment cannot shrink the previous segment):\n${raised
-								.map(
-									({ id, dimensions, from, to }) =>
-										`- ${id}: ${dimensions
-											.map((dimension) => `${dimension} ${limitText(from[dimension])} -> ${limitText(to[dimension])}`)
-											.join(', ')}`,
-								)
-								.join('\n')}`
-						: '';
-					const final = access.get();
-					return final
-						? `${formatBoard(boardOf(final))}\n\n${detailsOf(final, tasks)}${warningsText(warnings)}${notice}`
-						: 'The task graph disappeared.';
+				const result = await ctx.runs.resume(access, tasks, {
+					...(input.budget ? { budget: input.budget as never } : {}),
 				});
+				return [
+					handlesText(result.handles),
+					...(result.notes ?? []),
+					'',
+					result.note,
+				]
+					.filter(Boolean)
+					.join('\n');
 			} catch (error) {
 				return FAILED(error);
 			}
 		},
 	});
-}
-orchestrateTools.inject = ['tools', 'orchestrator', 'mailbox'];
-
-async function runVerifier(
-	ctx: Context,
-	toolCtx: ToolContext,
-	access: TaskGraphAccess,
-	item: { node: TaskNode; report: string; writes: string[] },
-	roleId: 'reviewer' | 'tester',
-	warnings: string[],
-): Promise<void> {
-	const node = access.get()?.nodes.find((candidate) => candidate.id === item.node.id);
-	if (!node || node.status !== 'verifying') {
-		return;
-	}
-	const role = ctx.orchestrator.pinned(roleId);
-	if (!role) {
-		ctx.orchestrator.reject(access, node.id, {
-			code: 'verification_unavailable',
-			reason: `the built-in ${roleId} role is unavailable`,
-			at: Date.now(),
-		});
-		return;
-	}
-	// Each fixed verifier judges only its own kind of criterion: the reviewer never pretends to have
-	// run a command, and the tester never replaces the reviewer's judgement.
-	const group = roleId === 'reviewer' ? 'review' : 'command';
-	const criteria = node.acceptance.filter((criterion) => criterion.check === group);
-	const outcome = await toolCtx.spawnAgent({
-		prompt: buildVerifierPrompt({
-			taskId: node.id,
-			title: node.title,
-			role: node.role,
-			objective: node.objective,
-			acceptance: criteria,
-			workerReport: item.report,
-			workerWrites: item.writes,
-		}),
-		agent: role.id,
-		pinned: true,
-		taskId: node.id,
-		contract: 'verifier',
-		// A verifier may inspect and, for command criteria, run the scratch-only test shell; it never writes.
-		capabilities: role.capabilities.filter((capability) => capability !== 'rw'),
-		network: role.network,
-		description: `Verify ${node.id}`,
-		onStart: (sessionId) => ctx.orchestrator.attachVerification(access, node.id, sessionId),
-		checkReport: verifierCheck(criteria),
-		signal: toolCtx.signal,
-	});
-	if (!outcome.ok) {
-		ctx.orchestrator.reject(access, node.id, {
-			code: outcome.paused ? 'budget_exhausted' : outcome.stopped ? 'stopped' : 'verification_unavailable',
-			reason: outcome.error ?? outcome.report ?? `the ${roleId} verifier failed`,
-			...(outcome.budget ? { budget: outcome.budget } : {}),
-			...(outcome.paused ? { partial: outcome.report } : {}),
-			at: Date.now(),
-		});
-		return;
-	}
-	const parsed = parseAgentEnvelope(outcome.report);
-	if (!parsed.ok) {
-		ctx.orchestrator.reject(access, node.id, {
-			code: 'verification_unavailable',
-			reason: `the ${roleId} report was invalid after one repair: ${outcome.contractError ?? parsed.reason}; the work was not judged${
-				outcome.sessionId ? `; verifier session ${outcome.sessionId}` : ''
-			}${attemptAdvice(node)}`,
-			at: Date.now(),
-		});
-		return;
-	}
-	warnings.push(...parsed.warnings);
-	const envelope = parsed.value;
-	// A tester may run many commands; the ones named by the criteria must survive the evidence cap.
-	const observed = outcome.observedCommands;
-	const decisive = (item: AgentEvidence): boolean =>
-		item.kind === 'command' && criteria.some((criterion) => criterion.command && commandMatches(item.command, criterion.command));
-	const orderedObserved = observed ? [...observed.filter(decisive), ...observed.filter((item) => !decisive(item))] : undefined;
-	const merged = mergeEvidence(envelope.evidence, orderedObserved);
-	warnings.push(...merged.warnings);
-	const match = mapReportedCriteria(criteria, envelope.acceptance ?? []);
-	if (!match.ok) {
-		const summary = envelope.summary.trim();
-		ctx.orchestrator.reject(access, node.id, {
-			code: 'verification_unavailable',
-			reason: `the ${roleId} acceptance does not cover the criteria: ${match.reason}; the work was not judged${
-				summary ? `; verifier summary: ${summary.slice(0, 300)}` : ''
-			}${outcome.sessionId ? `; verifier session ${outcome.sessionId}` : ''}${attemptAdvice(node)}`,
-			at: Date.now(),
-		});
-		return;
-	}
-	const checks: TaskVerificationCheck[] = match.criteria.map((criterion) => ({
-		id: criterion.id,
-		met: criterion.met,
-		...(criterion.note ? { note: criterion.note } : {}),
-		by: roleId,
-		...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
-		...(merged.items.length ? { evidence: merged.items } : {}),
-	}));
-	const summary = [envelope.summary, match.positional ? 'acceptance ids were mapped positionally to the task criteria' : '']
-		.filter(Boolean)
-		.join(' ');
-	ctx.orchestrator.recordVerification(access, node.id, checks, summary, outcome.sessionId ?? '');
-}
-
-function detailsOf(graph: { nodes: TaskNode[] }, ids: readonly string[]): string {
-	const lines = ['Results:'];
-	for (const id of ids) {
-		const node = graph.nodes.find((candidate) => candidate.id === id);
-		if (!node) {
-			lines.push(`- ${id}: (not in the task graph)`);
-			continue;
-		}
-		lines.push(
-			`- ${id} (${node.role}): ${node.status}${node.rejection ? ` — ${node.rejection.code}: ${node.rejection.reason}` : ''}`,
-		);
-		if (node.result?.summary) {
-			lines.push(`  ${node.result.summary.slice(0, 1000)}`);
-		}
-		if (node.result?.writes.length) {
-			lines.push(`  writes: ${node.result.writes.join(', ')}`);
-		}
-		if (node.rejection?.budget) {
-			const { limits, usage, stopped } = node.rejection.budget;
-			const limit = (value: number): string => (value > 0 ? String(value) : '∞');
-			lines.push(
-				`  budget: ${usage.turns}/${limit(limits.turns)} turns, ${usage.tools}/${limit(limits.tools)} tools, ${usage.tokens}/${limit(limits.tokens)} tokens, ${usage.milliseconds}/${limit(limits.milliseconds)} ms${stopped ? `; stopped by ${stopped}` : ''}`,
-			);
-		}
-		if (node.rejection?.partial) {
-			lines.push(`  partial: ${node.rejection.partial.slice(0, 1000)}`);
-		}
-		if (node.rejection?.writes?.length) {
-			lines.push(`  previous writes: ${node.rejection.writes.join(', ')}`);
-		}
-		if (node.resumes > 0) {
-			lines.push(`  resumes: ${node.resumes}/${node.maxResumes}`);
-		}
-		if (node.verification?.checks.length) {
-			lines.push(
-				`  verified: ${node.verification.checks.map((check) => `${check.id}:${check.met ? 'pass' : 'fail'}`).join(', ')}`,
-			);
-		}
-		if (node.verification?.summary) {
-			lines.push(`  verifier: ${node.verification.summary.replace(/\s+/g, ' ').slice(0, 600)}`);
-		}
-		if (node.subagentSessionId) {
-			lines.push(`  child: ${node.subagentSessionId}`);
-		}
-		if (node.verificationSessionIds?.length) {
-			lines.push(`  verifiers: ${node.verificationSessionIds.join(', ')}`);
-		}
-	}
-	return lines.join('\n');
 }

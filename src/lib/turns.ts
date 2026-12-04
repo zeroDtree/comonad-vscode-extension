@@ -41,6 +41,9 @@ export interface Turn {
 	promptAt?: number;
 	/** Typed context the prompt carried: references, images, documents. */
 	promptAttachments?: AttachmentPart[];
+	/** The prompt was written by the runtime (a background-task update), not by the user. */
+	synthetic?: true;
+	origin?: 'user' | 'runtime';
 	/**
 	 * The pills in `prompt`: each inline reference notation with the pick it stands for. This is what
 	 * a redrawn prompt paints as chips, and what tells prose from a pick after a reload.
@@ -127,6 +130,8 @@ export function turnsOf(transcript: Message[], first = 0, notes: readonly TurnNo
 				prompt: message.content,
 				promptAt: index,
 				promptAttachments: message.attachments,
+				...(message.synthetic ? { synthetic: true } : {}),
+				...(message.origin ? { origin: message.origin } : {}),
 				promptSpans: message.referenceSpans,
 				steps: [],
 				at: index + 1,

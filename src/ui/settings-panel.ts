@@ -308,6 +308,9 @@ export function settingsPanel(ctx: Context): void {
 				budget: config.budget,
 				subagentBudget: config.subagentBudget,
 				subagentBudgetMode: config.subagentBudgetMode,
+				subagentConcurrency: config.subagentConcurrency,
+				orchestrationMode: config.orchestrationMode,
+				backgroundNotifications: config.backgroundNotifications,
 				displayForm: config.displayForm,
 				toolCard: config.toolCard,
 				contextForm: config.contextForm,
@@ -1627,6 +1630,27 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       <div class="field">
         <label for="subagent-budget-milliseconds">Time (ms)</label>
         <input id="subagent-budget-milliseconds" class="control" type="number" min="0" step="1" />
+      </div>
+    </div>
+    <h2 class="group-title">Execution</h2>
+    <div class="group">
+      <div class="field">
+        <label for="subagent-concurrency">Max concurrent subagents</label>
+        <input id="subagent-concurrency" class="control" type="number" min="1" max="32" step="1" data-key="subagentConcurrency" />
+        <p class="hint">One global pool for workers and verifiers across all chats; extra work queues. Default 4.</p>
+      </div>
+      <div class="field">
+        <label for="orchestration-mode">Scheduling</label>
+        <select id="orchestration-mode" class="control" data-key="orchestrationMode">
+          <option value="model">Model delegates each batch</option>
+          <option value="auto">Runtime auto-starts ready nodes</option>
+        </select>
+        <p class="hint">Auto mode follows the task graph's dependencies and starts nodes as soon as their dependencies are accepted. Model mode keeps delegation explicit.</p>
+      </div>
+      <div class="field">
+        <label for="background-notifications">Wake for background task updates</label>
+        <label class="check"><input type="checkbox" id="background-notifications" data-key="backgroundNotifications" /></label>
+        <p class="hint">When a background task finishes or pauses and no turn is running, wake one runtime notification turn so the main agent can resume, replan or tidy up. Off keeps the update in the task inbox for the next user turn.</p>
       </div>
     </div>
     <h2 class="group-title">Agents</h2>

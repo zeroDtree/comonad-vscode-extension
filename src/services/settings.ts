@@ -35,6 +35,15 @@ export const DEFAULT_SUBAGENT_BUDGET: BudgetLimits = { turns: 24, tools: 100, to
 export const SUBAGENT_BUDGET_MODES: readonly SubagentBudgetMode[] = ['inherit', 'custom'];
 export const DEFAULT_SUBAGENT_BUDGET_MODE: SubagentBudgetMode = 'inherit';
 
+/** The global pool for workers and verifiers. */
+export const DEFAULT_SUBAGENT_CONCURRENCY = 4;
+export const MIN_SUBAGENT_CONCURRENCY = 1;
+export const MAX_SUBAGENT_CONCURRENCY = 32;
+export const ORCHESTRATION_MODES = ['model', 'auto'] as const;
+export type OrchestrationMode = (typeof ORCHESTRATION_MODES)[number];
+export const DEFAULT_ORCHESTRATION_MODE: OrchestrationMode = 'model';
+export const DEFAULT_BACKGROUND_NOTIFICATIONS = true;
+
 /**
  * A provider layer is one settings scope's `providers` object: complete provider entries, or
  * `null` to disable an id inherited from the other scope. There is no shipped/default set.
@@ -525,6 +534,12 @@ export interface Config {
 	subagentBudget: BudgetLimits;
 	/** `inherit` copies the parent's four limits; `custom` spends `subagentBudget`. */
 	subagentBudgetMode: SubagentBudgetMode;
+	/** The global cap on active worker/verifier children across every chat. */
+	subagentConcurrency: number;
+	/** Whether ready nodes are started by the runtime or only by an explicit delegate. */
+	orchestrationMode: OrchestrationMode;
+	/** Whether a settled background task may wake a new root turn. */
+	backgroundNotifications: boolean;
 	model: string;
 	/** The effective providers after the user and workspace layers are folded. */
 	providers: ProviderMap;
@@ -590,6 +605,9 @@ export const CONFIG_KEYS = [
 	'budget',
 	'subagentBudget',
 	'subagentBudgetMode',
+	'subagentConcurrency',
+	'orchestrationMode',
+	'backgroundNotifications',
 	'model',
 	'providers',
 	'modelRoutes',
@@ -665,7 +683,8 @@ export type AgentConfig = Pick<Config, (typeof AGENT_KEYS)[number]>;
 
 export function normalizeAgentPatch(
 	patch: Record<string, unknown>,
-	current: AgentConfig & Partial<Pick<Config, 'budget' | 'subagentBudget' | 'subagentBudgetMode'>>,
+	current: AgentConfig &
+		Partial<Pick<Config, 'budget' | 'subagentBudget' | 'subagentBudgetMode' | 'subagentConcurrency' | 'orchestrationMode' | 'backgroundNotifications'>>,
 ): Partial<Config> {
 	const next: Partial<Config> = {};
 	const budgetOf = (value: unknown, fallback: BudgetLimits): BudgetLimits =>
@@ -767,6 +786,25 @@ export function normalizeAgentPatch(
 				? (mode as SubagentBudgetMode)
 				: (current.subagentBudgetMode ?? DEFAULT_SUBAGENT_BUDGET_MODE);
 	}
+	if (has('subagentConcurrency')) {
+		const value = Number(patch.subagentConcurrency);
+		next.subagentConcurrency = Number.isFinite(value)
+			? Math.min(MAX_SUBAGENT_CONCURRENCY, Math.max(MIN_SUBAGENT_CONCURRENCY, Math.round(value)))
+			: (current.subagentConcurrency ?? DEFAULT_SUBAGENT_CONCURRENCY);
+	}
+	if (has('orchestrationMode')) {
+		const value = patch.orchestrationMode;
+		next.orchestrationMode =
+			typeof value === 'string' && (ORCHESTRATION_MODES as readonly string[]).includes(value)
+				? (value as OrchestrationMode)
+				: (current.orchestrationMode ?? DEFAULT_ORCHESTRATION_MODE);
+	}
+	if (has('backgroundNotifications')) {
+		next.backgroundNotifications =
+			typeof patch.backgroundNotifications === 'boolean'
+				? patch.backgroundNotifications
+				: (current.backgroundNotifications ?? DEFAULT_BACKGROUND_NOTIFICATIONS);
+	}
 	return next;
 }
 
@@ -860,6 +898,9 @@ export class Settings extends Service {
 			budget: budget('budget', DEFAULT_ROOT_BUDGET),
 			subagentBudget: budget('subagentBudget', DEFAULT_SUBAGENT_BUDGET),
 			subagentBudgetMode: oneOf('subagentBudgetMode', SUBAGENT_BUDGET_MODES, DEFAULT_SUBAGENT_BUDGET_MODE),
+			subagentConcurrency: range('subagentConcurrency', DEFAULT_SUBAGENT_CONCURRENCY, MIN_SUBAGENT_CONCURRENCY, MAX_SUBAGENT_CONCURRENCY),
+			orchestrationMode: oneOf('orchestrationMode', ORCHESTRATION_MODES, DEFAULT_ORCHESTRATION_MODE),
+			backgroundNotifications: flag('backgroundNotifications', DEFAULT_BACKGROUND_NOTIFICATIONS),
 			model: typeof raw.model === 'string' ? raw.model : 'auto',
 			// A settings file is untrusted input; bad entries drop out. No provider is implicit:
 			// two empty layers mean there is nothing to run until the user adds one.

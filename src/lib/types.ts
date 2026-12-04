@@ -217,6 +217,8 @@ export interface AgentSpawnRequest {
 	budget?: BudgetInput;
 	/** Continue an existing child session from its transcript instead of creating a new one. */
 	resumeSessionId?: string;
+	/** Why the session is being continued; `interrupted` repairs dangling tool calls first. */
+	resumeReason?: 'paused' | 'interrupted';
 	/** The parent's tool call, so its card can link to the child session. */
 	callId?: string;
 	/** Called as soon as the child session exists, before the graph starts. */
@@ -251,8 +253,6 @@ export interface AgentSpawnOutcome {
 	observedCommands?: AgentEvidence[];
 }
 
-export type AgentSpawnFunction = (request: AgentSpawnRequest) => Promise<AgentSpawnOutcome>;
-
 export interface ToolContext {
 	sessionId: string;
 	/** The chat that owns this run's plan files and journal; a subagent's own session is `sub-…`. */
@@ -275,7 +275,6 @@ export interface ToolContext {
 	ask: AskFunction;
 	todos(items?: TodoItem[]): TodoItem[];
 	tasks: TaskApi;
-	spawnAgent: AgentSpawnFunction;
 	/** The root Orchestrator's live task-graph accessor; absent in a child session. */
 	taskGraph?: TaskGraphAccess;
 	/** The session's private scratch directory: the only place a test shell may write. */

@@ -699,6 +699,16 @@ button.chat.is-active {
 	justify-content: flex-end;
 }
 
+/* A runtime-authored task update is a system notice, not something the user typed. */
+.msg.user.synthetic {
+	justify-content: stretch;
+	opacity: 0.88;
+}
+
+.msg.user.synthetic .bubble {
+	border-style: dashed;
+}
+
 /* Copy / fork / regenerate under a message, Cursor-style. */
 .msg-actions {
 	display: flex;
@@ -2331,14 +2341,48 @@ footer {
 #todos {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: baseline;
 	gap: 4px 12px;
 	margin-bottom: 7px;
 	font-size: 12px;
 }
 
+/* The head is the fold control, sized like the text it names rather than like a button. */
+#todos-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+#todos-toggle:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+#todos-chevron {
+	font-size: 10px;
+	opacity: 0.8;
+}
+
 .todo-head {
 	font-weight: 600;
 	opacity: 0.8;
+}
+
+#todos-toggle:hover .todo-head {
+	opacity: 1;
+}
+
+/* `display: contents` keeps the chips the flex items of #todos, so the row looks exactly like the
+   one the footer had before the head became a button. */
+#todos-list {
+	display: contents;
 }
 
 .todo {

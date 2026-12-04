@@ -198,8 +198,9 @@ Consequences:
 ### Acceptance and parallel work
 
 - A task whose effective capabilities include `rw` must have at least one `review` or `command`
-  acceptance criterion. The runtime derives a **pinned built-in** `reviewer` or `tester` child after
-  the worker batch; a project `.comonad/agents/reviewer.md` cannot weaken acceptance.
+  acceptance criterion. As soon as that worker settles, the runtime derives a **pinned built-in**
+  `reviewer` or `tester` child for its criteria; a project `.comonad/agents/reviewer.md` cannot weaken
+  acceptance. Verification is per node, not per batch.
 - The worker and verifier return a JSON envelope. Evidence is read tolerantly: bad items are dropped
   and over-long lists are trimmed with warnings, and a report that still fails the contract gets one
   repair round in the same session. A worker that remains invalid is `invalid_output`; a verifier
@@ -219,8 +220,10 @@ Consequences:
   `resume` continues the same child session with a new segment budget and does not spend an attempt.
   A resume segment cannot be smaller than the previous one: smaller dimensions are raised and
   reported. A changed paused/rejected definition resets its resume counter but keeps its attempts.
-- Concurrency is capped at four active children; a larger delegate batch waits in a FIFO queue.
-  A graph has at most 32 nodes, six replans and two attempts per node by default.
+- Concurrency is capped by `subagentConcurrency` (default four) across all chats; extra runs are
+  persisted and queued, with per-chat round-robin fairness. A graph has at most 32 nodes, six replans
+  and two attempts per node by default. All delegated work is durable background work: Stop on the
+  main turn leaves it running; `Stop All Subagents` or `task_cancel` ends it.
 
 See [Orchestration](/guide/orchestration) for the role table and task protocol.
 

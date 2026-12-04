@@ -100,7 +100,7 @@ import type {
 } from '../lib/types';
 import type { GenerationTrigger } from '../lib/generations';
 import type { ToolOutcome } from './tools';
-import { describe, formatTodos, lastAssistant, lastReplyIndex } from '../lib/util';
+import { describe, formatTodos, lastAssistant, lastReplyIndex, sanitizeTodos, todosFromTranscript } from '../lib/util';
 import { allowedToolsFor, BUILTIN_ROLE_BY_ID, SUBAGENT_EXCLUDED_TOOLS, type AgentRole } from '../lib/agents';
 import { buildSubagentSystemPrompt } from '../lib/agent-prompts';
 import { collectShellEvidence } from '../lib/agent-evidence';
@@ -219,9 +219,21 @@ export interface TurnResult {
 interface Turn {
 	session: Session;
 	ref: TurnRef;
+	trigger: GenerationTrigger;
 	controller: AbortController;
 	signal: AbortSignal;
 	unlink: () => void;
+	done: Promise<void>;
+	resolveDone: () => void;
+}
+
+/** What a detached child needs from its root: policy and identity, not the root's live RunState. */
+export interface ChildParent {
+	sessionId: string;
+	rootSessionId: string;
+	policy: SessionPolicy;
+	budgetLimits?: BudgetLimits;
+	ref: TurnRef;
 }
 
 /** Per-turn summary state, so a broken or pointless summarizer cannot retry on every graph step. */
@@ -314,6 +326,37 @@ interface RunState {
  */
 const SILENT_TRIGGERS: ReadonlySet<GenerationTrigger> = new Set<GenerationTrigger>(['impersonate', 'quiet']);
 
+/**
+ * A worker killed mid-tool leaves an assistant tool call without its result. Close it before a
+ * resume so the next request is a valid conversation; the note tells the model to inspect first.
+ */
+function sealInterrupted(transcript: Message[]): void {
+	const answered = new Set<string>();
+	for (const message of transcript) {
+		if (message.role === 'tool' && message.toolCallId) {
+			answered.add(message.toolCallId);
+		}
+	}
+	const pending: Message[] = [];
+	for (const message of transcript) {
+		if (message.role !== 'assistant' || !message.toolCalls?.length) {
+			continue;
+		}
+		for (const call of message.toolCalls) {
+			if (!answered.has(call.id)) {
+				answered.add(call.id);
+				pending.push({
+					role: 'tool',
+					toolCallId: call.id,
+					content: 'Error: the runtime stopped before this call finished. Inspect the workspace before retrying.',
+					at: Date.now(),
+				});
+			}
+		}
+	}
+	transcript.push(...pending);
+}
+
 /** The generation types that are offered no tools at all: an impersonation only writes the user's next message. */
 const TOOLLESS_TRIGGERS: ReadonlySet<GenerationTrigger> = new Set<GenerationTrigger>(['impersonate']);
 
@@ -365,7 +408,6 @@ function callIdOf(request: AgentSpawnRequest): string | undefined {
 	return callId;
 }
 
-const MAX_SUBAGENTS = 4;
 
 /** The `referenceKey` of the request a part was resolved from; absent for a part that predates it. */
 function requestKeyOf(part: AttachmentPart): string | undefined {
@@ -445,9 +487,6 @@ export class Agent extends Service {
 	private readonly toolModes = new Map<string, boolean>();
 	/** Sessions already told that their stored model profile is gone. */
 	private readonly warned = new Set<string>();
-	private activeSubagents = 0;
-	/** Children waiting for a subagent slot; the queue makes a large delegate batch wait, not fail. */
-	private readonly subagentWaiters: { start: () => void; abort: () => void; signal: AbortSignal }[] = [];
 	/** Live subagent sessions, so policy tightening edits the same object the child's run saves. */
 	private readonly subagentSessions = new Map<string, Session>();
 	/** One write runs at a time per absolute path; different files run concurrently. */
@@ -505,28 +544,64 @@ export class Agent extends Service {
 		return this.turns.get(sessionId)?.session;
 	}
 
+	/** The live session when a turn is open, for graph/run mutations outside the turn's own tools. */
+	liveSession(sessionId: string): Session | undefined {
+		return this.turnSession(sessionId);
+	}
+
+	isRunning(sessionId: string): boolean {
+		return this.turns.has(sessionId);
+	}
+
+	runningTrigger(sessionId: string): GenerationTrigger | undefined {
+		return this.turns.get(sessionId)?.trigger;
+	}
+
 	/**
 	 * Opens a turn: one controller, linked to any surface signal, registered synchronously. A second
 	 * turn for the same chat is refused rather than allowed to overwrite this one's signal.
 	 */
-	private beginTurn(session: Session, ref: TurnRef, text: string, external?: AbortSignal): Turn | null {
+	private beginTurn(
+		session: Session,
+		ref: TurnRef,
+		text: string,
+		trigger: GenerationTrigger,
+		external?: AbortSignal,
+	): Turn | null {
 		if (this.turns.has(session.id)) {
 			return null;
 		}
 		const controller = new AbortController();
+		let resolveDone: () => void = () => undefined;
+		const done = new Promise<void>((resolve) => {
+			resolveDone = resolve;
+		});
 		const turn: Turn = {
 			session,
 			ref,
+			trigger,
 			controller,
 			signal: controller.signal,
 			unlink: linkAbort(external, controller),
+			done,
+			resolveDone,
 		};
 		this.turns.set(session.id, turn);
 		this.ctx.emit('agent/turn-start', ref, text);
 		return turn;
 	}
 
-	private endTurn(turn: Turn): void {
+	/** Aborts a low-priority notification turn so a user prompt can take the chat. */
+	async preemptNotification(sessionId: string): Promise<void> {
+		const turn = this.turns.get(sessionId);
+		if (!turn || turn.trigger !== 'notification') {
+			return;
+		}
+		turn.controller.abort(new Error('a user prompt preempted the task update'));
+		await turn.done;
+	}
+
+	private endTurn(turn: Turn, stopped = false): void {
 		turn.unlink();
 		if (this.turns.get(turn.session.id) === turn) {
 			this.turns.delete(turn.session.id);
@@ -534,7 +609,8 @@ export class Agent extends Service {
 		// A normal finish settles any request that somehow outlived the turn (an approval card left
 		// after a repaint); an aborted turn is already settled and this is a no-op.
 		turn.controller.abort();
-		this.ctx.emit('agent/turn-end', turn.ref);
+		turn.resolveDone();
+		this.ctx.emit('agent/turn-end', turn.ref, { trigger: turn.trigger, stopped });
 	}
 
 	async runTurn(input: TurnInput): Promise<TurnResult> {
@@ -618,6 +694,11 @@ export class Agent extends Service {
 			return { sessionId: session.id, text: 'Error: that message is not a prompt that can be edited.', promptKept: false };
 		}
 		const ref: TurnRef = { sessionId: session.id, surface: input.surface };
+		// A task update is low priority: a real user prompt takes the chat immediately. Only yield
+		// when there is actually a notification turn to preempt; otherwise beginTurn stays synchronous.
+		if (trigger !== 'notification' && this.runningTrigger(session.id) === 'notification') {
+			await this.preemptNotification(session.id);
+		}
 		// A continue and an impersonation add no prompt of their own: the conversation is already there,
 		// and quiet throws its prompt away again at the end.
 		const prompted = trigger !== 'continue' && trigger !== 'impersonate';
@@ -625,6 +706,7 @@ export class Agent extends Service {
 			session,
 			ref,
 			prompted ? text : (session.transcript[session.transcript.length - 1]?.content ?? ''),
+			trigger,
 			input.signal,
 		);
 		if (!turn) {
@@ -638,7 +720,14 @@ export class Agent extends Service {
 			prompted
 				? [
 						...session.transcript,
-						{ role: 'user', content: text, attachments, ...(spans.length ? { referenceSpans: spans } : {}), at: askedAt } as Message,
+						{
+							role: 'user',
+							content: text,
+							attachments,
+							...(spans.length ? { referenceSpans: spans } : {}),
+							...(trigger === 'notification' ? { synthetic: true as const, origin: 'runtime' as const } : {}),
+							at: askedAt,
+						} as Message,
 					]
 				: [...session.transcript];
 		// The audit line for this prompt: its prose, the picks it named and one note per attachment.
@@ -671,8 +760,6 @@ export class Agent extends Service {
 					policy.capabilities = [...MODE_CAPS[input.policy.workMode]];
 				}
 				session.policy = policy;
-				// A node left running by a crashed or stopped turn cannot be awaited any more.
-				this.ctx.orchestrator.recover(session);
 			}
 			if (session.modelContext && !this.ctx.sessions.verifyModelContext(session)) {
 				this.notice(ref, 'The stored summary no longer matches the chat; it was dropped from the model context.');
@@ -711,14 +798,17 @@ export class Agent extends Service {
 				);
 				contexts.push(...start.contexts);
 			}
-			const submitted = await abortable(
-				turn.signal,
-				this.ctx.hooks.fire('UserPromptSubmit', undefined, { session_id: session.id, prompt: text }, {
-					sessionId: session.id,
-					turn: session.turnIndex,
-					signal: turn.signal,
-				}),
-			);
+			const submitted =
+				trigger === 'notification'
+					? { blocked: false, contexts: [] as string[] }
+					: await abortable(
+							turn.signal,
+							this.ctx.hooks.fire('UserPromptSubmit', undefined, { session_id: session.id, prompt: text }, {
+								sessionId: session.id,
+								turn: session.turnIndex,
+								signal: turn.signal,
+							}),
+						);
 			if (submitted.blocked) {
 				restoreReplay();
 				return {
@@ -1127,7 +1217,7 @@ export class Agent extends Service {
 				promptKept: committed || keep !== undefined,
 			};
 		} finally {
-			this.endTurn(turn);
+			this.endTurn(turn, turn.signal.aborted);
 		}
 	}
 
@@ -1145,7 +1235,13 @@ export class Agent extends Service {
 		const state = cursor.state as RunState;
 		state.runtime ??= session.runtime ?? [];
 		const ref: TurnRef = { sessionId, surface: options.surface ?? state.ref.surface };
-		const turn = this.beginTurn(session, ref, session.transcript[session.transcript.length - 1]?.content ?? '', options.signal);
+		const turn = this.beginTurn(
+			session,
+			ref,
+			session.transcript[session.transcript.length - 1]?.content ?? '',
+			state.trigger,
+			options.signal,
+		);
 		if (!turn) {
 			return { sessionId, text: 'Error: a turn is already running in this chat.' };
 		}
@@ -1196,7 +1292,7 @@ export class Agent extends Service {
 			}
 			throw error;
 		} finally {
-			this.endTurn(turn);
+			this.endTurn(turn, turn.signal.aborted);
 		}
 	}
 
@@ -1919,8 +2015,19 @@ export class Agent extends Service {
 		return true;
 	}
 
+	/**
+	 * The session's live todo list. A reload rebuilds the host and empties the in-memory map, so the
+	 * first read after one recovers the list from the transcript's last successful `todo_write`;
+	 * every read after that hits the map.
+	 */
 	todos(sessionId: string): TodoItem[] {
-		return this.todoLists.get(sessionId) ?? [];
+		const cached = this.todoLists.get(sessionId);
+		if (cached) {
+			return cached;
+		}
+		const recovered = todosFromTranscript(this.ctx.sessions.get(sessionId)?.transcript ?? []) ?? [];
+		this.todoLists.set(sessionId, recovered);
+		return recovered;
 	}
 
 	/** Queues extra context for the next turn of a session (used by background subagents). */
@@ -2248,7 +2355,7 @@ export class Agent extends Service {
 		if (!this.ctx.tools.visible(state.policy).some((tool) => tool.name === 'todo_write')) {
 			return undefined;
 		}
-		const open = (this.todoLists.get(state.sessionId) ?? []).filter((item) => item.status === 'in_progress');
+		const open = this.todos(state.sessionId).filter((item) => item.status === 'in_progress');
 		if (!open.length) {
 			return undefined;
 		}
@@ -3185,13 +3292,15 @@ export class Agent extends Service {
 			},
 			todos: (items) => {
 				if (items) {
-					this.todoLists.set(state.sessionId, items);
-					this.ctx.sessions.changed(state.sessionId);
+					const clean = sanitizeTodos(items);
+					if (clean) {
+						this.todoLists.set(state.sessionId, clean);
+						this.ctx.sessions.changed(state.sessionId);
+					}
 				}
-				return this.todoLists.get(state.sessionId) ?? [];
+				return this.todos(state.sessionId);
 			},
 			tasks: this.ctx.tasks,
-			spawnAgent: (request) => this.spawnAgent(state, request),
 			sensitiveEnv: this.ctx.settings.get().filterSensitiveEnv,
 			edit: (path, write) => this.journalEdit(state, path, write),
 			noteCreated: (path) => this.noteCreated(state, path),
@@ -3380,12 +3489,8 @@ export class Agent extends Service {
 		session.createdDirs = (session.createdDirs ?? []).filter(gone);
 	}
 
-	private async spawnAgent(parent: RunState, request: AgentSpawnRequest): Promise<AgentSpawnOutcome> {
+	public async runChild(parent: ChildParent, request: AgentSpawnRequest): Promise<AgentSpawnOutcome> {
 		const failed = (error: string): AgentSpawnOutcome => ({ ok: false, report: '', writes: [], error });
-		// A child has a filter; only the root Orchestrator may delegate.
-		if (parent.filter) {
-			return failed('subagents cannot delegate');
-		}
 		const role = request.pinned
 			? (request.agent ? BUILTIN_ROLE_BY_ID.get(request.agent.trim().toLowerCase()) : undefined)
 			: this.ctx.catalog.agent(request.agent);
@@ -3438,7 +3543,6 @@ export class Agent extends Service {
 			.visible(candidate)
 			.filter((tool) => SUBAGENT_CAPABILITIES.includes(tool.capability))
 			.filter((tool) => !SUBAGENT_EXCLUDED_TOOLS.includes(tool.name))
-			.filter((tool) => !parent.filter?.allow || parent.filter.allow.includes(tool.name))
 			.filter((tool) => tool.capability !== 'rw' || (grant.files && tool.trackedWrite === true))
 			.filter((tool) => tool.capability !== 'shell_test' || grant.test)
 			.map((tool) => tool.name);
@@ -3452,20 +3556,16 @@ export class Agent extends Service {
 		const policy: SessionPolicy = { ...candidate, tools: allow };
 		const revision = policyRevision(policySnapshot(policy, policy.rules ?? this.ctx.settings.rules()));
 		const subId = request.resumeSessionId ?? `sub-${randomUUID()}`;
-		let release: (() => void) | undefined;
 		try {
-			release = await this.acquireSubagentSlot(request.signal);
 			return await this.runSubagent(parent, request, role, policy, revision, subId, allow, callIdOf(request));
 		} catch (error) {
 			return failed(describe(error));
-		} finally {
-			release?.();
 		}
 	}
 
 	/** Creates the child conversation, runs its graph and returns the structured outcome. */
 	private async runSubagent(
-		parent: RunState,
+		parent: ChildParent,
 		request: AgentSpawnRequest,
 		role: AgentRole,
 		policy: SessionPolicy,
@@ -3498,7 +3598,7 @@ export class Agent extends Service {
 		// budget can still tighten both modes.
 		const budgetLimits = resolveSubagentBudget({
 			mode: config.subagentBudgetMode,
-			parent: parent.budget?.limits ?? parent.policy.budget,
+			parent: parent.budgetLimits ?? parent.policy.budget,
 			global: config.subagentBudget,
 			role: role.budget,
 			task: request.budget,
@@ -3528,6 +3628,9 @@ export class Agent extends Service {
 		const subTranscript: Message[] = previous
 			? [...previous.transcript]
 			: [{ role: 'user', content: request.prompt, at: Date.now() }];
+		if (previous && request.resumeReason === 'interrupted') {
+			sealInterrupted(subTranscript);
+		}
 		// The child's conversation is a real session from this moment on: the card can open it while
 		// it works, and it outlives the parent turn as a transcript.
 		const child = previous ?? this.ctx.sessions.createChild(policy, subId, {
@@ -3737,51 +3840,6 @@ export class Agent extends Service {
 		}
 	}
 
-	/** Waits for a subagent slot; the queue is the concurrency cap without a hard failure. */
-	private async acquireSubagentSlot(signal: AbortSignal): Promise<() => void> {
-		if (signal.aborted) {
-			throw signal.reason ?? new Error('stopped');
-		}
-		if (this.activeSubagents < MAX_SUBAGENTS) {
-			this.activeSubagents += 1;
-			return () => this.releaseSubagentSlot();
-		}
-		return new Promise<() => void>((resolve, reject) => {
-			const waiter = {
-				signal,
-				start: () => {
-					signal.removeEventListener('abort', onAbort);
-					this.activeSubagents += 1;
-					resolve(() => this.releaseSubagentSlot());
-				},
-				abort: () => {
-					signal.removeEventListener('abort', onAbort);
-					const index = this.subagentWaiters.indexOf(waiter);
-					if (index !== -1) {
-						this.subagentWaiters.splice(index, 1);
-					}
-					reject(signal.reason ?? new Error('stopped'));
-				},
-			};
-			const onAbort = (): void => waiter.abort();
-			signal.addEventListener('abort', onAbort, { once: true });
-			this.subagentWaiters.push(waiter);
-		});
-	}
-
-	private releaseSubagentSlot(): void {
-		this.activeSubagents = Math.max(0, this.activeSubagents - 1);
-		const next = this.subagentWaiters.shift();
-		if (!next) {
-			return;
-		}
-		if (next.signal.aborted) {
-			next.abort();
-			return;
-		}
-		next.start();
-	}
-
 	/**
 	 * The blocks of the system prompt this chat sends, in order, each with a stable id. `contexts` is
 	 * the turn's own attached context, which only exists while a turn is being built; `trigger` decides
@@ -3864,7 +3922,7 @@ export class Agent extends Service {
 			const memory = await readMemory(memoryDir(host.storage.root, session.policy.workingDirectory));
 			push(COMONAD_BLOCK.memory, memory);
 		}
-		const todos = this.todoLists.get(session.id) ?? [];
+		const todos = this.todos(session.id);
 		// The indexes advertise a tool, so they only travel when that tool does.
 		if (config.skills && has('skill')) {
 			push(COMONAD_BLOCK.skills, skillLines(this.ctx.catalog.skills));

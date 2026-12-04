@@ -20,6 +20,7 @@ import { logPlugin } from './services/log';
 import { mailboxPlugin } from './services/mailbox';
 import { mcpPlugin } from './services/mcp';
 import { orchestratorPlugin } from './services/orchestrator';
+import { runsPlugin } from './services/runs';
 import { pluginHost, type PluginRow } from './services/plugins';
 import { sessionsPlugin } from './services/sessions';
 import { settingsPlugin } from './services/settings';
@@ -97,6 +98,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	mailbox: mailboxPlugin,
 	orchestrator: orchestratorPlugin,
 	agent: agentPlugin,
+	runs: runsPlugin,
 	'tools-fs': fsTools,
 	'tools-shell': shellTools,
 	'tools-plan': planTools,
@@ -166,6 +168,9 @@ export const ROWS: PluginRow[] = [
 	{ id: 'mailbox', group: 'kernel' },
 	{ id: 'orchestrator', group: 'kernel' },
 	{ id: 'agent', group: 'kernel' },
+	// The durable run engine sits between the agent and the orchestration tools: it is the only
+	// subagent spawner, and the tools call it rather than awaiting a batch themselves.
+	{ id: 'runs', group: 'kernel' },
 
 	// Tool providers.
 	{ id: 'tools-fs', group: 'tools' },

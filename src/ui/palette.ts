@@ -34,6 +34,15 @@ export function palette(ctx: Context): void {
 			void vscode.window.showInformationMessage('Comonad: nothing is running.');
 		}
 	});
+	registerCommand(ctx, 'comonad.stopSubagents', async () => {
+		const session = ctx.sessions.active();
+		if (!session) {
+			void vscode.window.showInformationMessage('Comonad: no session.');
+			return;
+		}
+		await ctx.runs.cancelRoot(session.id, 'stopped by the user');
+		void vscode.window.showInformationMessage('Comonad: active subagents stopped.');
+	});
 	registerCommand(ctx, 'comonad.resumeTurn', async () => {
 		const session = ctx.sessions.active();
 		if (!session) {
@@ -58,7 +67,7 @@ export function palette(ctx: Context): void {
 		void vscode.window.showInformationMessage(`Comonad: working directory set to ${path}`);
 	});
 }
-palette.inject = ['agent', 'sessions', 'settings', 'log', 'decisions'];
+palette.inject = ['agent', 'runs', 'sessions', 'settings', 'log', 'decisions'];
 
 /** Pick a recent terminal event and open its decision path as a read-only Markdown document. */
 async function showDecisionTrace(ctx: Context): Promise<void> {

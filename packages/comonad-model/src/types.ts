@@ -236,6 +236,10 @@ export interface Message {
 	summarized?: true;
 	/** A reply that continues the one before it (`/continue`) rather than answering a new prompt. */
 	continued?: true;
+	/** Runtime-authored prompt (a background-task update), not typed by the user. */
+	synthetic?: true;
+	/** Who authored a prompt: the user, or the runtime. Older messages default to `user`. */
+	origin?: 'user' | 'runtime';
 	/**
 	 * Every variant of this reply: `content` is the active one, so the wire format and the scan read
 	 * the same text the reader sees. Absent until something is swiped.

@@ -381,9 +381,6 @@ suite('Sandbox broker', () => {
 				ask: async () => [],
 				todos: () => [],
 				tasks: kernel.ctx.tasks,
-				spawnAgent: async () => {
-					throw new Error('not used');
-				},
 				scratchDirectory: scratch,
 				broker: kernel.ctx.broker,
 			} as unknown as ToolContext;
@@ -515,9 +512,6 @@ suite('Sandbox broker', () => {
 				ask: async () => [],
 				todos: () => [],
 				tasks: kernel.ctx.tasks,
-				spawnAgent: async () => {
-					throw new Error('not used');
-				},
 				scratchDirectory: scratch,
 				broker: kernel.ctx.broker,
 			} as unknown as ToolContext;

@@ -92,14 +92,20 @@ default; a paused node can be resumed up to `maxResumes` (three by default).
 
 ## Delegating
 
-`delegate` takes 1–8 task ids. Every task must be pending with all dependencies accepted, and the
-batch may not contain a dependency inside itself. Read and write tasks may run together. The runtime
-queues children beyond four active subagents.
+`delegate` takes 1–8 task ids and only **dispatches** them. Every task must be pending with all
+dependencies accepted. Runs are durable background work: Stop on the main turn does not kill them.
+The Orchestrator writes one short dispatch summary and ends its turn; it does not wait or poll. When a
+task finishes or pauses, the runtime writes a completion notice to the task inbox. If the chat is idle
+and `backgroundNotifications` is on, one runtime `notification` turn wakes the Orchestrator to
+resume, replan, cancel or tidy up. A user prompt always takes precedence and preempts a notification
+turn. `task_wait` is the explicit foreground wait, used only when the user asks to wait or the answer
+needs the result now. The runtime queues children beyond `subagentConcurrency` (default 4, global
+across chats, per-chat fair).
 
 Each worker's outcome is recorded as soon as its child settles — accepted, rejected, paused, or
-`verifying` with no verifier session yet (worker done, awaiting verification) — so the Task Graph
-can show it finished while its batch peers still run. Verification still waits for the whole batch,
-then the runtime verifies the successful nodes:
+`verifying` with verifiers already queued — so the Task Graph can show it finished while its batch
+peers still run. Verification is per node and starts as soon as that worker settles; there is no
+batch-wide verification barrier. The runtime verifies the successful node:
 
 1. `evidence` criteria are checked against the worker's JSON envelope.
 2. A `review` criterion derives a **pinned built-in `reviewer`** child.
@@ -134,6 +140,21 @@ reason names the criterion command and the command/exit code the tester actually
 A write task must have at least one `review` or `command` criterion. The model has no tool that can
 mark a task accepted. A rejected node carries a code and reason; revise the graph within the attempt
 budget, or report the blocker.
+
+## Waiting, cancelling and scheduling
+
+`task_wait` waits on only the tasks the Orchestrator names. `until: "settled"` waits for the worker
+result; `until: "verified"` waits for the final accepted/rejected/paused state. `mode: "any"` returns
+on the first one, `mode: "all"` on the last. A timeout returns the current board instead of failing.
+
+`task_cancel` stops selected queued/running/verifying runs. Nothing is aborted automatically when a
+sibling fails: failures are data, and the Orchestrator decides whether to cancel, replan or continue.
+
+`task_graph({ mode: "auto" })` lets the runtime start ready nodes itself as dependencies are
+accepted; `mode: "model"` (the default) keeps every start explicit through `delegate`/`resume`.
+Auto mode refuses a write start whose declared `writes` overlap an active write task, and validates
+the current policy again before starting. The global concurrency is `subagentConcurrency`; background
+notifications and the inbox are described in [Settings](/reference/settings).
 
 ## Parallel writes and the mailbox
 

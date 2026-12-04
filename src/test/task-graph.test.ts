@@ -209,14 +209,29 @@ suite('Task graph reconciliation', () => {
 	test('running tasks and the replan cap stop a revision', () => {
 		const first = graphOf();
 		const running = { ...first, nodes: [{ ...first.nodes[0]!, status: 'running' as const }] };
-		const refused = reconcileTaskGraph(running, graphInput(node()), roles, 2, 2);
+		const refused = reconcileTaskGraph(running, graphInput(node({ title: 'A different task' })), roles, 2, 2);
 		assert.ok(!refused.ok);
-		assert.ok(refused.errors.some((error) => /running or being verified/.test(error)));
+		assert.ok(refused.errors.some((error) => /in-flight task cannot be redefined/.test(error)));
 
 		const capped = { ...first, replans: 6 };
 		const limited = reconcileTaskGraph(capped, graphInput(node()), roles, 2, 2);
 		assert.ok(!limited.ok);
 		assert.ok(limited.errors.some((error) => /replan limit/.test(error)));
+	});
+
+	test('an in-flight node can stay while a new pending node is added', () => {
+		const first = graphOf();
+		const running = { ...first, nodes: [{ ...first.nodes[0]!, status: 'running' as const }] };
+		const revised = reconcileTaskGraph(
+			running,
+			graphInput(node(), node({ id: 'later', title: 'Later', role: 'explorer', acceptance: [evidence()], writes: undefined })),
+			roles,
+			2,
+			2,
+		);
+		assert.ok(revised.ok, revised.ok ? '' : revised.errors.join('\n'));
+		assert.strictEqual(revised.graph.nodes[0]!.status, 'running', 'the in-flight node is preserved');
+		assert.strictEqual(revised.graph.nodes[1]!.status, 'pending', 'the new node is pending');
 	});
 
 	test('ready nodes wait for every dependency to be accepted', () => {
@@ -464,7 +479,7 @@ suite('Task graph persistence helpers', () => {
 			return undefined;
 		});
 		const labels = new Map(view.tasks.map((task) => [task.id, task.stateLabel]));
-		assert.strictEqual(labels.get('queued'), 'queued');
+		assert.strictEqual(labels.get('queued'), 'planned');
 		assert.strictEqual(labels.get('starting'), 'starting');
 		assert.strictEqual(labels.get('working'), 'working');
 		assert.strictEqual(labels.get('awaiting'), 'worker done · awaiting verification');

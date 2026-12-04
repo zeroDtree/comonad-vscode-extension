@@ -11,11 +11,98 @@ import type { Capability } from './types';
  * persistence, spawning and audit.
  */
 
-export type TaskStatus = 'pending' | 'running' | 'verifying' | 'accepted' | 'rejected' | 'paused';
+export type TaskStatus =
+	| 'pending'
+	| 'queued'
+	| 'running'
+	| 'verifying'
+	| 'accepted'
+	| 'rejected'
+	| 'paused'
+	| 'blocked'
+	| 'cancelled'
+	| 'interrupted';
 export type AcceptanceCheck = 'evidence' | 'review' | 'command';
 
-export const TASK_STATUSES: readonly TaskStatus[] = ['pending', 'running', 'verifying', 'accepted', 'rejected', 'paused'];
+export const TASK_STATUSES: readonly TaskStatus[] = [
+	'pending',
+	'queued',
+	'running',
+	'verifying',
+	'accepted',
+	'rejected',
+	'paused',
+	'blocked',
+	'cancelled',
+	'interrupted',
+];
 export const ACCEPTANCE_CHECKS: readonly AcceptanceCheck[] = ['evidence', 'review', 'command'];
+
+/** A terminal run status; the node may already be accepted/rejected. */
+export const RUN_TERMINAL: readonly TaskRunStatus[] = ['completed', 'failed', 'paused', 'cancelled', 'interrupted'];
+export type TaskRunKind = 'worker' | 'reviewer' | 'tester';
+export type TaskRunStatus = 'queued' | 'running' | 'settling' | 'completed' | 'failed' | 'paused' | 'cancelled' | 'interrupted';
+
+/** A bounded copy of the child's result, enough to settle after a crash. */
+export interface PersistedOutcome {
+	ok: boolean;
+	report: string;
+	writes: string[];
+	sessionId?: string;
+	stopped?: boolean;
+	error?: string;
+	paused?: boolean;
+	budget?: BudgetReport;
+	lastTool?: string;
+	contractError?: string;
+	observedCommands?: AgentEvidence[];
+}
+
+/** One durable execution attempt of a node, or one verifier attempt for it. */
+export interface TaskRun {
+	id: string;
+	rootSessionId: string;
+	nodeId: string;
+	kind: TaskRunKind;
+	attempt: number;
+	resume: number;
+	status: TaskRunStatus;
+	batchId?: string;
+	callId?: string;
+	childSessionId?: string;
+	criteria?: string[];
+	/** A resume segment's tighter budget; falls back to the node's budget. */
+	budget?: BudgetInput;
+	resumeReason?: 'paused' | 'interrupted';
+	seq: number;
+	createdAt: number;
+	queuedAt: number;
+	startedAt?: number;
+	finishedAt?: number;
+	lease?: { owner: string; heartbeatAt: number };
+	outcome?: PersistedOutcome;
+	error?: string;
+	cancelReason?: string;
+}
+
+/** A completion notice kept on the root session until a turn consumes it. */
+export interface RunNotification {
+	id: string;
+	at: number;
+	batchId?: string;
+	nodeId: string;
+	title: string;
+	role: string;
+	runId: string;
+	childSessionId?: string;
+	kind: 'accepted' | 'rejected' | 'paused' | 'blocked' | 'cancelled' | 'interrupted';
+	summary: string;
+	reason?: string;
+	resumable?: boolean;
+	/** Set when a notification turn claimed it; `readAt` makes delivery idempotent. */
+	claimedAt?: number;
+	readAt?: number;
+}
 
 /** The one wording for the write-task acceptance rule; the validator, tool description and prompt share it. */
 export const WRITE_TASK_CRITERION_RULE = 'A write task needs at least one review or command criterion';
@@ -75,6 +162,11 @@ export interface TaskNode extends Omit<TaskNodeInput, 'dependsOn' | 'maxAttempts
 	createdAt: number;
 	startedAt?: number;
 	finishedAt?: number;
+	/** The current worker run. */
+	runId?: string;
+	blockedBy?: { id: string; status: TaskStatus; reason: string };
+	interrupted?: { phase: 'worker' | 'verification'; at: number };
+	cancelReason?: string;
 	subagentSessionId?: string;
 	verificationSessionIds?: string[];
 	result?: TaskResult;
@@ -83,11 +175,14 @@ export interface TaskNode extends Omit<TaskNodeInput, 'dependsOn' | 'maxAttempts
 }
 
 export interface TaskGraph {
+	schema: 2;
 	version: number;
 	objective: string;
 	nodes: TaskNode[];
+	mode: 'model' | 'auto';
 	replans: number;
 	turn: number;
+	batchSeq: number;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -95,6 +190,7 @@ export interface TaskGraph {
 export interface TaskGraphInput {
 	objective: string;
 	nodes: TaskNodeInput[];
+	mode?: 'model' | 'auto';
 }
 
 /** The live-session accessor the Agent gives the orchestration tools; the only write path. */
@@ -185,14 +281,31 @@ export interface TaskBoardNode {
 	/** The current segment's clock, so the Task Graph can show how long a task has been running. */
 	startedAt?: number;
 	finishedAt?: number;
+	runId?: string;
+	queuePosition?: number;
+	blockedBy?: { id: string; status: TaskStatus; reason: string };
+}
+
+export interface TaskBoardRun {
+	id: string;
+	nodeId: string;
+	kind: TaskRunKind;
+	status: TaskRunStatus;
+	queuedAt: number;
+	startedAt?: number;
+	childSessionId?: string;
 }
 
 export interface TaskBoard {
 	objective: string;
 	counts: Record<TaskStatus, number>;
+	mode?: 'model' | 'auto';
 	nodes: TaskBoardNode[];
 	ready: string[];
 	messages?: TaskBoardMessage[];
+	runs?: TaskBoardRun[];
+	concurrency?: number;
+	unread?: number;
 }
 
 /** A task's child session as the UI lists it: the worker first, then the verifiers in start order. */
@@ -271,6 +384,8 @@ export interface TaskGraphView {
 	objective: string;
 	counts: Record<TaskStatus, number>;
 	notes: number;
+	unread: number;
+	background: number;
 	tasks: TaskGraphTaskView[];
 }
 
@@ -293,13 +408,19 @@ function taskGraphStateLabel(node: TaskBoardNode): string {
 		return node.rejection?.code ?? 'rejected';
 	}
 	if (node.status === 'pending') {
-		return 'queued';
+		return 'planned';
+	}
+	if (node.status === 'queued') {
+		return node.queuePosition ? `queued #${node.queuePosition}` : 'queued';
 	}
 	if (node.status === 'running') {
 		return node.subagentSessionId ? 'working' : 'starting';
 	}
 	if (node.status === 'verifying' && !node.verificationSessionIds?.length) {
 		return 'worker done · awaiting verification';
+	}
+	if (node.status === 'blocked' && node.blockedBy) {
+		return `blocked by ${node.blockedBy.id}`;
 	}
 	return node.status;
 }
@@ -346,6 +467,10 @@ export function taskGraphViewOf(
 		objective: board.objective,
 		counts: board.counts,
 		notes: board.messages?.length ?? 0,
+		unread: board.unread ?? 0,
+		background: (board.runs ?? []).filter(
+			(run) => run.status === 'queued' || run.status === 'running' || run.status === 'settling',
+		).length,
 		tasks,
 	};
 }
@@ -459,7 +584,11 @@ function effectiveRisk(node: TaskNodeInput, role: AgentRole): AgentRisk {
 }
 
 /** Validates one task graph and computes independent-write warnings. */
-export function checkTaskGraph(input: TaskGraphInput, roles: ReadonlyMap<string, AgentRole>): GraphCheck {
+export function checkTaskGraph(
+	input: TaskGraphInput,
+	roles: ReadonlyMap<string, AgentRole>,
+	mode: 'model' | 'auto' = input.mode ?? 'model',
+): GraphCheck {
 	const errors: string[] = [];
 	const warnings: string[] = [];
 	if (!input || typeof input !== 'object') {
@@ -612,7 +741,18 @@ export function checkTaskGraph(input: TaskGraphInput, roles: ReadonlyMap<string,
 		errors.push(`dependency cycle: ${cycle.join(' -> ')}`);
 		return { errors, warnings };
 	}
-	warnings.push(...overlapWarnings(input.nodes, rolesOf));
+	const overlap = overlapWarnings(input.nodes, rolesOf);
+	if (mode === 'auto') {
+		for (const node of input.nodes) {
+			const role = rolesOf.get(node.id);
+			if (role && effectiveRisk(node, role) === 'write' && !(node.writes?.length)) {
+				errors.push(`${node.id}: auto mode needs declared writes for every write task`);
+			}
+		}
+		errors.push(...overlap);
+	} else {
+		warnings.push(...overlap);
+	}
 	return { errors, warnings };
 }
 
@@ -765,7 +905,7 @@ function nodeOf(input: TaskNodeInput, role: AgentRole, now: number, previous?: T
 	return reset;
 }
 
-/** Applies a declarative task graph to the existing graph; refused while a node is in flight. */
+/** Applies a declarative task graph to the existing graph. In-flight nodes are frozen individually. */
 export function reconcileTaskGraph(
 	existing: TaskGraph | undefined,
 	input: TaskGraphInput,
@@ -773,18 +913,18 @@ export function reconcileTaskGraph(
 	turn: number,
 	now = Date.now(),
 ): ReconcileResult {
-	const check = checkTaskGraph(input, roles);
+	const mode =
+		input.mode === 'auto' || input.mode === 'model' ? input.mode : (existing?.mode ?? 'model');
+	const check = checkTaskGraph(input, roles, mode);
 	if (check.errors.length) {
 		return { ok: false, errors: check.errors };
-	}
-	if (existing?.nodes.some((node) => node.status === 'running' || node.status === 'verifying')) {
-		return { ok: false, errors: ['cannot revise the task graph while a task is running or being verified'] };
 	}
 	if (existing && existing.replans >= MAX_REPLANS) {
 		return { ok: false, errors: [`the task graph has reached its ${MAX_REPLANS}-replan limit`] };
 	}
 	const previous = new Map((existing?.nodes ?? []).map((node) => [node.id, node]));
 	const nodes: TaskNode[] = [];
+	const kept = new Set<string>();
 	for (const raw of input.nodes) {
 		const node = normalizeInput(raw);
 		const role = roles.get(node.role)!;
@@ -793,8 +933,19 @@ export function reconcileTaskGraph(
 			nodes.push(nodeOf(node, role, now));
 			continue;
 		}
+		kept.add(node.id);
 		const candidate = nodeOf(node, role, now, before);
 		const changed = definition(candidate, candidate.risk) !== definition(before, before.risk);
+		if (before.status === 'queued' || before.status === 'running' || before.status === 'verifying') {
+			if (changed) {
+				return {
+					ok: false,
+					errors: [`${node.id}: an in-flight task cannot be redefined; wait for it or add a new node id`],
+				};
+			}
+			nodes.push(before);
+			continue;
+		}
 		if (before.status === 'accepted') {
 			if (changed) {
 				return { ok: false, errors: [`${node.id}: an accepted task cannot be redefined; add a new node instead`] };
@@ -802,14 +953,21 @@ export function reconcileTaskGraph(
 			nodes.push(before);
 			continue;
 		}
-		if (before.status === 'rejected' || before.status === 'paused') {
+		if (before.status === 'rejected' || before.status === 'paused' || before.status === 'blocked' || before.status === 'cancelled' || before.status === 'interrupted') {
 			if (!changed) {
 				nodes.push(before);
 				continue;
 			}
-			// A materially changed definition is new work under the same id: give it its full resume
-			// budget again, but keep attempts, which are the node's real cost record.
 			candidate.resumes = 0;
+			candidate.rejection = undefined;
+			candidate.interrupted = undefined;
+			candidate.cancelReason = undefined;
+			candidate.blockedBy = undefined;
+			candidate.runId = undefined;
+			candidate.subagentSessionId = undefined;
+			candidate.verificationSessionIds = [];
+			candidate.result = undefined;
+			candidate.verification = undefined;
 			if (candidate.attempts >= candidate.maxAttempts) {
 				const advice =
 					candidate.attempts >= MAX_ATTEMPTS ? 'add a new node id' : 'raise maxAttempts or add a new node id';
@@ -823,12 +981,24 @@ export function reconcileTaskGraph(
 		// pending: update the definition but keep the attempt and resume history.
 		nodes.push(candidate);
 	}
+	// An in-flight node cannot silently disappear from a revision.
+	for (const before of previous.values()) {
+		if (
+			!kept.has(before.id) &&
+			(before.status === 'queued' || before.status === 'running' || before.status === 'verifying')
+		) {
+			return { ok: false, errors: [`${before.id}: an in-flight task cannot be removed`] };
+		}
+	}
 	const graph: TaskGraph = {
+		schema: 2,
 		version: (existing?.version ?? 0) + 1,
 		objective: input.objective,
 		nodes,
+		mode,
 		replans: existing ? existing.replans + 1 : 0,
 		turn,
+		batchSeq: existing?.batchSeq ?? 0,
 		createdAt: existing?.createdAt ?? now,
 		updatedAt: now,
 	};
@@ -841,6 +1011,31 @@ export function readyNodes(graph: TaskGraph): TaskNode[] {
 	return graph.nodes.filter(
 		(node) => node.status === 'pending' && node.dependsOn.every((id) => status.get(id) === 'accepted'),
 	);
+}
+
+/** Pending nodes that can never start because a dependency ended badly. */
+export function blockedBy(graph: TaskGraph, node: TaskNode): { id: string; status: TaskStatus; reason: string } | undefined {
+	const status = new Map(graph.nodes.map((candidate) => [candidate.id, candidate]));
+	for (const id of node.dependsOn) {
+		const dependency = status.get(id);
+		if (!dependency) {
+			continue;
+		}
+		const bad =
+			dependency.status === 'rejected' ||
+			dependency.status === 'cancelled' ||
+			dependency.status === 'interrupted' ||
+			dependency.status === 'blocked';
+		if (!bad) {
+			continue;
+		}
+		const reason =
+			dependency.rejection?.reason ??
+			dependency.cancelReason ??
+			(dependency.status === 'interrupted' ? 'dependency was interrupted' : `dependency is ${dependency.status}`);
+		return { id, status: dependency.status, reason };
+	}
+	return undefined;
 }
 
 /**
@@ -941,16 +1136,32 @@ export function satisfiesAcceptance(node: TaskNode): { accepted: boolean; reason
 }
 
 export function taskCounts(graph: TaskGraph): Record<TaskStatus, number> {
-	const counts: Record<TaskStatus, number> = { pending: 0, running: 0, verifying: 0, accepted: 0, rejected: 0, paused: 0 };
+	const counts: Record<TaskStatus, number> = {
+		pending: 0,
+		queued: 0,
+		running: 0,
+		verifying: 0,
+		accepted: 0,
+		rejected: 0,
+		paused: 0,
+		blocked: 0,
+		cancelled: 0,
+		interrupted: 0,
+	};
 	for (const node of graph.nodes) {
 		counts[node.status] += 1;
 	}
 	return counts;
 }
 
-export function boardOf(graph: TaskGraph, messages?: readonly TaskBoardMessage[]): TaskBoard {
+export function boardOf(
+	graph: TaskGraph,
+	messages?: readonly TaskBoardMessage[],
+	extras: { runs?: TaskBoardRun[]; concurrency?: number; unread?: number } = {},
+): TaskBoard {
 	return {
 		objective: graph.objective,
+		mode: graph.mode,
 		counts: taskCounts(graph),
 		nodes: graph.nodes.map((node) => ({
 			id: node.id,
@@ -960,6 +1171,8 @@ export function boardOf(graph: TaskGraph, messages?: readonly TaskBoardMessage[]
 			risk: node.risk,
 			dependsOn: [...node.dependsOn],
 			writes: [...(node.writes ?? [])],
+			...(node.runId ? { runId: node.runId } : {}),
+			...(node.blockedBy ? { blockedBy: { ...node.blockedBy } } : {}),
 			...(node.subagentSessionId ? { subagentSessionId: node.subagentSessionId } : {}),
 			...(node.verificationSessionIds?.length ? { verificationSessionIds: [...node.verificationSessionIds] } : {}),
 			...(node.rejection ? { rejection: node.rejection } : {}),
@@ -968,21 +1181,52 @@ export function boardOf(graph: TaskGraph, messages?: readonly TaskBoardMessage[]
 		})),
 		ready: readyNodes(graph).map((node) => node.id),
 		...(messages?.length ? { messages: messages.map((message) => ({ ...message })) } : {}),
+		...(extras.runs?.length ? { runs: extras.runs.map((run) => ({ ...run })) } : {}),
+		...(extras.concurrency !== undefined ? { concurrency: extras.concurrency } : {}),
+		...(extras.unread !== undefined ? { unread: extras.unread } : {}),
 	};
 }
 
 export function formatBoard(board: TaskBoard): string {
 	const counts = board.counts;
 	const total = TASK_STATUSES.reduce((sum, status) => sum + counts[status], 0);
-	const head = `${counts.accepted}/${total} accepted · ${counts.running} running · ${counts.verifying} verifying · ${counts.paused} paused · ${counts.rejected} rejected · ${counts.pending} pending`;
+	const head = [
+		`${counts.accepted}/${total} accepted`,
+		`${counts.running} running`,
+		`${counts.verifying} verifying`,
+		`${counts.queued} queued`,
+		`${counts.paused} paused`,
+		`${counts.blocked} blocked`,
+		`${counts.rejected} rejected`,
+		`${counts.cancelled} cancelled`,
+		`${counts.interrupted} interrupted`,
+		`${counts.pending} pending`,
+	].join(' · ');
 	const lines = [`Goal: ${board.objective}`, head];
+	if (board.mode) {
+		lines.push(`Scheduler: ${board.mode}${board.concurrency !== undefined ? `, concurrency ${board.concurrency}` : ''}`);
+	}
 	for (const node of board.nodes) {
-		const suffix = node.rejection ? ` — ${node.rejection.code}: ${node.rejection.reason}` : '';
+		const suffix = node.rejection
+			? ` — ${node.rejection.code}: ${node.rejection.reason}`
+			: node.blockedBy
+				? ` — blocked by ${node.blockedBy.id} (${node.blockedBy.status})`
+				: '';
 		const writes = node.writes.length ? ` [${node.writes.join(', ')}]` : '';
-		lines.push(`- [${node.status}] ${node.id} (${node.role}, ${node.risk})${writes}${suffix}`);
+		const run = node.runId ? ` run=${node.runId}` : '';
+		lines.push(`- [${node.status}] ${node.id} (${node.role}, ${node.risk})${writes}${run}${suffix}`);
 	}
 	if (board.ready.length) {
 		lines.push(`Ready: ${board.ready.join(', ')}`);
+	}
+	if (board.runs?.length) {
+		lines.push('Runs:');
+		for (const run of board.runs) {
+			lines.push(`- ${run.id} ${run.kind} ${run.nodeId}: ${run.status}`);
+		}
+	}
+	if (board.unread) {
+		lines.push(`Unread task notifications: ${board.unread}`);
 	}
 	if (board.messages?.length) {
 		lines.push('Recent messages:');
@@ -1058,6 +1302,25 @@ export function sanitizeTaskGraph(value: unknown): TaskGraph | undefined {
 			createdAt: integer(node.createdAt, 0, Number.MAX_SAFE_INTEGER, 0),
 			...(typeof node.startedAt === 'number' ? { startedAt: node.startedAt } : {}),
 			...(typeof node.finishedAt === 'number' ? { finishedAt: node.finishedAt } : {}),
+			...(typeof node.runId === 'string' ? { runId: clean(node.runId, 200) } : {}),
+			...(typeof node.cancelReason === 'string' ? { cancelReason: clean(node.cancelReason, 500) } : {}),
+			...(node.blockedBy && typeof node.blockedBy === 'object'
+				? {
+						blockedBy: {
+							id: clean((node.blockedBy as Record<string, unknown>).id, 64),
+							status: ((node.blockedBy as Record<string, unknown>).status ?? 'rejected') as TaskStatus,
+							reason: clean((node.blockedBy as Record<string, unknown>).reason, 500),
+						},
+					}
+				: {}),
+			...(node.interrupted && typeof node.interrupted === 'object'
+				? {
+						interrupted: {
+							phase: (node.interrupted as Record<string, unknown>).phase === 'verification' ? 'verification' : 'worker',
+							at: integer((node.interrupted as Record<string, unknown>).at, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+						},
+					}
+				: {}),
 			...(typeof node.subagentSessionId === 'string' ? { subagentSessionId: clean(node.subagentSessionId, 200) } : {}),
 			...(Array.isArray(node.verificationSessionIds)
 				? { verificationSessionIds: stringList(node.verificationSessionIds, 200, 8) }
@@ -1080,11 +1343,14 @@ export function sanitizeTaskGraph(value: unknown): TaskGraph | undefined {
 		return undefined;
 	}
 	return {
+		schema: 2,
 		version: integer(raw.version, 1, Number.MAX_SAFE_INTEGER, 1),
 		objective,
 		nodes,
+		mode: raw.mode === 'auto' ? 'auto' : 'model',
 		replans: integer(raw.replans, 0, MAX_REPLANS, 0),
 		turn: integer(raw.turn, 0, Number.MAX_SAFE_INTEGER, 0),
+		batchSeq: integer(raw.batchSeq, 0, Number.MAX_SAFE_INTEGER, 0),
 		createdAt: integer(raw.createdAt, 0, Number.MAX_SAFE_INTEGER, 0),
 		updatedAt: integer(raw.updatedAt, 0, Number.MAX_SAFE_INTEGER, 0),
 	};
