@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.0] — 2026-12-04
+
+event system
+
 ## [0.5.0] — 2026-12-03
 
 skill system
