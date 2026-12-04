@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { imageParts } from './attachments';
-import type { AttachmentPart, ImagePart, Message, ReferenceRequest, ReferenceSpan, TurnNote } from './types';
+import type { AttachmentPart, ImagePart, Message, PromptNotice, ReferenceRequest, ReferenceSpan, TurnNote } from './types';
 
 /**
  * The transcript is a wire format (one message per model step); the UI's unit is a **turn**: one
@@ -44,6 +44,8 @@ export interface Turn {
 	/** The prompt was written by the runtime (a background-task update), not by the user. */
 	synthetic?: true;
 	origin?: 'user' | 'runtime';
+	/** What a runtime notice draws instead of its text: a folded card of the tasks that settled. */
+	notice?: PromptNotice;
 	/**
 	 * The pills in `prompt`: each inline reference notation with the pick it stands for. This is what
 	 * a redrawn prompt paints as chips, and what tells prose from a pick after a reload.
@@ -132,6 +134,7 @@ export function turnsOf(transcript: Message[], first = 0, notes: readonly TurnNo
 				promptAttachments: message.attachments,
 				...(message.synthetic ? { synthetic: true } : {}),
 				...(message.origin ? { origin: message.origin } : {}),
+				...(message.notice ? { notice: message.notice } : {}),
 				promptSpans: message.referenceSpans,
 				steps: [],
 				at: index + 1,

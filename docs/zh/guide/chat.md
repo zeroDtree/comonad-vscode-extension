@@ -78,7 +78,9 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
 - **Task Graph** 在聊天有任务图时显示为模型选择器旁的胶囊：accepted/总数加一个状态圆点。点击打开
   Agent Map 风格的 **Task Graph** 弹窗——聊天/编排器作为根卡片，每个任务一张卡片，显示状态（被拒绝的
   任务直接显示 rejection code，如 `stopped`）、耗时和 token 总量；每个 worker/verifier 子会话是一枚
-  带各自耗时与 token 的 chip。点击 chip 打开对应的只读子会话，**← Back** 回到任务图。胶囊与弹窗都随
+  带各自耗时与 token 的 chip。点击 chip 打开对应的只读子会话，**← Back** 回到任务图。每个 live 卡片都带
+  **Stop**，头部带 **Stop all (n)**，被中断的卡片带 **Resume**；delegation 卡片与子会话 overlay 上也有
+  Stop。用户 Stop 是中断：transcript 与已写文件保留，Resume 继续同一子会话。胶囊与弹窗都随
   `orchestrator/changed` 实时更新。
 - `write_plan` 调用渲染一张 **Plan ready** 卡片；`edit_plan` 调用渲染 **Plan updated** 卡片。两者都带
   **Preview** 与 **Build plan**。Build plan 把聊天切到 Edit 或 Execute，归档研究任务图并发送

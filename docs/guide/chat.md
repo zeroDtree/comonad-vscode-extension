@@ -97,6 +97,9 @@ its shape.
   as the root card, one card per task with its state (a rejected node names the rejection code, e.g.
   `stopped`), duration and token total, and a chip for every worker/verifier child with its own
   duration and tokens. A child chip opens that read-only session; **← Back** returns to the map.
+  Every live card carries **Stop**, the header carries **Stop all (n)**, and an interrupted card
+  carries **Resume**; the same Stop sits on a delegation card and in the child overlay. A user stop
+  interrupts: the transcript and its writes stay, and Resume continues the same session.
   The pill and the map follow `orchestrator/changed` while the turn runs.
 - A `write_plan` call renders a **Plan ready** card; an `edit_plan` call renders a **Plan updated**
   card. Both carry **Preview** and **Build plan**. Build plan switches the chat to Edit or

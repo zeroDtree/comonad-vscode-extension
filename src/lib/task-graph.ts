@@ -169,7 +169,7 @@ export interface TaskNode extends Omit<TaskNodeInput, 'dependsOn' | 'maxAttempts
 	/** The current worker run. */
 	runId?: string;
 	blockedBy?: { id: string; status: TaskStatus; reason: string };
-	interrupted?: { phase: 'worker' | 'verification'; at: number };
+	interrupted?: { phase: 'worker' | 'verification'; at: number; reason?: string };
 	cancelReason?: string;
 	subagentSessionId?: string;
 	verificationSessionIds?: string[];
@@ -288,6 +288,10 @@ export interface TaskBoardNode {
 	runId?: string;
 	queuePosition?: number;
 	blockedBy?: { id: string; status: TaskStatus; reason: string };
+	/** Why the task stopped; a user Stop names itself, a host restart leaves it blank. */
+	interrupted?: { phase: 'worker' | 'verification'; at: number; reason?: string };
+	/** A paused or interrupted task with resumes left; the card offers Resume for it. */
+	resumable?: boolean;
 }
 
 export interface TaskBoardRun {
@@ -374,6 +378,9 @@ export interface TaskGraphTaskView {
 	status: TaskStatus;
 	stateLabel: string;
 	rejection?: TaskRejection;
+	interrupted?: { phase: 'worker' | 'verification'; at: number; reason?: string };
+	/** The card offers Resume only while the node still has resumes left. */
+	resumable?: boolean;
 	dependsOn: string[];
 	writes: string[];
 	startedAt?: number;
@@ -426,6 +433,10 @@ function taskGraphStateLabel(node: TaskBoardNode): string {
 	if (node.status === 'blocked' && node.blockedBy) {
 		return `blocked by ${node.blockedBy.id}`;
 	}
+	if (node.status === 'interrupted') {
+		// The user's Stop and a host restart both land here; "stopped" is the one word for both.
+		return 'stopped';
+	}
 	return node.status;
 }
 
@@ -459,6 +470,8 @@ export function taskGraphViewOf(
 			status: node.status,
 			stateLabel: taskGraphStateLabel(node),
 			...(node.rejection ? { rejection: node.rejection } : {}),
+			...(node.interrupted ? { interrupted: { ...node.interrupted } } : {}),
+			...(node.resumable !== undefined ? { resumable: node.resumable } : {}),
 			dependsOn: [...node.dependsOn],
 			writes: [...(node.writes ?? [])],
 			...(node.startedAt !== undefined ? { startedAt: node.startedAt } : {}),
@@ -1180,6 +1193,11 @@ export function boardOf(
 			...(node.subagentSessionId ? { subagentSessionId: node.subagentSessionId } : {}),
 			...(node.verificationSessionIds?.length ? { verificationSessionIds: [...node.verificationSessionIds] } : {}),
 			...(node.rejection ? { rejection: node.rejection } : {}),
+			...(node.interrupted ? { interrupted: { ...node.interrupted } } : {}),
+			// Only the two states a user may resume answer the question; a spent budget says no.
+			...((node.status === 'paused' || node.status === 'interrupted')
+				? { resumable: node.resumes < node.maxResumes }
+				: {}),
 			...(node.startedAt !== undefined ? { startedAt: node.startedAt } : {}),
 			...(node.finishedAt !== undefined ? { finishedAt: node.finishedAt } : {}),
 		})),
@@ -1215,7 +1233,9 @@ export function formatBoard(board: TaskBoard): string {
 			? ` — ${node.rejection.code}: ${node.rejection.reason}`
 			: node.blockedBy
 				? ` — blocked by ${node.blockedBy.id} (${node.blockedBy.status})`
-				: '';
+				: node.interrupted?.reason
+					? ` — ${node.interrupted.reason}`
+					: '';
 		const writes = node.writes.length ? ` [${node.writes.join(', ')}]` : '';
 		const run = node.runId ? ` run=${node.runId}` : '';
 		lines.push(`- [${node.status}] ${node.id} (${node.role}, ${node.risk})${writes}${run}${suffix}`);
@@ -1322,6 +1342,9 @@ export function sanitizeTaskGraph(value: unknown): TaskGraph | undefined {
 						interrupted: {
 							phase: (node.interrupted as Record<string, unknown>).phase === 'verification' ? 'verification' : 'worker',
 							at: integer((node.interrupted as Record<string, unknown>).at, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+							...((node.interrupted as Record<string, unknown>).reason
+								? { reason: clean((node.interrupted as Record<string, unknown>).reason, 500) }
+								: {}),
 						},
 					}
 				: {}),

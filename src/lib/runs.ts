@@ -15,7 +15,7 @@ import {
 	type TaskRunStatus,
 	type TaskStatus,
 } from './task-graph';
-import type { AgentSpawnOutcome } from './types';
+import type { AgentSpawnOutcome, PromptNotice } from './types';
 
 /** Pure helpers shared by the Runs service and its tests. Nothing here touches a session or a model. */
 
@@ -56,6 +56,14 @@ export function isTerminalRun(status: TaskRunStatus): boolean {
 export function isActiveRun(status: TaskRunStatus): boolean {
 	return status === 'queued' || status === 'running' || status === 'settling';
 }
+
+/** A task with work in flight: what a user Stop may interrupt and what `cancel all` targets. */
+export function isActiveTask(status: TaskStatus): boolean {
+	return status === 'queued' || status === 'running' || status === 'verifying';
+}
+
+/** The reason a user Stop writes on the node and its run; the board and the prompt both read it. */
+export const STOPPED_BY_USER = 'stopped by the user';
 
 /** `until:settled` is satisfied by a terminal worker run; `verified` by a terminal node. */
 export function settled(node: TaskNode | undefined, runs: readonly TaskRun[], until: 'settled' | 'verified'): boolean {
@@ -236,6 +244,38 @@ export function noticeDigest(items: readonly RunNotification[], budget = MAX_NOT
 		used += line.length;
 	}
 	return lines;
+}
+
+/** How many items a notice card carries before it folds the rest into `more`. */
+export const NOTICE_CARD_ITEMS = 20;
+
+/**
+ * The same facts as `noticeDigest`, structured for the card the chat draws. The digest stays the
+ * model's copy: this is only what the reader sees, so a long inbox folds instead of flooding the
+ * transcript with a screen of text nobody reads.
+ */
+export function noticeCard(items: readonly RunNotification[], title = 'Task update'): PromptNotice {
+	const counts: Record<string, number> = {};
+	for (const item of items) {
+		counts[item.kind] = (counts[item.kind] ?? 0) + 1;
+	}
+	const kept = items.slice(0, NOTICE_CARD_ITEMS);
+	return {
+		title,
+		counts,
+		items: kept.map((item) => {
+			const detail = item.summary || item.reason || '';
+			return {
+				id: item.nodeId,
+				role: item.role,
+				title: item.title,
+				kind: item.kind,
+				...(detail ? { detail } : {}),
+				...(item.resumable ? { resumable: true } : {}),
+			};
+		}),
+		...(items.length > kept.length ? { more: items.length - kept.length } : {}),
+	};
 }
 
 /**

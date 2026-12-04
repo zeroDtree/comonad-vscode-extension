@@ -6,6 +6,7 @@ import { createTestKernel, useFakeModel } from './harness';
 import { BUILTIN_ROLES } from '../lib/agents';
 import { COMONAD_BLOCK } from '../lib/blocks';
 import { clampResumeBudget } from '../lib/budget';
+import { STOPPED_BY_USER } from '../lib/runs';
 import { reconcileTaskGraph, taskChildrenOf, type TaskBoard } from '../lib/task-graph';
 import { fsTools } from '../tools/fs';
 import { messageTools } from '../tools/message';
@@ -831,6 +832,280 @@ suite('Orchestrator task loop', () => {
 		}
 	});
 
+	test('a user stop interrupts a live worker and resume finishes it in the same child session', async () => {
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 2 } });
+		let startedA!: () => void;
+		const aStarted = new Promise<void>((resolve) => {
+			startedA = resolve;
+		});
+		let aCalls = 0;
+		try {
+			useFakeModel(kernel, {
+				name: 'user-stop',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const prompt = request.messages.find((message) => message.role === 'user')?.content ?? '';
+						const task = prompt.includes('# Task a') ? 'a' : 'b';
+						if (task === 'a') {
+							aCalls += 1;
+							if (aCalls === 1) {
+								startedA();
+								// The user's Stop aborts the model request; the fake model settles it like a provider.
+								await new Promise<void>((_resolve, reject) => {
+									if (request.signal.aborted) {
+										reject(new Error('stopped'));
+										return;
+									}
+									request.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+								});
+							}
+						}
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role !== 'tool') {
+							return reply('', [
+								{ id: `write-${task}`, name: 'write_file', arguments: JSON.stringify({ path: `${task}.txt`, content: `${task}\n` }) },
+							]);
+						}
+						return reply(
+							JSON.stringify({
+								status: 'ok',
+								summary: `${task} written`,
+								evidence: [{ kind: 'file', path: `${task}.txt` }],
+								acceptance: [{ id: 'a1', met: true }],
+							}),
+						);
+					}
+					if (system.includes('You are the reviewer subagent of Comonad')) {
+						return reply(JSON.stringify({ verdict: 'pass', summary: 'exists', evidence: [{ kind: 'note', text: 'checked' }], acceptance: [{ id: 'a1', met: true }] }));
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							graphCall([
+								{ id: 'a', title: 'A', role: 'coder', objective: 'Create a.txt.', writes: ['a.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+								{ id: 'b', title: 'B', role: 'coder', objective: 'Create b.txt.', writes: ['b.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+							]),
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [delegateCall(['a', 'b'])]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'stop one', surface: 'test' });
+
+			await aStarted;
+			const rootId = kernel.ctx.sessions.active()!.id;
+			const childId = kernel.ctx.sessions.require(rootId).taskGraph!.nodes.find((node) => node.id === 'a')!.subagentSessionId;
+			assert.ok(childId, 'the worker session is attached while the task runs');
+
+			// An empty list means no task; only `undefined` means every live one.
+			assert.deepStrictEqual(await kernel.ctx.runs.stop(rootId, []), []);
+			assert.strictEqual(
+				kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes.find((node) => node.id === 'a')?.status,
+				'running',
+				'an empty stop list changes nothing',
+			);
+
+			const stopped = await kernel.ctx.runs.stop(rootId, ['a']);
+			assert.strictEqual(stopped.length, 1);
+
+			const afterStop = kernel.ctx.sessions.require(rootId);
+			const nodeA = afterStop.taskGraph!.nodes.find((node) => node.id === 'a')!;
+			assert.strictEqual(nodeA.status, 'interrupted');
+			assert.strictEqual(nodeA.interrupted?.phase, 'worker');
+			assert.strictEqual(nodeA.interrupted?.reason, STOPPED_BY_USER);
+			const runsA = Object.values(afterStop.runs ?? {})
+				.filter((run) => run.nodeId === 'a')
+				.sort((left, right) => left.createdAt - right.createdAt);
+			assert.strictEqual(runsA.at(-1)?.status, 'interrupted');
+			// The abort unwinds the child turn asynchronously; the state is already durable.
+			const childDeadline = Date.now() + 3000;
+			while (Date.now() < childDeadline && !kernel.ctx.sessions.get(childId)?.subagentDone) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			const child = kernel.ctx.sessions.require(childId);
+			assert.strictEqual(child.subagentDone, true, 'the child transcript is settled, not discarded');
+			assert.ok(child.transcript.length > 0);
+			assert.ok(
+				!afterStop.inbox?.some((item) => item.nodeId === 'a' && item.kind === 'interrupted'),
+				'a user stop does not wake the Orchestrator',
+			);
+
+			// The sibling keeps its own lifecycle: a user stop is never a batch-wide abort.
+			const statusOf = (id: string): string | undefined =>
+				kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes.find((node) => node.id === id)?.status;
+			const deadline = Date.now() + 3000;
+			while (Date.now() < deadline && statusOf('b') !== 'accepted') {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(statusOf('b'), 'accepted');
+			assert.strictEqual(statusOf('a'), 'interrupted');
+
+			// Resume continues the same child session; stopping is not an attempt.
+			await kernel.ctx.runs.resumeTask(rootId, 'a');
+			const resumedBy = Date.now() + 3000;
+			while (Date.now() < resumedBy && statusOf('a') !== 'accepted') {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(statusOf('a'), 'accepted');
+			const nodeAfter = kernel.ctx.sessions.require(rootId).taskGraph!.nodes.find((node) => node.id === 'a')!;
+			assert.strictEqual(nodeAfter.attempts, 1, 'a stop and its resume spend no attempt');
+			assert.strictEqual(nodeAfter.resumes, 1);
+			assert.strictEqual(nodeAfter.subagentSessionId, childId, 'the resume continues the child it stopped');
+			// The aborted turn never saw a reply, so the resumed segment asks for the write and then
+			// for the report: three requests in total, all in the same child session.
+			assert.strictEqual(aCalls, 3);
+			assert.strictEqual(readFileSync(join(kernel.host.workspace(), 'a.txt'), 'utf8'), 'a\n');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('stop without a list interrupts every live task', async () => {
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 2 } });
+		let started = 0;
+		let both!: () => void;
+		const startedBoth = new Promise<void>((resolve) => {
+			both = resolve;
+		});
+		try {
+			useFakeModel(kernel, {
+				name: 'stop-all',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						started += 1;
+						if (started === 2) {
+							both();
+						}
+						await new Promise<void>((_resolve, reject) => {
+							if (request.signal.aborted) {
+								reject(new Error('stopped'));
+								return;
+							}
+							request.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+						});
+						return reply('never reached');
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							graphCall([
+								{ id: 'a', title: 'A', role: 'coder', objective: 'Create a.txt.', writes: ['a.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+								{ id: 'b', title: 'B', role: 'coder', objective: 'Create b.txt.', writes: ['b.txt'], acceptance: [{ id: 'a1', description: 'exists', check: 'review' }] },
+							]),
+						]);
+					}
+					if (last === 'task_graph') {
+						return reply('', [delegateCall(['a', 'b'])]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'stop all', surface: 'test' });
+
+			await startedBoth;
+			const rootId = kernel.ctx.sessions.active()!.id;
+			const stopped = await kernel.ctx.runs.stop(rootId);
+			assert.strictEqual(stopped.length, 2);
+			const statuses = kernel.ctx.sessions
+				.require(rootId)
+				.taskGraph!.nodes.map((node) => node.status)
+				.sort();
+			assert.deepStrictEqual(statuses, ['interrupted', 'interrupted']);
+			assert.ok(
+				kernel.ctx.sessions
+					.require(rootId)
+					.taskGraph!.nodes.every((node) => node.interrupted?.reason === STOPPED_BY_USER),
+				'every stopped node says why',
+			);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('stop and cancel-all leave work that is not live alone', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		try {
+			useFakeModel(kernel, {
+				name: 'paused-target',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the coder subagent of Comonad')) {
+						const last = request.messages[request.messages.length - 1];
+						if (last?.role === 'tool') {
+							return reply(
+								JSON.stringify({
+									status: 'ok',
+									summary: 'wrote one file',
+									evidence: [{ kind: 'file', path: 'one.txt' }],
+									acceptance: [{ id: 'a1', met: true }],
+								}),
+							);
+						}
+						// Two calls with a one-call tool budget: the second is denied and the task pauses.
+						return reply('', [
+							{ id: 'one', name: 'write_file', arguments: JSON.stringify({ path: 'one.txt', content: 'one\n' }) },
+							{ id: 'two', name: 'write_file', arguments: JSON.stringify({ path: 'two.txt', content: 'two\n' }) },
+						]);
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [
+							{
+								id: 'plan-paused',
+								name: 'task_graph',
+								arguments: JSON.stringify({
+									objective: 'pause one task',
+									mode: 'auto',
+									nodes: [
+										{
+											id: 'code',
+											title: 'Paused task',
+											role: 'coder',
+											objective: 'Write two files.',
+											writes: ['one.txt', 'two.txt'],
+											budget: { tools: 1 },
+											acceptance: [{ id: 'a1', description: 'one.txt exists', check: 'review' }],
+										},
+									],
+								}),
+							},
+						]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'pause it', surface: 'test' });
+			const rootId = kernel.ctx.sessions.active()!.id;
+
+			const paused = Date.now() + 3000;
+			while (Date.now() < paused && kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes[0]?.status !== 'paused') {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes[0]?.status, 'paused');
+
+			assert.deepStrictEqual(await kernel.ctx.runs.stop(rootId), [], 'only live tasks are stoppable');
+			assert.deepStrictEqual(await kernel.ctx.runs.stop(rootId, ['code']), []);
+			assert.strictEqual(kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes[0]?.status, 'paused');
+
+			// `cancel all` is documented as cancelling active runs; a paused task is not one.
+			await kernel.ctx.runs.cancel(rootId, undefined, 'tidy up');
+			assert.strictEqual(kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes[0]?.status, 'paused');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('a settled background run wakes a notification turn', async () => {
 		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
 		let release!: () => void;
@@ -905,6 +1180,14 @@ suite('Orchestrator task loop', () => {
 				'runtime',
 				'the update is marked as a runtime event',
 			);
+			// The model's copy is unchanged, and the card the chat draws rides the same message.
+			const woke = kernel.ctx.sessions.active()!.transcript.find((message) => message.synthetic === true)!;
+			assert.ok(woke.content.startsWith('[automated runtime event] Background task update.'), 'the wake text is still the model prompt');
+			assert.strictEqual(woke.notice?.title, 'Task update', 'the notice carries a card');
+			assert.deepStrictEqual(woke.notice?.counts, { accepted: 1 }, 'the head counts what settled');
+			assert.strictEqual(woke.notice?.items[0]?.id, 'notify', 'the card names the task');
+			assert.strictEqual(woke.notice?.items[0]?.kind, 'accepted', 'and how it settled');
+			assert.ok(woke.notice?.items[0]?.detail?.includes('exists'), 'and what the verifier said about it');
 			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
 			assert.strictEqual(readFileSync(join(workspace, 'notify.txt'), 'utf8'), 'notify\n');
 		} finally {

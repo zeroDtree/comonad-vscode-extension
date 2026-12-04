@@ -136,6 +136,8 @@ export type {
 	Message,
 	ModelInfo,
 	Pricing,
+	PromptNotice,
+	PromptNoticeItem,
 	ProviderStreamEvent,
 	ReasoningEffort,
 	ReferenceRequest,

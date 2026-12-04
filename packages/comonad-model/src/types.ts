@@ -215,6 +215,35 @@ export interface SwipeInfo {
 	extra?: { gen_id?: number; api?: string; model?: string };
 }
 
+/** One line of a runtime notice: a worker that settled, and what it did. */
+export interface PromptNoticeItem {
+	/** The task id, as the board shows it. */
+	id: string;
+	/** The role that ran it (`explorer`, `tester`, …). */
+	role: string;
+	/** The task title. */
+	title: string;
+	/** How it settled: accepted / rejected / paused / blocked / cancelled / interrupted. */
+	kind: string;
+	/** The worker's summary, or the reason when there is no summary. */
+	detail?: string;
+	/** A paused task the orchestrator can resume. */
+	resumable?: boolean;
+}
+
+/**
+ * A runtime-authored prompt's card: the same facts its text carries, structured, so a redraw can
+ * fold a long wake-up notice into a head the reader can ignore. It is never sent to the model.
+ */
+export interface PromptNotice {
+	title: string;
+	/** `kind` → how many tasks settled that way, in first-seen order. */
+	counts: Record<string, number>;
+	items: PromptNoticeItem[];
+	/** Items the card left out, when the inbox is longer than one card should carry. */
+	more?: number;
+}
+
 export interface Message {
 	role: 'system' | 'user' | 'assistant' | 'tool';
 	content: string;
@@ -240,6 +269,8 @@ export interface Message {
 	synthetic?: true;
 	/** Who authored a prompt: the user, or the runtime. Older messages default to `user`. */
 	origin?: 'user' | 'runtime';
+	/** What a runtime-authored prompt should draw instead of a wall of text: its card. */
+	notice?: PromptNotice;
 	/**
 	 * Every variant of this reply: `content` is the active one, so the wire format and the scan read
 	 * the same text the reader sees. Absent until something is swiped.

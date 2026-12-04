@@ -189,7 +189,9 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
   计数，但保留 attempts。
 - 活跃子级由 `subagentConcurrency` 限制（默认 4，跨聊天）；额外 run 持久化排队，并按聊天 round-robin
   公平调度。任务图默认最多 32 个节点、6 次重规划、每节点 2 次尝试。所有委派都是 durable 后台任务：
-  Stop 主 turn 不会取消；`Stop All Subagents` 或 `task_cancel` 才会结束。
+  Stop 主 turn 不会取消；Task Graph 卡片与 delegation 卡片上的 **Stop** 中断单个任务，头部
+  **Stop all** 与 `Stop All Subagents` 中断全部 live 任务；被中断的任务可在原会话里 **Resume**。
+  `task_cancel` 是 Orchestrator 的丢弃语义。
 
 详见[编排](/zh/guide/orchestration)。
 

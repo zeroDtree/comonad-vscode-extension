@@ -361,7 +361,9 @@ button.chat.is-active {
 	font-size: 11px;
 }
 
-#task-graph-close {
+#task-graph-close,
+#task-graph-stop,
+#subagent-stop {
 	flex: none;
 }
 
@@ -444,6 +446,30 @@ button.chat.is-active {
 	font-size: 10px;
 }
 
+/* A card's Stop and Resume: small enough that the title keeps the row. */
+.tg-stop {
+	flex: none;
+	padding: 1px 7px;
+	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.4));
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: 10.5px;
+	line-height: 1.5;
+	cursor: pointer;
+}
+
+.tg-stop:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+.tg-resume {
+	color: var(--vscode-textLink-foreground, #3794ff);
+	border-color: color-mix(in srgb, var(--vscode-textLink-foreground, #3794ff) 45%, transparent);
+}
+
 .tg-task-meta {
 	display: flex;
 	flex-wrap: wrap;
@@ -461,6 +487,10 @@ button.chat.is-active {
 
 .tg-state.rejected {
 	color: var(--vscode-errorForeground);
+}
+
+.tg-state.interrupted {
+	color: var(--vscode-charts-yellow, #d29922);
 }
 
 .tg-state.running,
@@ -566,7 +596,8 @@ button.chat.is-active {
 	opacity: 1;
 }
 
-.tg-dot.paused {
+.tg-dot.paused,
+.tg-dot.interrupted {
 	background: var(--vscode-charts-yellow, #d29922);
 	opacity: 1;
 }
@@ -707,6 +738,267 @@ button.chat.is-active {
 
 .msg.user.synthetic .bubble {
 	border-style: dashed;
+}
+
+/* ------------------------------------------------------------------ runtime notice */
+
+/* A background-task update is a card, not a message: it folds to a head so the reply below it is
+   what the reader sees, and opens into the list of tasks that settled. A message written before the
+   card existed keeps the dashed bubble above; this is the shape every new notice draws. */
+.msg.user.notice {
+	display: block;
+	justify-content: stretch;
+	flex-basis: 100%;
+}
+
+.notice-card {
+	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
+	border-left: 2px solid var(--vscode-charts-blue, #3794ff);
+	border-radius: 10px;
+	background:
+		radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 7%, transparent), transparent 62%),
+		var(--vscode-editorWidget-background, var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.06)));
+	overflow: hidden;
+	transition: border-color 120ms ease;
+}
+
+.notice-card:hover {
+	border-color: var(--vscode-focusBorder, rgba(128, 128, 128, 0.5));
+}
+
+/* The head is the fold control: it overrides the global `button` box so it reads as a row, not a
+   control the reader has to aim at. */
+.notice-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	margin: 0;
+	padding: 7px 10px;
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.notice-head:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* A quieter hover than the global button rule: the head is a row, not a control to aim at. */
+.notice-head:hover {
+	background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.notice-glyph {
+	display: inline-flex;
+}
+
+.notice-glyph svg {
+	width: 12px;
+	height: 12px;
+	fill: currentColor;
+	stroke: none;
+	color: var(--vscode-charts-blue, #3794ff);
+}
+
+.notice-title {
+	font-weight: 600;
+	font-size: 12px;
+	letter-spacing: 0.01em;
+	white-space: nowrap;
+}
+
+.notice-chips {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	min-width: 0;
+}
+
+.notice-chip {
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	line-height: 16px;
+	font-variant-numeric: tabular-nums;
+	color: var(--vscode-descriptionForeground);
+	background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.notice-when {
+	margin-left: auto;
+	font-size: 10.5px;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.8;
+	font-variant-numeric: tabular-nums;
+}
+
+.notice-chevron {
+	display: inline-flex;
+}
+
+.notice-chevron svg {
+	width: 12px;
+	height: 12px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	opacity: 0.7;
+	transition: transform 140ms ease;
+}
+
+.notice-card.open .notice-chevron svg {
+	transform: rotate(180deg);
+}
+
+/* The fold: 0fr → 1fr grows to the body's own height without measuring it, so a long list of
+   tasks cannot outrun an animation. */
+.notice-body {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows 140ms ease;
+}
+
+.notice-card.open .notice-body {
+	grid-template-rows: 1fr;
+}
+
+.notice-inner {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.notice-items {
+	margin: 0;
+	padding: 2px 10px 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+}
+
+.notice-item {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	font-size: 12px;
+	line-height: 1.45;
+	min-width: 0;
+}
+
+.notice-line {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.notice-kind {
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	font-weight: 600;
+	color: var(--vscode-descriptionForeground);
+}
+
+.notice-node {
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 11px;
+	opacity: 0.9;
+}
+
+.notice-role,
+.notice-badge {
+	font-size: 10.5px;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.8;
+}
+
+.notice-badge {
+	padding: 0 5px;
+	border-radius: 999px;
+	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+}
+
+.notice-work {
+	color: var(--vscode-foreground);
+}
+
+.notice-detail,
+.notice-prompt {
+	color: var(--vscode-descriptionForeground);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.notice-prompt {
+	display: block;
+	padding: 2px 10px 0;
+	max-height: 260px;
+	overflow-y: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	-webkit-line-clamp: unset;
+}
+
+.notice-more {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.85;
+}
+
+.notice-hint {
+	margin: 0;
+	padding: 7px 10px 9px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.75;
+}
+
+/* The status vocabulary: one colour per way a task can settle, all from the theme's chart ramp. */
+.notice-chip.accepted,
+.notice-item.accepted .notice-kind {
+	color: var(--vscode-charts-green, #3fb950);
+}
+
+.notice-chip.running,
+.notice-item.running .notice-kind {
+	color: var(--vscode-charts-blue, #3794ff);
+}
+
+.notice-chip.paused,
+.notice-chip.interrupted,
+.notice-item.paused .notice-kind,
+.notice-item.interrupted .notice-kind {
+	color: var(--vscode-charts-yellow, #cca700);
+}
+
+.notice-chip.rejected,
+.notice-chip.blocked,
+.notice-item.rejected .notice-kind,
+.notice-item.blocked .notice-kind {
+	color: var(--vscode-charts-red, #f14c4c);
+}
+
+.notice-chip.cancelled,
+.notice-item.cancelled .notice-kind {
+	color: var(--vscode-descriptionForeground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.notice-body,
+	.notice-chevron svg {
+		transition: none;
+	}
 }
 
 /* Copy / fork / regenerate under a message, Cursor-style. */
@@ -1563,6 +1855,24 @@ details.thinking summary::before {
 .tool-delegation .delegation-more {
 	flex: none;
 	color: var(--vscode-descriptionForeground);
+}
+
+/* The compact Stop on a badge: a glyph, so the delegation row never reflows to a word. */
+.tool-delegation .delegation-stop {
+	flex: none;
+	padding: 0 2px;
+	border: 0;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: 9px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.tool-delegation .delegation-stop:hover {
+	color: var(--vscode-errorForeground, #f85149);
+	background: transparent;
 }
 
 /* A finished plan: a card of its own, not a tool row. The green accent reads as "ready";

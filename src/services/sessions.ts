@@ -12,7 +12,7 @@ import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { sanitizeTaskGraph, type RunNotification, type TaskGraph, type TaskRun } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
-import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
+import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, PromptNotice, PromptNoticeItem, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
 
 /** Session persistence and the active-session pointer. One JSON document per chat. */
 
@@ -800,9 +800,80 @@ function sanitizeMessages(messages: unknown): Message[] {
 			requests,
 			'load',
 		);
-		const { greeting: _greeting, referenceSpans: _spans, ...clean } = message;
-		return { ...clean, attachments, ...(referenceSpans.length ? { referenceSpans } : {}) };
+		const { greeting: _greeting, referenceSpans: _spans, notice: _notice, ...clean } = message;
+		const notice = sanitizePromptNotice(_notice);
+		return {
+			...clean,
+			attachments,
+			...(referenceSpans.length ? { referenceSpans } : {}),
+			...(notice ? { notice } : {}),
+		};
 	});
+}
+
+/** The status words a notice card colours; anything else is not a status this build knows. */
+const NOTICE_KINDS: ReadonlySet<string> = new Set(['accepted', 'rejected', 'paused', 'blocked', 'cancelled', 'interrupted', 'running']);
+const MAX_NOTICE_ITEMS = 50;
+const MAX_NOTICE_COUNTS = 12;
+
+/** One bounded string out of a stored notice, or `undefined` when it is not a usable one. */
+function noticeText(value: unknown, limit: number): string | undefined {
+	if (typeof value !== 'string') {
+		return undefined;
+	}
+	const text = value.trim().slice(0, limit);
+	return text ? text : undefined;
+}
+
+/**
+ * A notice card read back from disk. A session file is untrusted input: the card reaches the guest
+ * as DOM, so every field is bounded, every status word is one the chat can colour, and a card with
+ * nothing usable left is dropped rather than drawn empty.
+ */
+function sanitizePromptNotice(value: unknown): PromptNotice | undefined {
+	if (!value || typeof value !== 'object') {
+		return undefined;
+	}
+	const raw = value as { title?: unknown; counts?: unknown; items?: unknown; more?: unknown };
+	const items: PromptNoticeItem[] = [];
+	for (const entry of Array.isArray(raw.items) ? raw.items.slice(0, MAX_NOTICE_ITEMS) : []) {
+		if (!entry || typeof entry !== 'object') {
+			continue;
+		}
+		const item = entry as Record<string, unknown>;
+		const id = noticeText(item.id, 200);
+		const kind = noticeText(item.kind, 40);
+		if (!id || !kind || !NOTICE_KINDS.has(kind)) {
+			continue;
+		}
+		const detail = noticeText(item.detail, 2_000);
+		items.push({
+			id,
+			role: noticeText(item.role, 100) ?? 'agent',
+			title: noticeText(item.title, 500) ?? id,
+			kind,
+			...(detail ? { detail } : {}),
+			...(item.resumable === true ? { resumable: true } : {}),
+		});
+	}
+	if (!items.length) {
+		return undefined;
+	}
+	const counts: Record<string, number> = {};
+	const stored = raw.counts && typeof raw.counts === 'object' ? Object.entries(raw.counts as Record<string, unknown>) : [];
+	for (const [kind, total] of stored.slice(0, MAX_NOTICE_COUNTS)) {
+		const count = typeof total === 'number' && Number.isFinite(total) ? Math.floor(total) : 0;
+		if (NOTICE_KINDS.has(kind) && count > 0) {
+			counts[kind] = Math.min(count, 10_000);
+		}
+	}
+	const more = typeof raw.more === 'number' && Number.isFinite(raw.more) ? Math.max(0, Math.floor(raw.more)) : 0;
+	return {
+		title: noticeText(raw.title, 200) ?? 'Task update',
+		counts,
+		items,
+		...(more > 0 ? { more } : {}),
+	};
 }
 
 /** A quiet card read back from disk: only the two step kinds the card draws, every string bounded. */

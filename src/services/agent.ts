@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { abortable, linkAbort } from '../lib/cancel';
 import { cacheFingerprint, firstCacheChange, type CacheFingerprint } from '../lib/cache';
-import type { RuntimeSnapshot, TurnRef } from '../lib/types';
+import type { PromptNotice, RuntimeSnapshot, TurnRef } from '../lib/types';
 import {
 	DEFAULT_OUTPUT_RESERVE,
 	MIN_INPUT_BUDGET,
@@ -202,6 +202,11 @@ export interface TurnInput {
 	 * agent itself; this hook is only for references that are not spelled as tokens.
 	 */
 	resolveAttachments?: (session: Session, signal: AbortSignal, budget?: ReferenceBudget) => Promise<ResolveResult | undefined>;
+	/**
+	 * What a runtime-authored prompt draws instead of a wall of text: its card. Only a notification
+	 * turn carries one; it rides the seeded message so a replay, a fork or a reload keep it.
+	 */
+	notice?: PromptNotice;
 }
 
 export interface TurnResult {
@@ -725,7 +730,13 @@ export class Agent extends Service {
 							content: text,
 							attachments,
 							...(spans.length ? { referenceSpans: spans } : {}),
-							...(trigger === 'notification' ? { synthetic: true as const, origin: 'runtime' as const } : {}),
+							...(trigger === 'notification'
+								? {
+										synthetic: true as const,
+										origin: 'runtime' as const,
+										...(input.notice ? { notice: input.notice } : {}),
+									}
+								: {}),
 							at: askedAt,
 						} as Message,
 					]

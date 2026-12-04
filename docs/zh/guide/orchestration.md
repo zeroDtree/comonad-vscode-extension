@@ -84,7 +84,8 @@ durable 后台任务：Stop 主 turn 不会杀死它们。主 Agent 写一句派
 完成或暂停时写入任务 inbox；聊天空闲且 `backgroundNotifications` 开启时，运行时会启动一个
 `notification` turn 唤醒主 Agent，由它决定 resume、replan、cancel 或收尾。用户 prompt 始终优先，可抢占
 notification turn。`task_wait` 只是显式前台等待，仅在用户要求等待或回答必须依赖结果时使用。全局
-`subagentConcurrency`（默认 4）控制活跃子代理数，跨聊天公平排队。
+`subagentConcurrency`（默认 4）控制活跃子代理数，跨聊天公平排队。这条通知在聊天里是一张折叠卡片：
+头部给出各状态计数与相对时间，展开是落定任务的列表；模型读到的正文不变。
 
 worker 子代理一结束就立即记录结果——accepted、rejected、paused，或已排队验证者的 `verifying`——因此
 Task Graph 能在同批其他 worker 仍在运行时先显示它的完成状态。验收按节点进行，worker settle 后立即启动，
@@ -117,6 +118,14 @@ accepted/rejected/paused；`mode: "any"` 在第一个满足时返回，`mode: "a
 
 `task_cancel` 取消指定的 queued/running/verifying run。兄弟失败时不会自动取消任何任务；失败是数据，由
 主 Agent 决定取消、重规划还是继续。
+
+**用户可以不等模型决定，自己停掉工作。** 每个 live 任务在 Task Graph 卡片、delegation 卡片和子会话
+overlay 上都有 **Stop**；任务图头部的 **Stop all (n)** 一次停掉当前聊天的全部 live 任务，命令面板的
+*Comonad: Stop All Subagents* 等效。用户 Stop 是**中断（interrupt），不是丢弃（discard）**：节点变为
+`interrupted`，原因记为 `stopped by the user`，子会话 transcript 和已写入的文件全部保留；点 **Resume**
+会在同一子会话里继续，只消耗一次 resume，不消耗 attempt。已经进入结算（settling）的 run 会正常结算，
+`paused` 任务不受影响。聊天里的 **Stop** 仍然只停当前 turn：委派是 durable 后台工作，会一直跑到结算或
+用户手动停止。Orchestrator 的 `task_cancel` 保持“丢弃”语义。
 
 `task_graph({ mode: "auto" })` 让运行时在依赖 accepted 后自动启动 ready 节点；`mode: "model"`（默认）
 仍由模型显式 `delegate`/`resume`。auto 模式会拒绝与活跃写任务声明 `writes` 重叠的写启动，并在启动前

@@ -5531,6 +5531,12 @@ suite('Cordis kernel', () => {
 			'openTaskGraph',
 			'closeTaskGraph',
 			'syncInert',
+			'data-stop-task',
+			'data-resume-task',
+			'stopTasks',
+			'resumeTask',
+			'taskLive',
+			'delegation-stop',
 		]) {
 			assert.ok(js.includes(needle), needle);
 		}
@@ -5540,18 +5546,33 @@ suite('Cordis kernel', () => {
 			'id="task-graph-pill"',
 			'id="task-graph-view"',
 			'id="task-graph-close"',
+			'id="task-graph-stop"',
+			'id="subagent-stop"',
 			'aria-modal="true" aria-label="Task graph"',
 			"ctx.on('orchestrator/changed'",
 			'taskBoard: session ? ctx.orchestrator.board(session) : undefined',
 			"type: 'task-graph'",
 			"case 'openTaskGraph'",
 			"case 'closeTaskGraph'",
+			"case 'stopTasks'",
+			"case 'resumeTask'",
+			'ctx.runs.stop',
+			'ctx.runs.resumeTask',
 			'taskGraphViewOf',
 		]) {
 			assert.ok(panel.includes(needle), needle);
 		}
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
-		for (const needle of ['#task-graph-view', '#task-graph-pill', '.tg-card', '.tg-dot', '.task.rejected']) {
+		for (const needle of [
+			'#task-graph-view',
+			'#task-graph-pill',
+			'.tg-card',
+			'.tg-dot',
+			'.task.rejected',
+			'.tg-dot.interrupted',
+			'.tg-stop',
+			'.delegation-stop',
+		]) {
 			assert.ok(css.includes(needle), needle);
 		}
 		assert.ok(!css.includes('#tasks'), 'the footer task bar style is gone');
@@ -5922,6 +5943,52 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(loaded.lastInputTokens, undefined);
 			assert.strictEqual(loaded.lastEstimateTokens, undefined);
 			assert.strictEqual(loaded.lastInputModel, undefined);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a hand-edited notice card is bounded before it reaches the chat', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'notice-file');
+			session.transcript.push({
+				role: 'user',
+				content: '[automated runtime event] Background task update.',
+				synthetic: true,
+				origin: 'runtime',
+				notice: { title: 'Task update', counts: { accepted: 1 }, items: [{ id: 'a', role: 'coder', title: 'A', kind: 'accepted' }] },
+			});
+			kernel.ctx.sessions.save(session);
+			const file = join(kernel.host.storage.sessions, 'notice-file.json');
+			const stored = JSON.parse(readFileSync(file, 'utf8')) as { transcript: Array<Record<string, unknown>> };
+			// A card is drawn as DOM, so a hand-edited one is bounded and re-worded here, not in the guest.
+			stored.transcript[0]!.notice = {
+				title: 'x'.repeat(500),
+				counts: { accepted: 2, 'not-a-kind': 3, rejected: -1 },
+				items: [
+					{ id: ' ok ', role: 7, title: null, kind: 'accepted' },
+					{ id: 'dropped', role: 'coder', title: 'x', kind: 'exploded' },
+					...Array.from({ length: 80 }, (_, index) => ({ id: `n${index}`, role: 'coder', title: 't', kind: 'paused' })),
+				],
+				more: 'lots',
+			};
+			writeFileSync(file, JSON.stringify(stored));
+
+			const loaded = kernel.ctx.sessions.require('notice-file');
+			const notice = loaded.transcript[0]!.notice;
+			assert.ok(notice, 'the card survives a reload');
+			assert.strictEqual(notice.title.length, 200, 'the title is bounded');
+			assert.deepStrictEqual(notice.counts, { accepted: 2 }, 'only a known status word with a positive count is kept');
+			assert.ok(notice.items.length <= 50, `the list is bounded, was ${notice.items.length}`);
+			assert.strictEqual(notice.items[0]!.id, 'ok', 'a padded id is trimmed');
+			assert.strictEqual(notice.items[0]!.role, 'agent', 'a role that is not a string falls back');
+			assert.strictEqual(notice.items[0]!.title, 'ok', 'a missing title falls back to the id');
+			assert.ok(
+				notice.items.every((item) => item.kind !== 'dropped' && item.kind !== 'exploded'),
+				'an unknown status word is dropped, not drawn',
+			);
+			assert.strictEqual(notice.more, undefined, 'a tail that is not a number is dropped');
 		} finally {
 			await kernel.dispose();
 		}
@@ -10254,6 +10321,37 @@ suite('Explicit references', () => {
 		assert.strictEqual(render('short', [{ start: 0, end: 99, request: noteRequest }]), 'short');
 		assert.ok(js.includes("className = 'muted no-reply'"), 'the empty reply is marked');
 		assert.ok(js.includes("querySelector('.no-reply')"), 'a real step clears it');
+	});
+
+	test('a runtime notice folds into a card, and the prompt it carries never changes', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const turns = readFileSync(join(root, 'src', 'lib', 'turns.ts'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const sessions = readFileSync(join(root, 'src', 'services', 'sessions.ts'), 'utf8');
+		// The card is a head the reader folds, not a bubble full of text: it starts shut, and only the
+		// head is painted before the first click.
+		assert.ok(js.includes('function noticeEl(turn)') && js.includes('function applyNoticeState(turn)'));
+		assert.ok(js.includes('const noticeOpen = new Set()') && js.includes('function toggleNotice(turn)'));
+		assert.ok(js.includes("head.setAttribute('aria-expanded', 'false')"), 'a notice starts folded');
+		assert.ok(js.includes("head.setAttribute('aria-controls', bodyId)"), 'the head names the body it folds');
+		assert.ok(js.includes('function replyEl(turn, root)'), 'the reply column is shared, so a card is still followed by its answer');
+		assert.ok(js.includes("turn.notice || (turn.origin === 'runtime' && turnHasPrompt(turn))"), 'a notice is drawn as a card');
+		assert.ok(js.includes("turn.command || turn.notice ||"), 'a notice is not a prompt the reader can edit');
+		assert.ok(js.includes('noticeOpen.delete(promptStateKey(removed))'), 'a cut turn forgets its expansion');
+		// The card is styled from the theme, folds without measuring, and keeps its motion opt-out.
+		assert.ok(css.includes('.msg.user.notice') && css.includes('.notice-card') && css.includes('.notice-head'));
+		assert.ok(css.includes('.notice-body') && css.includes('.notice-card.open .notice-body'), 'the body is a 0fr → 1fr fold');
+		assert.ok(css.includes('.notice-chip.accepted') && css.includes('.notice-chip.rejected'), 'each way a task settled has a colour');
+		assert.ok(css.includes('prefers-reduced-motion'), 'the fold respects the reader');
+		// The facts travel on the message, so a fork, a truncation or a reload carries the card with it.
+		assert.ok(turns.includes('notice?: PromptNotice') && turns.includes('...(message.notice ? { notice: message.notice } : {})'));
+		assert.ok(panel.includes('...(turn.notice ? { notice: turn.notice } : {})'), 'the projection sends the card');
+		assert.ok(
+			sessions.includes('function sanitizePromptNotice(') && sessions.includes('sanitizePromptNotice(_notice)'),
+			'a card read back from disk is bounded like any other stored field',
+		);
 	});
 
 	test('the chat carries a read-only subagent session overlay', () => {

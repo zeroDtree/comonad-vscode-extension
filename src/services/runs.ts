@@ -12,13 +12,16 @@ import {
 	CLAIM_STALE_MS,
 	MAX_INBOX,
 	MAX_RUN_HISTORY,
+	STOPPED_BY_USER,
 	boundedOutcome,
 	decisiveEvidence,
 	isActiveRun,
+	isActiveTask,
 	isTerminalRun,
 	mergeInbox,
 	newBatchId,
 	newRunId,
+	noticeCard,
 	noticeDigest,
 	noticeText,
 	notificationFor,
@@ -362,6 +365,11 @@ export class Runs extends Service {
 		};
 	}
 
+	/** The chat's Resume control: the `resume` tool's guards, without the model in between. */
+	async resumeTask(rootSessionId: string, id: string): Promise<void> {
+		await this.resume(this.access(rootSessionId), [id]);
+	}
+
 	async wait(rootSessionId: string, ids: string[], options: WaitOptions = {}, signal?: AbortSignal): Promise<WaitResult> {
 		const startedAt = Date.now();
 		const mode = options.mode ?? 'all';
@@ -418,9 +426,9 @@ export class Runs extends Service {
 		if (!session?.taskGraph) {
 			return [];
 		}
-		const targets = ids?.length ? ids : session.taskGraph.nodes
-			.filter((node) => node.status === 'queued' || node.status === 'running' || node.status === 'verifying' || node.status === 'paused' || node.status === 'interrupted')
-			.map((node) => node.id);
+		const targets = ids?.length
+			? ids
+			: session.taskGraph.nodes.filter((node) => isActiveTask(node.status)).map((node) => node.id);
 		await this.ctx.orchestrator.run(access, async () => {
 			for (const id of targets) {
 				const node = session.taskGraph?.nodes.find((candidate) => candidate.id === id);
@@ -453,6 +461,65 @@ export class Runs extends Service {
 
 	async cancelRoot(rootSessionId: string, reason: string): Promise<void> {
 		await this.cancel(rootSessionId, undefined, reason);
+	}
+
+	/**
+	 * A user Stop: interrupt live work so it can be resumed, never discard it. The Orchestrator's
+	 * `cancel` is the discard; this is the chat's Stop control. Nothing is announced: a stop is the
+	 * user's own decision, so it must not wake a notification turn. A run already settling is left
+	 * alone — its result is durable and the click simply arrived a moment late.
+	 */
+	async stop(rootSessionId: string, ids?: string[], reason = STOPPED_BY_USER): Promise<RunHandle[]> {
+		const session = this.session(rootSessionId);
+		if (!session?.taskGraph) {
+			return [];
+		}
+		// `undefined` means every live task; an empty list means none, never "everything".
+		if (ids && !ids.length) {
+			return [];
+		}
+		const named = ids ? new Set(ids) : undefined;
+		const targets = session.taskGraph.nodes
+			.filter((node) => isActiveTask(node.status) && (!named || named.has(node.id)))
+			.map((node) => node.id);
+		if (!targets.length) {
+			return [];
+		}
+		const access = this.access(rootSessionId);
+		const interrupted: string[] = [];
+		await this.ctx.orchestrator.run(access, async () => {
+			for (const id of targets) {
+				const node = session.taskGraph?.nodes.find((candidate) => candidate.id === id);
+				if (!node) {
+					continue;
+				}
+				const runs = Object.values(session.runs ?? {}).filter((run) => run.nodeId === id);
+				if (runs.some((run) => run.status === 'settling')) {
+					continue;
+				}
+				interrupted.push(id);
+				const phase = node.status === 'verifying' ? 'verification' : 'worker';
+				for (const run of runs) {
+					if (run.status !== 'queued' && run.status !== 'running') {
+						continue;
+					}
+					run.status = 'interrupted';
+					run.cancelReason = reason;
+					run.finishedAt = Date.now();
+					this.controllers.get(run.id)?.abort(new Error(reason));
+					this.controllers.delete(run.id);
+					this.active.delete(run.id);
+					this.dequeue(rootSessionId, run.id);
+				}
+				this.ctx.orchestrator.interrupt(access, id, phase, reason);
+			}
+			// A dependent cannot start behind a stopped task; show it blocked now, without a wake-up.
+			this.recomputeBlocked(rootSessionId, false);
+		});
+		this.save(session);
+		this.emit(rootSessionId);
+		void this.pump();
+		return this.handles(rootSessionId, interrupted);
 	}
 
 	/** Called after a graph is recorded or revised; auto mode starts all ready work. */
@@ -614,9 +681,13 @@ export class Runs extends Service {
 				? Boolean(node && node.status === 'queued' && run.status === 'queued')
 				: Boolean(node && node.status === 'verifying' && run.status === 'queued');
 		if (!node || !valid) {
-			run.status = 'cancelled';
-			run.cancelReason = 'the task was no longer queued';
-			run.finishedAt = Date.now();
+			// A run a user Stop already interrupted keeps that status: the pump may have picked it a
+			// moment before the abort landed, and the reason belongs to the stop, not to the queue.
+			if (run.status === 'queued') {
+				run.status = 'cancelled';
+				run.cancelReason = 'the task was no longer queued';
+				run.finishedAt = Date.now();
+			}
 			this.save(session);
 			this.active.delete(run.id);
 			this.emit(run.rootSessionId);
@@ -799,8 +870,8 @@ export class Runs extends Service {
 				return;
 			}
 			if (node.status === 'cancelled' || node.status === 'interrupted') {
-				run.status = 'cancelled';
-				run.cancelReason = node.cancelReason ?? 'the task was stopped';
+				run.status = node.status;
+				run.cancelReason = node.cancelReason ?? node.interrupted?.reason ?? 'the task was stopped';
 				run.finishedAt = Date.now();
 				this.save(session);
 				return;
@@ -1143,7 +1214,7 @@ export class Runs extends Service {
 		this.scheduleNotification(rootSessionId);
 	}
 
-	private recomputeBlocked(rootSessionId: string): void {
+	private recomputeBlocked(rootSessionId: string, announce = true): void {
 		const session = this.session(rootSessionId);
 		const graph = session?.taskGraph;
 		if (!session || !graph) {
@@ -1168,7 +1239,11 @@ export class Runs extends Service {
 			if (blocked) {
 				node.status = 'blocked';
 				node.blockedBy = blocked;
-				this.notifyBlocked(rootSessionId, node, blocked);
+				// A user Stop blocks dependents silently: the reader caused it, and the next prompt's
+				// board already explains it; waking a turn to announce their own click would be noise.
+				if (announce) {
+					this.notifyBlocked(rootSessionId, node, blocked);
+				}
 			}
 		}
 		graph.updatedAt = Date.now();
@@ -1273,6 +1348,8 @@ export class Runs extends Service {
 				text: lines.join('\n'),
 				trigger: 'notification',
 				surface: 'system',
+				// The text stays the model's copy; the card is what the chat draws instead of it.
+				notice: noticeCard(unread),
 			});
 			if (result.promptKept === false || result.stopped) {
 				// Release, don't drop: the user took the chat, so the notice must be claimable again.

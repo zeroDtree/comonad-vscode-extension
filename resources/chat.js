@@ -842,6 +842,8 @@
 		fork: '<svg viewBox="0 0 16 16"><circle cx="4.6" cy="3.8" r="1.8"/><circle cx="4.6" cy="12.2" r="1.8"/><circle cx="11.4" cy="3.8" r="1.8"/><path d="M4.6 5.6v4.8M11.4 5.6c0 2.4-2 3.2-4.2 3.6"/></svg>',
 		again: '<svg viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8"/><path d="M13.4 2.6v3.3h-3.3"/></svg>',
 		pencil: '<svg viewBox="0 0 16 16"><path d="M10.8 2.6l2.6 2.6-8.1 8.1-3.3.7.7-3.3z"/><path d="M9.4 4l2.6 2.6"/></svg>',
+		bolt: '<svg viewBox="0 0 16 16"><path d="M9.2 1.8L3.8 8.9h3.1l-.5 5.3 5.6-7.3H8.8z"/></svg>',
+		chevron: '<svg viewBox="0 0 16 16"><path d="M4.4 6.2L8 9.8l3.6-3.6"/></svg>',
 	};
 
 	function actionRow(actions) {
@@ -1038,6 +1040,12 @@
 
 	/** Long prompts fold by default; this remembers the ones the reader opened, across redraws. */
 	const promptOpen = new Set();
+	/** The notice cards the reader opened, keyed like a folded prompt so a redraw keeps them. */
+	const noticeOpen = new Set();
+	/** Ids for the fold bodies: a redraw of the same card must not repeat an `aria-controls`. */
+	let noticeSeq = 0;
+	/** The statuses a notice can carry; anything else is drawn as a plain settled task. */
+	const NOTICE_KINDS = new Set(['accepted', 'rejected', 'paused', 'blocked', 'cancelled', 'interrupted', 'running']);
 	const PROMPT_CLAMP_CHARS = 1_200;
 	const PROMPT_CLAMP_LINES = 18;
 
@@ -1137,6 +1145,162 @@
 			promptOpen.add(key);
 		}
 		applyPromptState(turn, button);
+	}
+
+	/** The status word a notice item carries, as the class the stylesheet colours it by. */
+	function noticeKindClass(kind) {
+		const name = String(kind || '').toLowerCase();
+		return NOTICE_KINDS.has(name) ? name : 'settled';
+	}
+
+	/** Whether a notice card is expanded; keyed like a folded prompt so a redraw keeps it. */
+	function noticeIsOpen(turn) {
+		return noticeOpen.has(promptStateKey(turn));
+	}
+
+	function applyNoticeState(turn) {
+		if (!turn._notice) {
+			return;
+		}
+		const open = noticeIsOpen(turn);
+		turn._notice.classList.toggle('open', open);
+		turn._noticeHead.setAttribute('aria-expanded', String(open));
+		turn._noticeHead.dataset.tip = open ? 'Hide the details' : 'Show the details';
+	}
+
+	function toggleNotice(turn) {
+		const key = promptStateKey(turn);
+		if (noticeOpen.has(key)) {
+			noticeOpen.delete(key);
+		} else {
+			noticeOpen.add(key);
+		}
+		applyNoticeState(turn);
+	}
+
+	/** One task of a notice card: how it settled, the id the board shows, and what it did. */
+	function noticeItemEl(item) {
+		const li = document.createElement('li');
+		li.className = 'notice-item ' + noticeKindClass(item && item.kind);
+		const line = document.createElement('span');
+		line.className = 'notice-line';
+		const kind = document.createElement('span');
+		kind.className = 'notice-kind';
+		kind.textContent = String((item && item.kind) || '');
+		const node = document.createElement('code');
+		node.className = 'notice-node';
+		node.textContent = String((item && item.id) || '');
+		line.append(kind, node);
+		const role = String((item && item.role) || '');
+		if (role) {
+			const meta = document.createElement('span');
+			meta.className = 'notice-role';
+			meta.textContent = role;
+			line.appendChild(meta);
+		}
+		if (item && item.resumable) {
+			const badge = document.createElement('span');
+			badge.className = 'notice-badge';
+			badge.textContent = 'resumable';
+			line.appendChild(badge);
+		}
+		const title = document.createElement('span');
+		title.className = 'notice-work';
+		title.textContent = String((item && item.title) || '');
+		li.append(line, title);
+		const detail = String((item && item.detail) || '');
+		if (detail) {
+			const body = document.createElement('span');
+			body.className = 'notice-detail';
+			body.textContent = detail;
+			li.appendChild(body);
+		}
+		return li;
+	}
+
+	/**
+	 * The card a runtime notice draws instead of a bubble. A background-task update is not something
+	 * the user said; it is a head that says how many tasks settled and a body that lists them, folded
+	 * away by default so the reply the reader is waiting for stays where the eye lands.
+	 */
+	function noticeEl(turn) {
+		const root = document.createElement('div');
+		root.className = 'msg user notice';
+		const card = document.createElement('div');
+		card.className = 'notice-card';
+		const bodyId = 'notice-body-' + (noticeSeq += 1);
+		const head = document.createElement('button');
+		head.type = 'button';
+		head.className = 'notice-head';
+		head.setAttribute('aria-expanded', 'false');
+		head.setAttribute('aria-controls', bodyId);
+		head.innerHTML =
+			'<span class="notice-glyph">' +
+			ICONS.bolt +
+			'</span>' +
+			'<span class="notice-title"></span>' +
+			'<span class="notice-chips"></span>' +
+			'<span class="notice-when"></span>' +
+			'<span class="notice-chevron">' +
+			ICONS.chevron +
+			'</span>';
+		head.querySelector('.notice-title').textContent = (turn.notice && turn.notice.title) || 'Task update';
+		const at = Number(turn.startedAt) || 0;
+		head.querySelector('.notice-when').textContent = at ? ago(at) : '';
+		const chips = head.querySelector('.notice-chips');
+		const counts = (turn.notice && turn.notice.counts) || {};
+		for (const kind of Object.keys(counts)) {
+			const total = Number(counts[kind]) || 0;
+			if (!total) {
+				continue;
+			}
+			const chip = document.createElement('span');
+			chip.className = 'notice-chip ' + noticeKindClass(kind);
+			chip.textContent = total + ' ' + kind;
+			chips.appendChild(chip);
+		}
+		const body = document.createElement('div');
+		body.className = 'notice-body';
+		body.id = bodyId;
+		const inner = document.createElement('div');
+		inner.className = 'notice-inner';
+		body.appendChild(inner);
+		const notice = turn.notice && Array.isArray(turn.notice.items) ? turn.notice : null;
+		if (notice) {
+			const list = document.createElement('ul');
+			list.className = 'notice-items';
+			for (const item of notice.items) {
+				list.appendChild(noticeItemEl(item));
+			}
+			const more = Number(notice.more) || 0;
+			if (more > 0) {
+				const rest = document.createElement('li');
+				rest.className = 'notice-more';
+				rest.textContent = '+' + more + ' more — call task_status for the whole board';
+				list.appendChild(rest);
+			}
+			inner.appendChild(list);
+			const hint = document.createElement('p');
+			hint.className = 'notice-hint';
+			hint.textContent = 'Call task_status for the board and details.';
+			inner.appendChild(hint);
+		} else {
+			// A notice written before the card existed carries no items: its text is all there is.
+			const text = document.createElement('div');
+			text.className = 'notice-prompt';
+			text.innerHTML = renderPromptHtml(turn.prompt, promptSpansOf(turn));
+			inner.appendChild(text);
+		}
+		card.append(head, body);
+		root.appendChild(card);
+		// Copy alone: a notice is not a prompt the reader can edit or re-run.
+		const row = actionRow([{ key: 'copy', icon: 'copy', tip: 'Copy the update', run: (button) => copyAction(button, turn.prompt) }]);
+		root.appendChild(row);
+		turn._notice = card;
+		turn._noticeHead = head;
+		head.addEventListener('click', () => toggleNotice(turn));
+		applyNoticeState(turn);
+		return root;
 	}
 
 	function currentView() {
@@ -1360,19 +1524,24 @@
 		if (task.status === 'rejected') {
 			return (task.rejection && task.rejection.code) || 'rejected';
 		}
+		// A user Stop and a host restart are both `interrupted`; the reader gets one word for both.
+		if (task.status === 'interrupted') {
+			return 'stopped';
+		}
 		return task.status;
 	}
 
-	/** A task chip's tooltip: title, role/status, writes and the exact rejection. */
+	/** A task chip's tooltip: title, role/status, writes and the exact rejection or stop reason. */
 	function taskTip(task) {
 		if (!task) {
 			return '';
 		}
 		return [
 			task.title,
-			task.role + ' · ' + task.status,
+			task.role + ' · ' + taskStateLabel(task),
 			task.writes && task.writes.length ? 'writes: ' + task.writes.join(', ') : '',
 			task.rejection ? task.rejection.code + ': ' + task.rejection.reason : '',
+			task.interrupted && task.interrupted.reason ? task.interrupted.reason : '',
 		]
 			.filter(Boolean)
 			.join('\n');
@@ -1386,6 +1555,24 @@
 			esc(tip) +
 			'">' +
 			esc(label) +
+			'</button>'
+		);
+	}
+
+	/** Work a Stop may interrupt; the modal card and the delegation badge share the rule. */
+	function taskLive(task) {
+		return Boolean(task) && (task.status === 'queued' || task.status === 'running' || task.status === 'verifying');
+	}
+
+	/** The compact Stop a delegation badge carries: it stops the task, it does not open anything. */
+	function taskStopButton(id, label) {
+		return (
+			'<button type="button" class="delegation-stop" data-stop-task="' +
+			esc(id) +
+			'" aria-label="Stop task ' +
+			esc(id) +
+			'" data-tip="Stop this task — its transcript is kept so it can be resumed">' +
+			esc(label || '■') +
 			'</button>'
 		);
 	}
@@ -1433,6 +1620,7 @@
 					'</span>' +
 					worker +
 					verify +
+					(taskLive(task) ? taskStopButton(task.id) : '') +
 					'</span>'
 				);
 			})
@@ -3031,12 +3219,37 @@
 		);
 	}
 
+	/** The reply column: the step list and the dated footer, shared by a bubble and a notice card. */
+	function replyEl(turn, root) {
+		const reply = document.createElement('div');
+		reply.className = 'msg assistant';
+		const steps = document.createElement('div');
+		steps.className = 'steps';
+		reply.appendChild(steps);
+		const foot = document.createElement('div');
+		foot.className = 'foot';
+		reply.appendChild(foot);
+		root.appendChild(reply);
+		turn._steps = steps;
+		turn._foot = foot;
+		return reply;
+	}
+
 	/** Builds the turn's frame: the prompt bubble, the step column and the footer. */
 	function turnEl(turn, container = messagesEl, readOnly = false) {
 		const root = document.createElement('div');
 		root.className = 'turn';
 		turn._root = root;
 		root._turn = turn;
+
+		if (turn && (turn.notice || (turn.origin === 'runtime' && turnHasPrompt(turn)))) {
+			// A runtime notice is a card, not something the user said: it folds to a head so the reply
+			// below it is what the reader sees. Its text still lives in the transcript for the model.
+			root.appendChild(noticeEl(turn));
+			replyEl(turn, root);
+			container.appendChild(root);
+			return root;
+		}
 
 		const prompt = document.createElement('div');
 		prompt.className = turn && turn.synthetic ? 'msg user synthetic' : 'msg user';
@@ -3072,17 +3285,7 @@
 			root.appendChild(prompt);
 		}
 
-		const reply = document.createElement('div');
-		reply.className = 'msg assistant';
-		const steps = document.createElement('div');
-		steps.className = 'steps';
-		reply.appendChild(steps);
-		const foot = document.createElement('div');
-		foot.className = 'foot';
-		reply.appendChild(foot);
-		root.appendChild(reply);
-		turn._steps = steps;
-		turn._foot = foot;
+		replyEl(turn, root);
 		container.appendChild(root);
 		return root;
 	}
@@ -3101,7 +3304,7 @@
 	 * the footer count says that before anything is sent; the host asks separately about files.
 	 */
 	function beginEdit(turn) {
-		if (running || (state && state.suspended) || turn.command || !turnHasPrompt(turn) || !window.__comonadComposer) {
+		if (running || (state && state.suspended) || turn.command || turn.notice || !turnHasPrompt(turn) || !window.__comonadComposer) {
 			return;
 		}
 		closeEdit();
@@ -3630,7 +3833,16 @@
 			$('subagent-close')?.focus();
 		}
 		$('subagent-title').textContent = message.title || 'Subagent session';
-		$('subagent-status').textContent = message.done ? 'finished' : 'working…';
+		const task = message.task;
+		$('subagent-status').textContent =
+			task && task.status === 'interrupted' ? 'stopped' : message.done ? 'finished' : 'working…';
+		const stop = $('subagent-stop');
+		if (stop) {
+			stop.hidden = !taskLive(task);
+			stop.disabled = false;
+			stop.textContent = 'Stop';
+			stop.dataset.task = taskLive(task) && task ? task.id : '';
+		}
 		renderSubagentChildren(message);
 		const root = $('subagent-messages');
 		const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 24;
@@ -3823,6 +4035,17 @@
 			? '<div class="tg-rejection">' + esc(task.rejection.code + ': ' + task.rejection.reason) + '</div>'
 			: '';
 		const tokens = task.tokens ? '<span class="tg-tokens">' + esc(formatTokens(task.tokens)) + ' tokens</span>' : '';
+		const stop = taskLive(task)
+			? '<button type="button" class="tg-stop" data-stop-task="' +
+				esc(task.id) +
+				'" data-tip="Stop this task — its transcript is kept so it can be resumed">Stop</button>'
+			: '';
+		const resume =
+			task.status === 'interrupted' && task.resumable !== false
+				? '<button type="button" class="tg-stop tg-resume" data-resume-task="' +
+					esc(task.id) +
+					'" data-tip="Resume this task in the session it already has">Resume</button>'
+				: '';
 		return (
 			'<div class="tg-card tg-task ' +
 			esc(task.status) +
@@ -3835,7 +4058,10 @@
 			esc(task.title || task.id) +
 			'</span><span class="tg-role">' +
 			esc(task.role) +
-			'</span></div>' +
+			'</span>' +
+			stop +
+			resume +
+			'</div>' +
 			'<div class="tg-task-meta"><span class="tg-state ' +
 			esc(task.status) +
 			'">' +
@@ -3910,6 +4136,13 @@
 		}
 		$('task-graph-root').innerHTML = taskGraphRootHtml(message.root, graph);
 		$('task-graph-tasks').innerHTML = tasks.map(taskGraphTaskHtml).join('');
+		const live = tasks.filter(taskLive).length;
+		const stopAll = $('task-graph-stop');
+		if (stopAll) {
+			stopAll.hidden = !live;
+			stopAll.disabled = false;
+			stopAll.textContent = live ? 'Stop all (' + live + ')' : 'Stop all';
+		}
 		paintTaskGraphTimes();
 		if (!taskGraphTick) {
 			taskGraphTick = setInterval(paintTaskGraphTimes, 1000);
@@ -3968,6 +4201,7 @@
 				// An edited prompt is a new message: it starts folded rather than inheriting an old
 				// expansion. A regenerate/swipe below keeps its key because the text is the same.
 				promptOpen.delete(promptStateKey(removed));
+				noticeOpen.delete(promptStateKey(removed));
 				removed._root?.remove();
 			}
 			turns = turns.filter((turn) => turn.index < from);
@@ -4689,6 +4923,35 @@
 			}
 			return true;
 		}
+		const stopTask = event.target.closest('button[data-stop-task]');
+		if (stopTask) {
+			event.preventDefault();
+			event.stopPropagation();
+			stopTask.disabled = true;
+			// The compact badge keeps its glyph: growing it to a word would shift the whole card.
+			if (!stopTask.classList.contains('delegation-stop')) {
+				stopTask.textContent = 'Stopping…';
+			}
+			vscode.postMessage({
+				type: 'stopTasks',
+				tasks: [stopTask.dataset.stopTask],
+				sessionId: state && state.sessionId,
+			});
+			return true;
+		}
+		const resumeTask = event.target.closest('button[data-resume-task]');
+		if (resumeTask) {
+			event.preventDefault();
+			event.stopPropagation();
+			resumeTask.disabled = true;
+			resumeTask.textContent = 'Resuming…';
+			vscode.postMessage({
+				type: 'resumeTask',
+				id: resumeTask.dataset.resumeTask,
+				sessionId: state && state.sessionId,
+			});
+			return true;
+		}
 		const pick = event.target.closest('button[data-plan-pick]');
 		if (pick) {
 			event.preventDefault();
@@ -4840,6 +5103,33 @@
 	const taskGraphClose = $('task-graph-close');
 	if (taskGraphClose) {
 		taskGraphClose.addEventListener('click', () => closeTaskGraphView());
+	}
+	const taskGraphStop = $('task-graph-stop');
+	if (taskGraphStop) {
+		taskGraphStop.addEventListener('click', () => {
+			if (taskGraphStop.hidden || taskGraphStop.disabled) {
+				return;
+			}
+			taskGraphStop.disabled = true;
+			taskGraphStop.textContent = 'Stopping…';
+			vscode.postMessage({
+				type: 'stopTasks',
+				all: true,
+				sessionId: (taskGraphView && taskGraphView.sessionId) || (state && state.sessionId),
+			});
+		});
+	}
+	const subagentStop = $('subagent-stop');
+	if (subagentStop) {
+		subagentStop.addEventListener('click', () => {
+			const id = subagentStop.dataset.task;
+			if (!id || subagentStop.disabled) {
+				return;
+			}
+			subagentStop.disabled = true;
+			subagentStop.textContent = 'Stopping…';
+			vscode.postMessage({ type: 'stopTasks', tasks: [id], sessionId: state && state.sessionId });
+		});
 	}
 
 	const subagentChildrenEl = $('subagent-children');
@@ -5218,7 +5508,7 @@
 		if (nodes.some((task) => task.status === 'verifying')) {
 			return 'verifying';
 		}
-		if (nodes.some((task) => task.status === 'paused')) {
+		if (nodes.some((task) => task.status === 'paused' || task.status === 'interrupted')) {
 			return 'paused';
 		}
 		return nodes.length && nodes.every((task) => task.status === 'accepted') ? 'accepted' : 'pending';
@@ -5245,10 +5535,20 @@
 		if (dot) {
 			dot.dataset.status = taskGraphStatus(list);
 		}
+		const live = list.filter(taskLive).length;
 		const button = $('task-graph-pill');
 		if (button) {
-			button.dataset.tip = 'Open the Task Graph — ' + accepted + '/' + list.length + ' accepted';
-			button.setAttribute('aria-label', 'Open the Task Graph (' + accepted + ' of ' + list.length + ' tasks accepted)');
+			button.dataset.tip =
+				'Open the Task Graph — ' +
+				(live ? live + ' running · ' : '') +
+				accepted +
+				'/' +
+				list.length +
+				' accepted';
+			button.setAttribute(
+				'aria-label',
+				'Open the Task Graph (' + (live ? live + ' running, ' : '') + accepted + ' of ' + list.length + ' tasks accepted)',
+			);
 		}
 	}
 

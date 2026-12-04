@@ -40,8 +40,13 @@ export function palette(ctx: Context): void {
 			void vscode.window.showInformationMessage('Comonad: no session.');
 			return;
 		}
-		await ctx.runs.cancelRoot(session.id, 'stopped by the user');
-		void vscode.window.showInformationMessage('Comonad: active subagents stopped.');
+		// The same verb as the Task Graph's Stop: interrupt, never discard, so Resume can continue.
+		const stopped = await ctx.runs.stop(session.id);
+		void vscode.window.showInformationMessage(
+			stopped.length
+				? `Comonad: ${stopped.length} subagent${stopped.length === 1 ? '' : 's'} stopped (resumable from the Task Graph).`
+				: 'Comonad: nothing is running.',
+		);
 	});
 	registerCommand(ctx, 'comonad.resumeTurn', async () => {
 		const session = ctx.sessions.active();

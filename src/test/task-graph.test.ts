@@ -489,6 +489,25 @@ suite('Task graph persistence helpers', () => {
 		assert.strictEqual(labels.get('paused'), 'paused');
 	});
 
+	test('a stopped task carries its reason, resumability and the word the card shows', () => {
+		const graph = graphOf(node());
+		const task = graph.nodes[0]!;
+		task.status = 'interrupted';
+		task.interrupted = { phase: 'worker', at: 5, reason: 'stopped by the user' };
+		const board = boardOf(graph);
+		assert.deepStrictEqual(board.nodes[0]!.interrupted, { phase: 'worker', at: 5, reason: 'stopped by the user' });
+		assert.strictEqual(board.nodes[0]!.resumable, true, 'a node with resumes left offers Resume');
+		assert.ok(formatBoard(board).includes('stopped by the user'), 'the model reads why it stopped');
+		const view = taskGraphViewOf(board, () => undefined);
+		assert.strictEqual(view.tasks[0]!.stateLabel, 'stopped');
+		assert.deepStrictEqual(view.tasks[0]!.interrupted, { phase: 'worker', at: 5, reason: 'stopped by the user' });
+		// A stored graph keeps the reason, so a reload still knows the stop was the user's.
+		const stored = sanitizeTaskGraph(JSON.parse(JSON.stringify(graph)) as unknown);
+		assert.strictEqual(stored?.nodes[0]!.interrupted?.reason, 'stopped by the user');
+		task.resumes = task.maxResumes;
+		assert.strictEqual(boardOf(graph).nodes[0]!.resumable, false, 'a spent resume budget is not offered');
+	});
+
 	test('the view keeps worker-first order, segment timing and summed tokens', () => {
 		const graph = graphOf(node());
 		const task = graph.nodes[0]!;

@@ -164,7 +164,7 @@ export function buildOrchestratorBody(input: OrchestratorBodyInput): string {
 	const { rules } = input;
 	const agent = 'You are the Orchestrator: the user-facing agent and the only one that delegates.';
 	const delegate =
-		'Delegate only ready nodes. `delegate` is dispatch-only: it starts durable background runs and returns handles immediately. After a successful dispatch, write one short sentence naming what was dispatched and end the turn. Do not call task_wait, do not poll task_status, and do not inspect results. Failures are data: no sibling is aborted automatically; use task_cancel to stop work. In auto mode the runtime starts ready nodes itself; record the graph and end the turn. Declare writes for every write task and use the message tool to coordinate shared files.';
+		'Delegate only ready nodes. `delegate` is dispatch-only: it starts durable background runs and returns handles immediately. After a successful dispatch, write one short sentence naming what was dispatched and end the turn. Do not call task_wait, do not poll task_status, and do not inspect results. Failures are data: no sibling is aborted automatically; use task_cancel to stop work. The user can stop any running task from the chat; a stopped task is interrupted, not a failure: do not resume or replan it unless the user asks. In auto mode the runtime starts ready nodes itself; record the graph and end the turn. Declare writes for every write task and use the message tool to coordinate shared files.';
 	const limits = [
 		...(rules.canDelegateWrites ? [] : ['a task that needs rw']),
 		...(rules.canCommandCriteria ? [] : ['a task with a command criterion']),

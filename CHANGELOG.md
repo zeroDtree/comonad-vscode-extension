@@ -12,6 +12,20 @@ skill system
 
 ### Added
 
+- **The user can stop a subagent from the chat.** Every live task carries **Stop** in its Task Graph
+  card, on its delegation card and in the child overlay; the graph header offers **Stop all (n)** for
+  the whole chat, and *Comonad: Stop All Subagents* does the same from the palette. A user stop is an
+  interrupt, not a discard: the node becomes `interrupted` with `stopped by the user` as its reason,
+  the child transcript and every file it wrote stay, and **Resume** continues the same session
+  without spending an attempt. A paused task is never touched and a run already settling is left to
+  settle. The chat's own **Stop** button still stops only the running turn, and `task_cancel` keeps
+  the Orchestrator's discard semantics.
+- **A task-update notice is a folded card, not a wall of text.** The wake prompt a settled
+  background task writes into the transcript now carries `notice` beside its text: a title, a count
+  per way the task settled, and one item per task with its id, role, summary and whether it can be
+  resumed. The text the model reads is byte-for-byte unchanged. The chat draws the card closed by
+  default — a head with the counts and a relative time — and opening it lists the tasks; a notice
+  stored before the card existed draws the same head with its text as the body.
 - **Background dispatch with completion notifications.** `delegate` and `resume` now only dispatch
   durable background work and return handles immediately; the Orchestrator writes a one-line
   dispatch summary and ends its turn. When a task finishes or pauses, a completion notice is written

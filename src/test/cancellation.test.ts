@@ -1109,4 +1109,23 @@ suite('Idle chat panel', () => {
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.match(css, /#todos-list \{\s*display: contents;/);
 	});
+
+	test('a wake turn repaints the chat it wrote, without waiting for a reload', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		// A wake turn runs with `surface: 'system'`: the guest never sees its events, and the transcript
+		// only grew — which the repaint heuristic reads as "this guest watched it". Without a repaint at
+		// turn-end the chat keeps drawing the transcript from before it until a reload rebuilds the
+		// webview, which is exactly what a delegated task used to look like.
+		const handler = panel.slice(
+			panel.indexOf("ctx.on('agent/turn-end'"),
+			panel.indexOf('// The task board belongs to the root chat'),
+		);
+		assert.ok(handler.length > 0, 'the panel listens for the end of a turn it did not start');
+		assert.match(handler, /if \(ref\.surface === SURFACE\) \{\s*\/\/[^\n]*\n\s*return;/, 'its own turn was streamed: no replay');
+		assert.match(handler, /ref\.sessionId !== ctx\.sessions\.active\(\)\?\.id/, 'only the chat this panel is showing');
+		assert.match(handler, /running && runningSessionId === ref\.sessionId/, 'never cut a stream this surface still owns');
+		assert.match(handler, /resyncEveryone\(\)/, 'the settle of a foreign turn hands the chat back');
+		assert.match(panel, /const resyncEveryone = \(\): void => \{\s*published\.clear\(\);\s*refresh\(\);/, 'every guest takes the chat again');
+	});
 });

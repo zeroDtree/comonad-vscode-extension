@@ -32,6 +32,8 @@ export type {
 	ImagePart,
 	JsonSchema,
 	Message,
+	PromptNotice,
+	PromptNoticeItem,
 	ReasoningEffort,
 	ReferenceRequest,
 	ReferenceSpan,

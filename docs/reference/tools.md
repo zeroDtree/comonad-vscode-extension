@@ -40,7 +40,9 @@ waits. The Orchestrator writes one short dispatch summary and ends its turn. Whe
 pauses, the runtime writes a completion notice to the task inbox; an idle chat may wake one runtime
 `notification` turn to act on it. `task_wait` is the explicit foreground wait on a subset
 (`until: "settled"|"verified"`, timeout); use it only when the user asks to wait or the answer needs
-the result. `task_cancel` stops selected runs; failures never abort siblings automatically.
+the result. `task_cancel` stops selected runs; failures never abort siblings automatically. It
+discards: the chat's own **Stop** control interrupts instead, keeping the transcript and offering
+**Resume**.
 `task_status` returns the board, scheduler, concurrency, active/queued runs, inbox, rejection
 reasons, child sessions and recent mailbox notes. `task_report` returns the worker's own final
 report for one task, paged with `offset`/`limit` (default 4,000, max 20,000 characters): a

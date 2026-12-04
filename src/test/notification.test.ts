@@ -5,8 +5,10 @@ import {
 	CLAIM_RELEASED,
 	MAX_NOTICE_TEXT,
 	MAX_REPORT,
+	NOTICE_CARD_ITEMS,
 	boundedOutcome,
 	mergeInbox,
+	noticeCard,
 	noticeDigest,
 	noticeText,
 	pageReport,
@@ -119,6 +121,53 @@ suite('runs: notification wording', () => {
 		const lines = noticeDigest([notice({ id: 'a' }), notice({ id: 'b' })]);
 		assert.strictEqual(lines.length, 2);
 		assert.ok(!lines.join('').includes('more; call task_status'));
+	});
+});
+
+suite('runs: notice card', () => {
+	test('counts each way a task settled, in first-seen order', () => {
+		const card = noticeCard([
+			notice({ id: 'a', nodeId: 'one', kind: 'accepted' }),
+			notice({ id: 'b', nodeId: 'two', kind: 'paused', resumable: true }),
+			notice({ id: 'c', nodeId: 'three', kind: 'accepted' }),
+		]);
+		assert.strictEqual(card.title, 'Task update');
+		assert.deepStrictEqual(card.counts, { accepted: 2, paused: 1 });
+		assert.deepStrictEqual(
+			card.items.map((item) => item.id),
+			['one', 'two', 'three'],
+			'the card keeps the order the inbox reported',
+		);
+		assert.strictEqual(card.items[1]!.resumable, true, 'a paused task stays resumable');
+		assert.strictEqual(card.more, undefined, 'a card this short drops nothing');
+	});
+
+	test('the detail prefers the summary, then the reason', () => {
+		const both = noticeCard([notice({ summary: 'wrote the file', reason: 'verifier passed' })]);
+		assert.strictEqual(both.items[0]!.detail, 'wrote the file');
+		const reasonOnly = noticeCard([notice({ summary: '', reason: 'criterion unmet' })]);
+		assert.strictEqual(reasonOnly.items[0]!.detail, 'criterion unmet');
+		const neither = noticeCard([notice({ summary: '', reason: undefined })]);
+		assert.strictEqual(neither.items[0]!.detail, undefined, 'an empty detail is absent, not an empty string');
+	});
+
+	test('a long inbox folds the tail into a count instead of growing the card', () => {
+		const items = Array.from({ length: NOTICE_CARD_ITEMS + 5 }, (_, index) =>
+			notice({ id: `run-${index}:accepted`, runId: `run-${index}`, nodeId: `node-${index}` }),
+		);
+		const card = noticeCard(items);
+		assert.strictEqual(card.items.length, NOTICE_CARD_ITEMS);
+		assert.strictEqual(card.more, 5);
+		assert.strictEqual(card.counts.accepted, NOTICE_CARD_ITEMS + 5, 'the head still counts every notice');
+	});
+
+	test('the digest the model reads is untouched by the card', () => {
+		// The card is a view of the same facts; the wake text must stay byte-for-byte what it was.
+		const items = [notice({ nodeId: 'notify', title: 'Write notify.txt', summary: 'wrote notify.txt' })];
+		assert.strictEqual(
+			noticeDigest(items).join('\n'),
+			'- notify (explorer): Write notify.txt — accepted: wrote notify.txt',
+		);
 	});
 });
 

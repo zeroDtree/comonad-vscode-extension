@@ -100,7 +100,9 @@ and `backgroundNotifications` is on, one runtime `notification` turn wakes the O
 resume, replan, cancel or tidy up. A user prompt always takes precedence and preempts a notification
 turn. `task_wait` is the explicit foreground wait, used only when the user asks to wait or the answer
 needs the result now. The runtime queues children beyond `subagentConcurrency` (default 4, global
-across chats, per-chat fair).
+across chats, per-chat fair). The notice reaches the chat as a folded card — a head carrying the
+per-status counts and the relative time, opening into the list of tasks that settled — while the
+text the model reads is unchanged.
 
 Each worker's outcome is recorded as soon as its child settles — accepted, rejected, paused, or
 `verifying` with verifiers already queued — so the Task Graph can show it finished while its batch
@@ -149,6 +151,16 @@ on the first one, `mode: "all"` on the last. A timeout returns the current board
 
 `task_cancel` stops selected queued/running/verifying runs. Nothing is aborted automatically when a
 sibling fails: failures are data, and the Orchestrator decides whether to cancel, replan or continue.
+
+**The user can stop work without asking the model.** Every live task carries **Stop** in the Task
+Graph card, on its delegation card, and in the child overlay; the graph header offers **Stop all (n)**
+for the whole chat, and *Comonad: Stop All Subagents* does the same from the palette. A user stop is
+an **interrupt, not a discard**: the node becomes `interrupted` with `stopped by the user` as its
+reason, the child transcript and every file it wrote stay, and **Resume** continues the same child
+session without spending an attempt (it spends one resume). A task that was already settling is left
+to settle, and a paused task is not touched. The chat's **Stop** button still stops only the running
+turn: delegated work is durable and keeps running until it settles or the user stops it. The
+Orchestrator's `task_cancel` keeps its own meaning — a cancelled task is discarded, not paused.
 
 `task_graph({ mode: "auto" })` lets the runtime start ready nodes itself as dependencies are
 accepted; `mode: "model"` (the default) keeps every start explicit through `delegate`/`resume`.

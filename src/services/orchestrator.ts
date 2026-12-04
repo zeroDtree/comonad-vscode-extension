@@ -334,7 +334,9 @@ export class Orchestrator extends Service {
 		const node = this.nodeOf(graph, id);
 		node.status = 'interrupted';
 		node.finishedAt = Date.now();
-		node.interrupted = { phase, at: Date.now() };
+		// The reason rides on the node: a user Stop must stay distinguishable from a host restart in
+		// the board, the Task Graph card and the Orchestrator's next prompt.
+		node.interrupted = { phase, at: Date.now(), ...(reason ? { reason } : {}) };
 		node.cancelReason = undefined;
 		graph.updatedAt = Date.now();
 		access.set(graph);

@@ -677,6 +677,7 @@ export function chatPanel(ctx: Context): void {
 				prompt: turn.prompt,
 				...(turn.synthetic ? { synthetic: true } : {}),
 				...(turn.origin ? { origin: turn.origin } : {}),
+				...(turn.notice ? { notice: turn.notice } : {}),
 				promptAttachments: ctx.attachments.publicAttachments(turn.promptAttachments),
 				references: turn.references,
 				// The pills of the stored prompt, so a redrawn turn paints what the composer wrote.
@@ -1226,6 +1227,31 @@ export function chatPanel(ctx: Context): void {
 		if (ref.surface === SURFACE) {
 			post({ type: 'subagent-start', ...info });
 		}
+	});
+	// A turn this surface did not stream still wrote the chat. A wake turn (a task update) runs with
+	// `surface: 'system'`, so not one of its events reaches the guest, and the transcript it grew looks
+	// like a turn this guest watched: the repaint heuristic skips it and the chat keeps drawing the
+	// transcript from before it until a reload rebuilds the webview. Hand every guest the chat again.
+	const resyncEveryone = (): void => {
+		published.clear();
+		refresh();
+		// One line per wake turn: the Output channel shows the repaint that used to need a reload.
+		ctx.log.message('chat: repainted after a turn this surface did not stream');
+	};
+	ctx.on('agent/turn-end', (ref) => {
+		if (ref.surface === SURFACE) {
+			// Its own turn: the guest streamed it, and a replay would drop what it animated.
+			return;
+		}
+		if (ref.sessionId !== ctx.sessions.active()?.id) {
+			// A child run, or a chat this panel is not showing.
+			return;
+		}
+		if (running && runningSessionId === ref.sessionId) {
+			// A stream of this surface is still open on the chat; its own settle repaints.
+			return;
+		}
+		resyncEveryone();
 	});
 	// The task board belongs to the root chat; a child's events never repaint the parent's overview.
 	ctx.on('orchestrator/changed', (id, board) => {
@@ -2418,6 +2444,46 @@ export function chatPanel(ctx: Context): void {
 					post({ type: 'stop-ack', ok, running }, source);
 					break;
 				}
+				case 'stopTasks': {
+					// A task control follows the chat it was drawn for: a panel that switched chats
+					// mid-click must not stop work in the chat that became active.
+					const session = ctx.sessions.active();
+					if (
+						!session ||
+						(typeof message.sessionId === 'string' && message.sessionId && message.sessionId !== session.id)
+					) {
+						break;
+					}
+					const tasks = Array.isArray(message.tasks)
+						? message.tasks.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+						: [];
+					if (!tasks.length && message.all !== true) {
+						break;
+					}
+					try {
+						await (message.all === true ? ctx.runs.stop(session.id) : ctx.runs.stop(session.id, tasks));
+					} catch (error) {
+						post({ type: 'notice', text: `Comonad: ${error instanceof Error ? error.message : String(error)}` }, source);
+					}
+					break;
+				}
+				case 'resumeTask': {
+					const session = ctx.sessions.active();
+					const id = typeof message.id === 'string' ? message.id : '';
+					if (
+						!session ||
+						!id ||
+						(typeof message.sessionId === 'string' && message.sessionId && message.sessionId !== session.id)
+					) {
+						break;
+					}
+					try {
+						await ctx.runs.resumeTask(session.id, id);
+					} catch (error) {
+						post({ type: 'notice', text: `Comonad: ${error instanceof Error ? error.message : String(error)}` }, source);
+					}
+					break;
+				}
 				case 'approve': {
 					const id = String(message.id ?? '');
 					const pending = approvals.get(id);
@@ -3105,7 +3171,7 @@ export function chatPanel(ctx: Context): void {
 	// The title-bar icons are commands; the chat list itself lives in the webview.
 	registerCommand(ctx, 'comonad.toggleHistory', () => post({ type: 'toggleHistory' }));
 }
-chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'catalog', 'audit', 'log', 'host'];
+chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'runs', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'catalog', 'audit', 'log', 'host'];
 
 function splitChoices(labels: Record<string, string>): { id: string; label: string; description: string }[] {
 	return Object.entries(labels).map(([id, label]) => {
@@ -3161,6 +3227,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		<button id="subagent-close" type="button" class="ghost" data-tip="Back to the chat">← Back</button>
 		<span id="subagent-title"></span>
 		<span id="subagent-status" aria-live="polite"></span>
+		<button id="subagent-stop" type="button" class="ghost" data-tip="Stop this task — its transcript is kept so it can be resumed" hidden>Stop</button>
 	</div>
 	<div id="subagent-children" hidden role="group" aria-label="Task sessions"></div>
 	<div id="subagent-messages"></div>
@@ -3173,6 +3240,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 				<span id="task-graph-title">Task Graph</span>
 				<span id="task-graph-subtitle"></span>
 			</div>
+			<button id="task-graph-stop" type="button" class="ghost" data-tip="Stop every queued, running or verifying task — each one stays resumable" hidden>Stop all</button>
 			<button id="task-graph-close" type="button" class="ghost" aria-label="Close the task graph" data-tip="Close the task graph">✕</button>
 		</div>
 		<div id="task-graph-body">
@@ -3233,7 +3301,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 					<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" data-tip="Generation type — Normal, Continue, Impersonate, Swipe, Regenerate, Quiet"><span class="pill-label">Generate</span><span class="chev">▾</span></button>
 					<div class="pill-menu" hidden></div>
 				</div>
-				<button id="stop" class="ghost" data-tip="Stop the running turn (Esc)" hidden>Stop</button>
+				<button id="stop" class="ghost" data-tip="Stop the running turn (Esc) — background tasks keep running; stop them in the Task Graph" hidden>Stop</button>
 				<button id="send" class="primary" data-tip="Send — Enter">Send</button>
 			</div>
 		</div>

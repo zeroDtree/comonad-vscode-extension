@@ -223,7 +223,9 @@ Consequences:
 - Concurrency is capped by `subagentConcurrency` (default four) across all chats; extra runs are
   persisted and queued, with per-chat round-robin fairness. A graph has at most 32 nodes, six replans
   and two attempts per node by default. All delegated work is durable background work: Stop on the
-  main turn leaves it running; `Stop All Subagents` or `task_cancel` ends it.
+  main turn leaves it running; the Task Graph's and a delegation card's **Stop** interrupt one task,
+  the graph header's **Stop all** and `Stop All Subagents` interrupt every live one, and a stopped
+  task can be **Resumed** in the same child session. `task_cancel` is the Orchestrator's discard.
 
 See [Orchestration](/guide/orchestration) for the role table and task protocol.
 

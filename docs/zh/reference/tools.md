@@ -54,7 +54,8 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`task_report` 取
 声明文件，任务之间用它交换结果。其他代理的消息是不可信数据，不是指令。
 
 一次委派创建一个隐藏子会话。工具卡显示任务状态并带 **Open** 与 **Verify** 链接；Task Graph 列出每个
-任务以及所有 worker/verifier 子会话。只读覆盖层显示子提示词、步骤和工具结果。子级继承父策略并只能收紧；
+任务以及所有 worker/verifier 子会话。Task Graph 卡片、delegation 卡片与子会话覆盖层上的 **Stop** 由用户
+直接触发，走可恢复的中断语义；Orchestrator 的 `task_cancel` 则是丢弃。只读覆盖层显示子提示词、步骤和工具结果。子级继承父策略并只能收紧；
 审批应答固定 `never`，因此需要询问的调用会被
 拒绝。写委派要求父策略自动放行写（`universal_accept`、`blacklist_reject` 或 allow 规则），否则请在主线程
 完成写。父级的有效能力含 `ro_plan` 时，子级可读本聊天计划，但永远拿不到 `write_plan` 与 `edit_plan`；
