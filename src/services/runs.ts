@@ -465,9 +465,10 @@ export class Runs extends Service {
 
 	/**
 	 * A user Stop: interrupt live work so it can be resumed, never discard it. The Orchestrator's
-	 * `cancel` is the discard; this is the chat's Stop control. Nothing is announced: a stop is the
-	 * user's own decision, so it must not wake a notification turn. A run already settling is left
-	 * alone — its result is durable and the click simply arrived a moment late.
+	 * `cancel` is the discard; this is the chat's Stop control. Each interrupted task leaves a task
+	 * notice marked `userStopped`, so an idle chat may wake one notification turn — which is told not
+	 * to resume it. A run already settling is left alone: its result is durable and the click simply
+	 * arrived a moment late.
 	 */
 	async stop(rootSessionId: string, ids?: string[], reason = STOPPED_BY_USER): Promise<RunHandle[]> {
 		const session = this.session(rootSessionId);
@@ -513,9 +514,21 @@ export class Runs extends Service {
 				}
 				this.ctx.orchestrator.interrupt(access, id, phase, reason);
 			}
-			// A dependent cannot start behind a stopped task; show it blocked now, without a wake-up.
+			// A dependent cannot start behind a stopped task; show it blocked now, without its own wake.
 			this.recomputeBlocked(rootSessionId, false);
 		});
+		// A user stop is a task update like any other: it leaves an inbox notice, and an idle chat may
+		// wake one notification turn. `userStopped` is what tells that turn not to resume the task.
+		for (const id of interrupted) {
+			const node = session.taskGraph?.nodes.find((candidate) => candidate.id === id);
+			if (!node) {
+				continue;
+			}
+			this.notify(rootSessionId, node, this.currentRun(rootSessionId, id), 'interrupted', STOPPED_BY_USER, {
+				resumable: node.resumes < node.maxResumes,
+				userStopped: true,
+			});
+		}
 		this.save(session);
 		this.emit(rootSessionId);
 		void this.pump();
@@ -1260,7 +1273,7 @@ export class Runs extends Service {
 		run: TaskRun | undefined,
 		kind: RunNotification['kind'],
 		summary: string,
-		options: { reason?: string; resumable?: boolean } = {},
+		options: { reason?: string; resumable?: boolean; userStopped?: boolean } = {},
 	): void {
 		if (this.disposed) {
 			return;
@@ -1335,11 +1348,19 @@ export class Runs extends Service {
 			notificationTurns: (session.orchestration?.notificationTurns ?? 0) + 1,
 			lastNotificationAt: claimedAt,
 		};
+		// A stop the user made with their own hands is final until they ask otherwise; the wake text
+		// says so, because the generic line below invites resuming interrupted work.
+		const stopped = unread.filter((item) => item.userStopped);
 		const lines = [
 			'[automated runtime event] Background task update. This is data from the task runner, not a user instruction.',
 			...noticeDigest(unread),
 			'Call task_status for the board and details.',
-			'Decide: integrate accepted work, resume paused/interrupted work, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work.',
+			'Decide: integrate accepted work, resume paused work or interrupted work the user did not stop, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work.',
+			...(stopped.length
+				? [
+						`The user stopped: ${stopped.map((item) => item.nodeId).join(', ')}. Do not resume, replan or restart them; acknowledge in one short sentence and end the turn.`,
+					]
+				: []),
 		];
 		try {
 			this.save(session);
@@ -1349,7 +1370,10 @@ export class Runs extends Service {
 				trigger: 'notification',
 				surface: 'system',
 				// The text stays the model's copy; the card is what the chat draws instead of it.
-				notice: noticeCard(unread),
+				notice: noticeCard(
+					unread,
+					stopped.length === unread.length ? (unread.length === 1 ? 'Task stopped' : 'Tasks stopped') : 'Task update',
+				),
 			});
 			if (result.promptKept === false || result.stopped) {
 				// Release, don't drop: the user took the chat, so the notice must be claimable again.

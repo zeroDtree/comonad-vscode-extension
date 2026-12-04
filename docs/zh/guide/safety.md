@@ -191,6 +191,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
   公平调度。任务图默认最多 32 个节点、6 次重规划、每节点 2 次尝试。所有委派都是 durable 后台任务：
   Stop 主 turn 不会取消；Task Graph 卡片与 delegation 卡片上的 **Stop** 中断单个任务，头部
   **Stop all** 与 `Stop All Subagents` 中断全部 live 任务；被中断的任务可在原会话里 **Resume**。
+  Stop 会写一条 task notice，并可能唤醒一个 notification turn；该 turn 被明确要求不要恢复它。
   `task_cancel` 是 Orchestrator 的丢弃语义。
 
 详见[编排](/zh/guide/orchestration)。

@@ -225,7 +225,8 @@ Consequences:
   and two attempts per node by default. All delegated work is durable background work: Stop on the
   main turn leaves it running; the Task Graph's and a delegation card's **Stop** interrupt one task,
   the graph header's **Stop all** and `Stop All Subagents` interrupt every live one, and a stopped
-  task can be **Resumed** in the same child session. `task_cancel` is the Orchestrator's discard.
+  task can be **Resumed** in the same child session. A stop leaves a task notice and may wake one
+  notification turn, which is told not to resume it. `task_cancel` is the Orchestrator's discard.
 
 See [Orchestration](/guide/orchestration) for the role table and task protocol.
 

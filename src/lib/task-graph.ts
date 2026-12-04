@@ -103,6 +103,8 @@ export interface RunNotification {
 	summary: string;
 	reason?: string;
 	resumable?: boolean;
+	/** The user pressed Stop: a wake turn must not resume, replan or restart this task. */
+	userStopped?: boolean;
 	/** Set when a notification turn claimed it; `readAt` makes delivery idempotent. 0 releases the claim. */
 	claimedAt?: number;
 	readAt?: number;

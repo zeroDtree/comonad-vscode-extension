@@ -2,7 +2,7 @@
 import * as assert from 'node:assert';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createTestKernel, useFakeModel } from './harness';
+import { createTestKernel, useFakeModel, type FakeModel } from './harness';
 import { BUILTIN_ROLES } from '../lib/agents';
 import { COMONAD_BLOCK } from '../lib/blocks';
 import { clampResumeBudget } from '../lib/budget';
@@ -48,6 +48,55 @@ const waitCall = (ids: string[], until: 'settled' | 'verified' = 'verified', mod
 function rootStep(request: { messages: Array<{ role: string; toolCalls?: ToolCall[] }> }): ToolCall['name'] | undefined {
 	const calls = request.messages.filter((message) => message.role === 'assistant').flatMap((message) => message.toolCalls ?? []);
 	return calls[calls.length - 1]?.name;
+}
+
+/**
+ * One read-only task whose child waits until a user stop aborts it. The model records the wake turn's
+ * prompt so a test can read what the Orchestrator was told; the wake itself replies in one sentence.
+ */
+function stopFixture(target: { started: () => void; wake: (text: string) => void }): FakeModel {
+	return {
+		name: 'user-stop-notice',
+		async chat(request) {
+			const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+			const wake = request.messages.filter(
+				(message) => message.role === 'user' && message.content.includes('[automated runtime event]'),
+			);
+			if (wake.length) {
+				target.wake(wake[wake.length - 1]!.content);
+				return reply('Stopped.');
+			}
+			if (system.includes('You are the general-purpose subagent of Comonad')) {
+				target.started();
+				await new Promise<void>((_resolve, reject) => {
+					if (request.signal.aborted) {
+						reject(new Error('stopped'));
+						return;
+					}
+					request.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+				});
+				return reply('never reached');
+			}
+			const last = rootStep(request);
+			if (!last) {
+				return reply('', [
+					graphCall([
+						{
+							id: 'a',
+							title: 'Waits for a stop',
+							role: 'general-purpose',
+							objective: 'Wait until the user stops this task, then report it.',
+							acceptance: [{ id: 'a1', description: 'the task was stopped', check: 'evidence' }],
+						},
+					]),
+				]);
+			}
+			if (last === 'task_graph') {
+				return reply('', [delegateCall(['a'])]);
+			}
+			return reply('done');
+		},
+	};
 }
 
 suite('Orchestrator task loop', () => {
@@ -833,7 +882,8 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('a user stop interrupts a live worker and resume finishes it in the same child session', async () => {
-		const kernel = await createTestKernel({ config: { subagentConcurrency: 2 } });
+		// Notifications off: this test is about the interrupt and the notice, not the wake turn.
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 2, backgroundNotifications: false } });
 		let startedA!: () => void;
 		const aStarted = new Promise<void>((resolve) => {
 			startedA = resolve;
@@ -931,10 +981,11 @@ suite('Orchestrator task loop', () => {
 			const child = kernel.ctx.sessions.require(childId);
 			assert.strictEqual(child.subagentDone, true, 'the child transcript is settled, not discarded');
 			assert.ok(child.transcript.length > 0);
-			assert.ok(
-				!afterStop.inbox?.some((item) => item.nodeId === 'a' && item.kind === 'interrupted'),
-				'a user stop does not wake the Orchestrator',
-			);
+			const stopNotice = afterStop.inbox?.find((item) => item.nodeId === 'a' && item.kind === 'interrupted');
+			assert.ok(stopNotice, 'a user stop leaves a task notice');
+			assert.strictEqual(stopNotice.userStopped, true, 'the notice says who stopped it');
+			assert.strictEqual(stopNotice.resumable, true, 'the notice offers the resume it still has');
+			assert.strictEqual(stopNotice.readAt, undefined, 'with notifications off it waits for the next user turn');
 
 			// The sibling keeps its own lifecycle: a user stop is never a batch-wide abort.
 			const statusOf = (id: string): string | undefined =>
@@ -967,7 +1018,8 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('stop without a list interrupts every live task', async () => {
-		const kernel = await createTestKernel({ config: { subagentConcurrency: 2 } });
+		// Notifications off: the engine's stop-all is what is under test here.
+		const kernel = await createTestKernel({ config: { subagentConcurrency: 2, backgroundNotifications: false } });
 		let started = 0;
 		let both!: () => void;
 		const startedBoth = new Promise<void>((resolve) => {
@@ -1101,6 +1153,85 @@ suite('Orchestrator task loop', () => {
 			// `cancel all` is documented as cancelling active runs; a paused task is not one.
 			await kernel.ctx.runs.cancel(rootId, undefined, 'tidy up');
 			assert.strictEqual(kernel.ctx.sessions.get(rootId)?.taskGraph?.nodes[0]?.status, 'paused');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a user stop writes a notice and wakes one turn that must not resume it', async () => {
+		const kernel = await createTestKernel();
+		let startedA!: () => void;
+		const aStarted = new Promise<void>((resolve) => {
+			startedA = resolve;
+		});
+		let wakes = 0;
+		let wakeText = '';
+		try {
+			useFakeModel(
+				kernel,
+				stopFixture({
+					started: () => startedA(),
+					wake: (text) => {
+						wakes += 1;
+						wakeText = text;
+					},
+				}),
+			);
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'stop it', surface: 'test' });
+			await aStarted;
+			const rootId = kernel.ctx.sessions.active()!.id;
+			await kernel.ctx.runs.stop(rootId, ['a']);
+
+			const deadline = Date.now() + 3000;
+			while (Date.now() < deadline && wakes === 0) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.strictEqual(wakes, 1, 'a user stop wakes exactly one notification turn');
+			assert.match(wakeText, /interrupted: stopped by the user/);
+			assert.match(wakeText, /The user stopped: a\./);
+			assert.match(wakeText, /Do not resume, replan or restart/);
+
+			const after = kernel.ctx.sessions.require(rootId);
+			const synthetic = after.transcript.find((message) => message.synthetic === true);
+			assert.ok(synthetic, 'the wake is a runtime notice in the transcript');
+			assert.strictEqual(synthetic.notice?.title, 'Task stopped');
+			assert.deepStrictEqual(synthetic.notice?.counts, { interrupted: 1 });
+			assert.ok(after.inbox?.find((item) => item.nodeId === 'a')?.readAt, 'the wake consumed the notice');
+			assert.strictEqual(
+				after.taskGraph?.nodes.find((node) => node.id === 'a')?.status,
+				'interrupted',
+				'the wake turn did not resume the task it was told to leave alone',
+			);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('background notifications off keeps a user stop in the inbox', async () => {
+		const kernel = await createTestKernel({ config: { backgroundNotifications: false } });
+		let startedA!: () => void;
+		const aStarted = new Promise<void>((resolve) => {
+			startedA = resolve;
+		});
+		let wakes = 0;
+		try {
+			useFakeModel(kernel, stopFixture({ started: () => startedA(), wake: () => (wakes += 1) }));
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ text: 'stop quietly', surface: 'test' });
+			await aStarted;
+			const rootId = kernel.ctx.sessions.active()!.id;
+			await kernel.ctx.runs.stop(rootId, ['a']);
+			await new Promise((resolve) => setTimeout(resolve, 800));
+
+			assert.strictEqual(wakes, 0, 'notifications off schedules no wake turn');
+			const after = kernel.ctx.sessions.require(rootId);
+			const item = after.inbox?.find((entry) => entry.nodeId === 'a' && entry.kind === 'interrupted');
+			assert.ok(item && item.userStopped === true, 'the notice is still written');
+			assert.strictEqual(item.readAt, undefined, 'and waits for the next user turn');
+			const status = kernel.ctx.runs.status(rootId);
+			assert.match(status, /Inbox:/);
+			assert.match(status, /interrupted: stopped by the user/);
 		} finally {
 			await kernel.dispose();
 		}

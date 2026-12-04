@@ -161,6 +161,9 @@ session without spending an attempt (it spends one resume). A task that was alre
 to settle, and a paused task is not touched. The chat's **Stop** button still stops only the running
 turn: delegated work is durable and keeps running until it settles or the user stops it. The
 Orchestrator's `task_cancel` keeps its own meaning — a cancelled task is discarded, not paused.
+A stop is a task update like any other: it leaves a notice in the task inbox, and an idle chat may
+wake one notification turn (gated by `backgroundNotifications`, as usual). That turn is told
+explicitly not to resume, replan or restart the tasks the user stopped.
 
 `task_graph({ mode: "auto" })` lets the runtime start ready nodes itself as dependencies are
 accepted; `mode: "model"` (the default) keeps every start explicit through `delegate`/`resume`.

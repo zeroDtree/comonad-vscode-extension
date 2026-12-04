@@ -203,7 +203,7 @@ export function notificationFor(
 	run: TaskRun,
 	kind: RunNotification['kind'],
 	summary: string,
-	options: { reason?: string; resumable?: boolean } = {},
+	options: { reason?: string; resumable?: boolean; userStopped?: boolean } = {},
 ): RunNotification {
 	return {
 		id: `${run.id}:${kind}`,
@@ -218,6 +218,7 @@ export function notificationFor(
 		summary: summary.slice(0, 2000),
 		...(options.reason ? { reason: options.reason.slice(0, 2000) } : {}),
 		...(options.resumable !== undefined ? { resumable: options.resumable } : {}),
+		...(options.userStopped ? { userStopped: true } : {}),
 	};
 }
 

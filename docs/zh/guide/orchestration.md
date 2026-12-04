@@ -125,7 +125,9 @@ overlay 上都有 **Stop**；任务图头部的 **Stop all (n)** 一次停掉当
 `interrupted`，原因记为 `stopped by the user`，子会话 transcript 和已写入的文件全部保留；点 **Resume**
 会在同一子会话里继续，只消耗一次 resume，不消耗 attempt。已经进入结算（settling）的 run 会正常结算，
 `paused` 任务不受影响。聊天里的 **Stop** 仍然只停当前 turn：委派是 durable 后台工作，会一直跑到结算或
-用户手动停止。Orchestrator 的 `task_cancel` 保持“丢弃”语义。
+用户手动停止。Orchestrator 的 `task_cancel` 保持“丢弃”语义。用户 Stop 也会写一条 task notice：空闲
+聊天可能因此唤醒一个 notification turn（照常受 `backgroundNotifications` 控制），该 turn 会被明确要求
+不要 resume、replan 或重启用户停掉的任务。
 
 `task_graph({ mode: "auto" })` 让运行时在依赖 accepted 后自动启动 ready 节点；`mode: "model"`（默认）
 仍由模型显式 `delegate`/`resume`。auto 模式会拒绝与活跃写任务声明 `writes` 重叠的写启动，并在启动前

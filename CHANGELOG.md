@@ -18,8 +18,10 @@ skill system
   interrupt, not a discard: the node becomes `interrupted` with `stopped by the user` as its reason,
   the child transcript and every file it wrote stay, and **Resume** continues the same session
   without spending an attempt. A paused task is never touched and a run already settling is left to
-  settle. The chat's own **Stop** button still stops only the running turn, and `task_cancel` keeps
-  the Orchestrator's discard semantics.
+  settle. A stop leaves a task notice, and an idle chat may wake one notification turn (gated by
+  `backgroundNotifications` as usual) that is told explicitly not to resume, replan or restart what
+  the user stopped. The chat's own **Stop** button still stops only the running turn, and
+  `task_cancel` keeps the Orchestrator's discard semantics.
 - **A task-update notice is a folded card, not a wall of text.** The wake prompt a settled
   background task writes into the transcript now carries `notice` beside its text: a title, a count
   per way the task settled, and one item per task with its id, role, summary and whether it can be
