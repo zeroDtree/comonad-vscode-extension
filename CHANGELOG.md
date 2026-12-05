@@ -4,6 +4,12 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.1] — 2026-12-05
+
+- feat: update chat references from code to context and remove welcome lead sentence
+- feat: implement repaintsAfterForeignTurn function to manage chat panel updates during turn preemption
+- ^v^
+
 ## [0.6.0] — 2026-12-04
 
 event system
