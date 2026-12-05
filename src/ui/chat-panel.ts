@@ -3299,7 +3299,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		<div id="composer-images" class="composer-images" hidden></div>
 		<!-- The editor is the composer bundle's mount: it draws CodeMirror inside this div, so a pick
 		     is an inline pill in the prompt rather than a chip in a row of its own. -->
-		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference code · / for commands · $ for skills"></div>
+		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference context · / for commands · $ for skills"></div>
 		<div id="mention" class="mention-menu" role="listbox" aria-label="Composer suggestions" hidden>
 			<div id="mention-head" class="mention-head" hidden></div>
 			<div id="mention-list"></div>

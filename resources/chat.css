@@ -1293,7 +1293,7 @@ button.chat.is-active {
 	margin-bottom: 0;
 }
 
-/* The empty chat's card: what the agent is for, where it runs, and the two ways into more. */
+/* The empty chat's card: where it runs, and the three sigils into commands, references and skills. */
 .msg.welcome {
 	display: flex;
 	flex-direction: column;
@@ -1319,12 +1319,6 @@ button.chat.is-active {
 	margin: 0;
 	font-size: 15px;
 	font-weight: 600;
-}
-
-.welcome-lead {
-	margin: 0;
-	font-size: 12.5px;
-	opacity: 0.8;
 }
 
 .welcome-workspace {

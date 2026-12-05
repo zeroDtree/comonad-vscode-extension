@@ -27,7 +27,7 @@ import {
  * Backspace/Delete remove it whole. The document is the text the host submits; needs no schema.
  */
 
-const PLACEHOLDER = 'Ask Comonad…  @ to reference code · / for commands · $ for skills';
+const PLACEHOLDER = 'Ask Comonad…  @ to reference context · / for commands · $ for skills';
 
 /** What `chat.js` provides. Everything but the first six is optional. */
 export interface ComposerHost {

@@ -5222,11 +5222,14 @@ suite('Cordis kernel', () => {
 			'window.__comonadComposer',
 			'promptSpansOf(',
 			'welcome-workspace',
+			'<code>@</code> to reference context',
 			"label: 'Max'",
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(js.includes(needle), needle);
 		}
+		assert.ok(!js.includes('Ask for a change, a review or an explanation.'), 'the welcome card carries no lead sentence');
+		assert.ok(!js.includes('welcome-lead'), 'the welcome lead is gone from the card');
 		// The composer is CodeMirror behind the facade: the chat reads the document from it instead of
 		// a textarea, and a pick is a pill in that document, not a chip in a row.
 		for (const needle of [
@@ -5246,11 +5249,13 @@ suite('Cordis kernel', () => {
 			'id="chats-scope"',
 			'id="jump-latest"',
 			'<div id="input" class="composer-input" role="textbox" aria-multiline="true"',
-			'data-placeholder="Ask Comonad…  @ to reference code · / for commands · $ for skills"',
+			'data-placeholder="Ask Comonad…  @ to reference context · / for commands · $ for skills"',
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(panel.includes(needle), needle);
 		}
+		const composerSrc = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
+		assert.ok(composerSrc.includes('@ to reference context'), 'the editor placeholder names context');
 		assert.ok(!panel.includes('<textarea id="input"'), 'the input is the composer bundle mount, not a textarea');
 		assert.ok(!panel.includes('composer-refs'), 'the chip row beside the input is gone');
 		// The composer bundle has to be on the page before the chat script calls its facade.
@@ -5263,6 +5268,7 @@ suite('Cordis kernel', () => {
 		assert.ok(css.includes('.thought-tokens') && css.includes('#chats-scope') && css.includes('#jump-latest'));
 		assert.ok(css.includes('.composer-input') && css.includes('.cm-ref-pill'), 'the composer and its pills are styled');
 		assert.ok(css.includes('.ref-inline'), 'a transcript pill is styled too');
+		assert.ok(!css.includes('.welcome-lead'), 'the welcome lead style is gone with the sentence');
 		const editor = css.slice(css.indexOf('.composer-input .cm-editor {'), css.indexOf('.composer-input .cm-editor.cm-focused'));
 		assert.match(editor, /max-height: 200px/, 'a long prompt caps and scrolls at 200px');
 	});

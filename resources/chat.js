@@ -3471,11 +3471,10 @@
 		return add(
 			'welcome',
 			'<div class="welcome-head"><span class="welcome-mark" aria-hidden="true">◉</span><h2>Comonad</h2></div>' +
-				'<p class="welcome-lead">Ask for a change, a review or an explanation.</p>' +
 				'<div class="welcome-workspace"><span class="welcome-label">Workspace</span><code>' +
 				esc(workspace || 'no folder open') +
 				'</code></div>' +
-				'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference code</span><span><code>$</code> for skills</span></div>',
+				'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference context</span><span><code>$</code> for skills</span></div>',
 		);
 	}
 
