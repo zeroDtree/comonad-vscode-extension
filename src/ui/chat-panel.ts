@@ -177,6 +177,23 @@ export function clampLineRange(start: number, end: number, lineCount: number): {
 	return { start: first, end: Math.max(first, Math.min(end - 1, lineCount - 1)) };
 }
 
+/**
+ * Whether a turn that ended must hand the chat back to every guest. A turn this panel streamed is
+ * already in the guest, so replaying it would drop what it animated. Any other turn in the chat this
+ * panel is showing was never streamed here: a notification wake runs on the `system` surface, and it
+ * can end exactly while a user prompt preempts it — by then `send()` has already set `running`, so a
+ * `running` check here would silence the only path that can draw its card and steps. `running` is
+ * deliberately not an input.
+ */
+export function repaintsAfterForeignTurn(input: {
+	surface?: string;
+	sessionId: string;
+	ownSurface: string;
+	activeSessionId?: string;
+}): boolean {
+	return input.surface !== input.ownSurface && input.sessionId === input.activeSessionId;
+}
+
 /** The thoughts and tool calls a quiet turn is accumulating for its persisted card. */
 interface QuietTrace {
 	steps: Step[];
@@ -1239,18 +1256,23 @@ export function chatPanel(ctx: Context): void {
 		ctx.log.message('chat: repainted after a turn this surface did not stream');
 	};
 	ctx.on('agent/turn-end', (ref) => {
-		if (ref.surface === SURFACE) {
-			// Its own turn: the guest streamed it, and a replay would drop what it animated.
+		// Neither this panel's own turn (the guest streamed it, and a replay would drop what it
+		// animated) nor a child run or a chat this panel is not showing.
+		if (
+			!repaintsAfterForeignTurn({
+				surface: ref.surface,
+				sessionId: ref.sessionId,
+				ownSurface: SURFACE,
+				activeSessionId: ctx.sessions.active()?.id,
+			})
+		) {
 			return;
 		}
-		if (ref.sessionId !== ctx.sessions.active()?.id) {
-			// A child run, or a chat this panel is not showing.
-			return;
-		}
-		if (running && runningSessionId === ref.sessionId) {
-			// A stream of this surface is still open on the chat; its own settle repaints.
-			return;
-		}
+		// A turn this panel did not stream ended. A notification wake runs on the `system` surface and
+		// can end exactly while a user prompt preempts it, after `send()` has already set `running`; the
+		// transcript is the only place this guest can get its card and steps. Replay it: the pending
+		// user prompt rides along as the live turn, so the replay re-attaches this panel's own stream
+		// instead of cutting it.
 		resyncEveryone();
 	});
 	// The task board belongs to the root chat; a child's events never repaint the parent's overview.

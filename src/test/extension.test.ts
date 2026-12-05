@@ -151,6 +151,7 @@ import {
 	MAX_ANSWER_CHARS,
 	chatDocument,
 	clampLineRange,
+	repaintsAfterForeignTurn,
 	sanitizeQuestionAnswers,
 	statusDetail,
 } from '../ui/chat-panel';
@@ -748,6 +749,24 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(sanitizeQuestionAnswers([], undefined, false, '  typed  '), ['typed']);
 		const long = sanitizeQuestionAnswers([], ['a'], false, 'x'.repeat(MAX_ANSWER_CHARS + 10));
 		assert.strictEqual(long[0]?.length, MAX_ANSWER_CHARS);
+	});
+
+	test('a turn this panel did not stream repaints the chat even while its own turn starts', () => {
+		const panel = { ownSurface: 'panel', sessionId: 'chat', activeSessionId: 'chat' };
+		// The preemption window: a `system` wake turn ends after `send()` set `running`, and that must
+		// not stop the replay that draws its card.
+		assert.strictEqual(repaintsAfterForeignTurn({ ...panel, surface: 'system' }), true, 'a wake turn must be replayed');
+		assert.strictEqual(repaintsAfterForeignTurn({ ...panel, surface: 'panel' }), false, 'its own turn was streamed');
+		assert.strictEqual(
+			repaintsAfterForeignTurn({ ...panel, surface: 'system', sessionId: 'child' }),
+			false,
+			'a child run belongs to its own overlay',
+		);
+		assert.strictEqual(
+			repaintsAfterForeignTurn({ ...panel, surface: 'system', activeSessionId: 'other' }),
+			false,
+			'a chat this panel is not showing',
+		);
 	});
 
 	test('invalid graphs are rejected', () => {
