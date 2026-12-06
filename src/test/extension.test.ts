@@ -155,7 +155,7 @@ import {
 	sanitizeQuestionAnswers,
 	statusDetail,
 } from '../ui/chat-panel';
-import { parseSetupRef, settingsDocument, settingsPanel } from '../ui/settings-panel';
+import { parseSetupRef, providerStatusRow, settingsDocument, settingsPanel } from '../ui/settings-panel';
 import { applyFileReviewChanges, fileReviewDocument } from '../ui/file-review-editor';
 import { reviewDocument } from '../ui/review-panel';
 import { keepHunkAction, undoHunkAction } from '../ui/hunk-actions';
@@ -4754,6 +4754,159 @@ suite('Cordis kernel', () => {
 		assert.strictEqual(posted[0]!.type, 'ready', 'and it is the request for the first state');
 	});
 
+	test('the providers list paints an unread endpoint as pending, never as healthy', () => {
+		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
+		const make = (): Record<string, any> => {
+			const node: Record<string, any> = {
+				children: [] as Record<string, any>[],
+				className: '',
+				textContent: '',
+				title: '',
+				value: '',
+				checked: false,
+				hidden: false,
+				disabled: false,
+				dataset: {},
+				style: {},
+				tabIndex: 0,
+			};
+			node.append = (...kids: Record<string, any>[]) => node.children.push(...kids);
+			node.appendChild = (kid: Record<string, any>) => node.children.push(kid);
+			node.removeChild = (kid: Record<string, any>) => {
+				const at = node.children.indexOf(kid);
+				if (at >= 0) {
+					node.children.splice(at, 1);
+				}
+			};
+			node.addEventListener = () => {};
+			node.removeEventListener = () => {};
+			node.setAttribute = () => {};
+			node.removeAttribute = () => {};
+			node.getAttribute = () => null;
+			node.scrollIntoView = () => {};
+			node.focus = () => {};
+			node.querySelector = () => null;
+			node.querySelectorAll = () => [];
+			node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+			node.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+			// `innerHTML = ''` is how every render clears its node; without that here the stub keeps
+			// every previous paint and a test would read a row that is no longer on screen.
+			Object.defineProperty(node, 'innerHTML', {
+				set() {
+					node.children.length = 0;
+				},
+				get() {
+					return '';
+				},
+			});
+			return node;
+		};
+		const elements = new Map<string, Record<string, any>>();
+		const listeners: Array<(event: { data: unknown }) => void> = [];
+		const document = {
+			getElementById(id: string) {
+				if (!elements.has(id)) {
+					elements.set(id, make());
+				}
+				return elements.get(id)!;
+			},
+			querySelector: (selector: string) => (selector.includes('.tab[data-tab=') ? make() : null),
+			querySelectorAll: () => [],
+			createElement: () => make(),
+			createTextNode: () => ({}),
+			body: make(),
+			activeElement: null,
+			addEventListener() {},
+		};
+		const sandbox = {
+			document,
+			window: {
+				addEventListener(type: string, fn: (event: { data: unknown }) => void) {
+					if (type === 'message') {
+						listeners.push(fn);
+					}
+				},
+			},
+			acquireVsCodeApi: () => ({ postMessage() {}, getState: () => ({ tab: 'models' }), setState() {} }),
+			setTimeout,
+			clearTimeout,
+			console,
+		};
+		runInNewContext(guest, sandbox, { filename: 'settings.js' });
+		const send = (data: Record<string, unknown>): void => {
+			for (const listener of listeners) {
+				listener({ data });
+			}
+		};
+		const rowOf = (): Record<string, any> | undefined =>
+			document
+				.getElementById('provider-list')
+				.children.find((child: Record<string, any>) => child.className === 'provider-list-row');
+		const dotOf = (): string => String(rowOf()?.children[0]?.className ?? '');
+		const chipOf = (): string =>
+			String(rowOf()?.children.find((child: Record<string, any>) => String(child.className).startsWith('provider-key'))?.textContent ?? '');
+		send({
+			type: 'state',
+			config: { permissions: {} },
+			labels: {},
+			providerLayers: { user: {}, workspace: {} },
+			providerIssues: [],
+			subagents: { agents: [] },
+			plugins: { rows: [], dependencies: [] },
+			models: [],
+			endpoints: [
+				{ id: 'fresh', definitionId: 'deepseek', providerLabel: 'DeepSeek', base: 'https://api.deepseek.com', model: 'flash', origin: 'user' },
+			],
+			providerStatus: [],
+			settingsFiles: { user: '', workspace: '' },
+			folderOpen: true,
+			trusted: true,
+			mcp: [],
+			tools: [],
+			flow: '',
+			workspace: '',
+			home: '',
+			environment: {},
+		});
+		// The row exists before its credential was read. Painting that "unknown" and green at the same
+		// time is what made a provider that was just added look broken — or healthy — by accident.
+		assert.match(dotOf(), /is-pending/, 'a row with no status yet is pending');
+		assert.doesNotMatch(dotOf(), /is-ok/, 'and is never painted as healthy');
+		assert.strictEqual(chipOf(), 'checking…', 'the chip says what it is waiting for');
+
+		// The credential half lands first: the row already names the source while the endpoint is asked.
+		const row = (probing: boolean, listed = 0) => ({
+			id: 'fresh',
+			key: 'keychain (user)',
+			keyStored: true,
+			storedScope: 'user',
+			keyEnvName: '',
+			keyPreferred: 'keychain',
+			listed,
+			rules: '',
+			fallback: '',
+			error: '',
+			probing,
+		});
+		send({ type: 'providerStatus', rows: [row(true)] });
+		assert.match(dotOf(), /is-pending/, 'still probing');
+		assert.strictEqual(chipOf(), 'keychain (user)', 'but the credential is already named');
+
+		send({ type: 'providerStatus', rows: [row(false, 3)] });
+		assert.match(dotOf(), /is-ok/, 'the probe landing turns it green in place');
+		assert.strictEqual(chipOf(), 'keychain (user)');
+	});
+
+	test('the panel re-reads a changed provider set and keeps only the newest run', () => {
+		const source = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		// A provider added anywhere but this panel (chat menu, command palette, slash command, a hand
+		// edit) lands as settings/changed; only a change to the endpoint set may cost a probe.
+		assert.match(source, /if \(providerSignature\(\) === lastProviderSignature\)/, 'an unchanged endpoint set skips the probe');
+		assert.match(source, /scheduleProviderStatus\(\);/, 'a changed one is re-read');
+		assert.match(source, /run !== statusRun/, 'an older run may not overwrite a newer snapshot');
+		assert.match(source, /probing: probe === undefined/, 'the credential half is marked before the endpoint answers');
+	});
+
 	test('turns group a transcript into prompts with ordered steps', () => {
 		const transcript: Message[] = [
 			{ role: 'user', content: 'one', at: 1_000 },
@@ -6848,6 +7001,54 @@ suite('Cordis kernel', () => {
 		} finally {
 			await kernel.dispose();
 		}
+	});
+
+	test('a provider status row reports its credential before the endpoint answers', () => {
+		const entry = {
+			id: 'ds',
+			base: 'https://api.deepseek.com',
+			model: 'deepseek-flash',
+			origin: 'workspace' as const,
+		};
+		const stored = {
+			source: 'stored' as const,
+			stored: true,
+			storedScope: 'workspace' as const,
+			env: false,
+			preferred: 'keychain' as const,
+		};
+		// Phase one is the keychain read alone: the row must name the source immediately, and the
+		// listing it could not know yet keeps its previous value instead of dropping to zero.
+		const pending = providerStatusRow(entry, stored);
+		assert.strictEqual(pending.probing, true, 'the probe half is still running');
+		assert.strictEqual(pending.key, 'keychain (workspace)');
+		assert.strictEqual(pending.listed, 0);
+		const probed = providerStatusRow(entry, stored, { ids: ['deepseek-flash', 'deepseek-pro'] });
+		assert.strictEqual(probed.probing, false);
+		assert.strictEqual(probed.listed, 2);
+		assert.strictEqual(providerStatusRow(entry, stored, undefined, probed).listed, 2, 'a credential pass keeps the framed listing');
+		// A probe that fails is recorded; it does not turn a stored key into "no key".
+		const failed = providerStatusRow(entry, stored, { ids: [], error: '401 unauthorized' });
+		assert.strictEqual(failed.error, '401 unauthorized');
+		assert.strictEqual(failed.key, 'keychain (workspace)');
+		assert.strictEqual(
+			providerStatusRow(entry, { ...stored, source: 'env', envName: 'DEEPSEEK_API_KEY', preferred: 'env' }).key,
+			'env DEEPSEEK_API_KEY',
+		);
+		assert.strictEqual(
+			providerStatusRow(entry, { ...stored, source: 'none', stored: false, storedScope: 'none' }).key,
+			'missing',
+		);
+		// An entry that cannot resolve must not read as "add a key": the model is what needs fixing.
+		const broken = providerStatusRow(entry, {
+			...stored,
+			source: 'none',
+			stored: false,
+			storedScope: 'none',
+			error: 'provider "ds" names no model',
+		});
+		assert.strictEqual(broken.key, 'unknown');
+		assert.match(broken.error, /names no model/);
 	});
 
 	test('an endpoint identity ignores spelling but keeps paths and queries', () => {

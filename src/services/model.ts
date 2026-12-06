@@ -553,9 +553,16 @@ export class Model extends Service {
 		storedScope: 'user' | 'workspace' | 'none';
 		env: boolean;
 		preferred: 'keychain' | 'env';
+		error?: string;
 	}> {
 		const entry = this.provider(providerId);
-		const resolved = await this.resolveCall(providerId).catch(() => undefined);
+		// A resolve failure is reported rather than swallowed: `source: 'none'` alone reads as "no
+		// key", which sends the user to add one for an entry whose model or definition is what broke.
+		let error: string | undefined;
+		const resolved = await this.resolveCall(providerId).catch((reason: unknown) => {
+			error = reason instanceof Error ? reason.message : String(reason);
+			return undefined;
+		});
 		const workspaceStored = entry && entry.origin === 'workspace'
 			? Boolean((await this.workspaceSecretFor(entry.base)).trim())
 			: false;
@@ -568,6 +575,7 @@ export class Model extends Service {
 			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
 			preferred: entry?.keySource === 'env' ? 'env' : 'keychain',
+			error,
 		};
 	}
 

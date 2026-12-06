@@ -1709,7 +1709,10 @@
 			node.append(header);
 			for (const entry of group.items) {
 				const status = statusById.get(entry.id);
-				const key = status ? String(status.key || 'missing') : 'unknown';
+				// No row yet: the credential read has not landed. Calling that "unknown" painted a
+				// fresh provider green and grey at once, so it read as neither working nor broken.
+				const pending = !status || status.probing === true;
+				const key = status ? String(status.key || 'missing') : 'checking…';
 				const keyMissing = key === 'missing';
 				const row = document.createElement('div');
 				row.className = 'provider-list-row';
@@ -1717,8 +1720,16 @@
 				row.tabIndex = 0;
 				const dot = document.createElement('span');
 				dot.className =
-					'provider-dot ' + (status && status.error ? 'is-error' : keyMissing ? 'is-warn' : 'is-ok');
-				dot.title = status && status.error ? status.error : keyMissing ? 'no key' : key;
+					'provider-dot ' + (status && status.error ? 'is-error' : pending ? 'is-pending' : keyMissing ? 'is-warn' : 'is-ok');
+				dot.title = status && status.error
+					? status.error
+					: !status
+						? 'Reading the API key for this endpoint…'
+						: status.probing
+							? 'Probing the endpoint…'
+							: keyMissing
+								? 'no key'
+								: key;
 				row.append(dot);
 				const text = document.createElement('span');
 				text.className = 'provider-list-text';
@@ -1750,14 +1761,15 @@
 					const kind = keyMissing ? 'is-missing' : key.startsWith('env ') ? 'is-env' : key.startsWith('keychain') ? 'is-stored' : 'is-unknown';
 					keyChip.className = 'provider-key ' + kind;
 					keyChip.textContent = key;
-					keyChip.title =
-						(keyMissing
+					keyChip.title = !status
+						? 'Reading the API key for this endpoint…'
+						: (keyMissing
 							? 'No API key: run "Comonad: Configure Model Provider"'
 							: key.startsWith('keychain')
 								? `Saved in the VS Code keychain for this endpoint (${key.includes('workspace') ? 'workspace' : 'user'} scope)`
 								: key.startsWith('env ')
 									? `Read from the ${key.slice(4)} environment variable`
-									: 'Status not probed yet') + ' — click to set the environment variable name';
+									: (status.error || 'The endpoint could not be resolved')) + ' — click to set the environment variable name';
 					keyChip.addEventListener('click', (event) => {
 						event.stopPropagation();
 						post({ type: 'editKeyEnv', id: entry.id, scope: activeScope });
@@ -2357,6 +2369,11 @@
 			}
 			case 'state':
 				state = message;
+				// The host keeps the last status snapshot and sends it with the rows it describes, so an
+				// unrelated settings write cannot make an already-read key flash back to "checking…".
+				if (Array.isArray(message.providerStatus)) {
+					providerStatus = message.providerStatus;
+				}
 				scopeInfo = { folderOpen: Boolean(message.folderOpen), trusted: Boolean(message.trusted) };
 				showScope(activeScope, true);
 				renderActive();

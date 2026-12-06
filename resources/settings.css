@@ -1480,6 +1480,12 @@ th {
 	background: var(--st-warning);
 }
 
+/* Not read yet, or the endpoint has not answered: neither healthy nor broken. */
+.provider-dot.is-pending {
+	background: var(--st-muted);
+	opacity: 0.6;
+}
+
 .provider-dot.is-error {
 	background: var(--st-danger);
 }

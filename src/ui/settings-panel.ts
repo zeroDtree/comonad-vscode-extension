@@ -61,6 +61,77 @@ const CONTEXT_LABELS: Record<ContextForm, string> = {
 	raw: 'Raw — the full record',
 };
 
+/** One row of the Models tab's provider table: the credential, and the last probe of the endpoint. */
+export interface ProviderStatusRow {
+	id: string;
+	definitionId: string;
+	base: string;
+	model: string;
+	origin: string;
+	key: string;
+	keyStored: boolean;
+	storedScope: 'user' | 'workspace' | 'none';
+	keyEnvName: string;
+	keyPreferred: 'keychain' | 'env';
+	listed: number;
+	rules: string;
+	fallback: string;
+	error: string;
+	/** Only the credential half has landed; the endpoint has not answered yet. */
+	probing: boolean;
+}
+
+/** What `keyInfo` answers: the effective source, both available ones, and why it could not resolve. */
+export interface ProviderKeyInfo {
+	source: 'stored' | 'env' | 'none';
+	envName?: string;
+	stored: boolean;
+	storedScope: 'user' | 'workspace' | 'none';
+	env: boolean;
+	preferred: 'keychain' | 'env';
+	error?: string;
+}
+
+/**
+ * One status row, pure: the credential half always, the probe half once it has answered. The two
+ * phases are what make a newly added provider light up immediately — reading the keychain takes no
+ * network, so that half is posted before any endpoint is asked for its models.
+ */
+export function providerStatusRow(
+	entry: ProviderEntry,
+	info: ProviderKeyInfo,
+	probe?: { ids: readonly string[]; error?: string },
+	previous?: ProviderStatusRow,
+): ProviderStatusRow {
+	// A resolve failure is not "no key": `missing` tells the user to add one, which would be wrong
+	// for an entry whose model or definition is what needs fixing.
+	const key = info.error
+		? 'unknown'
+		: info.source === 'stored'
+			? `keychain (${info.storedScope})`
+			: info.source === 'env'
+				? `env ${info.envName ?? ''}`.trim()
+				: 'missing';
+	return {
+		id: entry.id,
+		definitionId: definitionIdOf(entry),
+		base: entry.base,
+		model: entry.model ?? '',
+		origin: entry.origin ?? 'user',
+		key,
+		keyStored: info.stored,
+		storedScope: info.storedScope,
+		keyEnvName: info.envName ?? '',
+		keyPreferred: info.preferred,
+		// A credential-only pass keeps the framed listing instead of zeroing the table.
+		listed: probe ? probe.ids.length : (previous?.listed ?? 0),
+		rules: entry.modelRules ? `${entry.modelRules.prefix ?? ''} ${entry.modelRules.skip ?? ''}`.trim() : '',
+		fallback: (entry.fallback ?? []).join(' → '),
+		error: probe ? (probe.error ?? info.error ?? '') : (info.error ?? ''),
+		probing: probe === undefined,
+	};
+}
+
 export function settingsPanel(ctx: Context): void {
 	let panel: vscode.WebviewPanel | null = null;
 	// One message at a time: two live saves must not interleave their writes.
@@ -281,6 +352,33 @@ export function settingsPanel(ctx: Context): void {
 		return modelsInFlight;
 	};
 
+	/**
+	 * The last status snapshot, kept so every state push can carry it: a row whose key was already
+	 * read must not fall back to "unknown" just because a settings write rebuilt the list.
+	 */
+	let statusRows = new Map<string, ProviderStatusRow>();
+	/** The newest status run; an older one may not post once a newer one started. */
+	let statusRun = 0;
+	let statusTimer: NodeJS.Timeout | undefined;
+	/** The endpoint set the last probe saw: a settings write that changes none of it costs no probe. */
+	let lastProviderSignature = '';
+
+	/** The endpoint rows as one string, so an unrelated settings write never re-probes the network. */
+	const providerSignature = (): string =>
+		providersOf(ctx.settings.get())
+			.map((entry) =>
+				[
+					entry.id,
+					definitionIdOf(entry),
+					entry.base,
+					entry.model ?? '',
+					entry.origin ?? '',
+					entry.keySource ?? '',
+					Array.isArray(entry.keyEnv) ? entry.keyEnv.join(',') : (entry.keyEnv ?? ''),
+				].join('|'),
+			)
+			.join('\n');
+
 	const pushState = (): void => {
 		if (!panel) {
 			return;
@@ -379,6 +477,12 @@ export function settingsPanel(ctx: Context): void {
 				model: entry.model ?? '',
 				origin: entry.origin ?? 'user',
 			})),
+			// The status snapshot travels with the rows it describes, so the two can never disagree
+			// and a fresh row is rendered as "checking…" rather than as a healthy unknown.
+			providerStatus: providersOf(config).flatMap((entry) => {
+				const row = statusRows.get(entry.id);
+				return row ? [row] : [];
+			}),
 			mcpServers: config.mcpServers,
 			mcp: ctx.mcp.status(),
 			tools: ctx.tools.all().map((tool) => ({
@@ -507,42 +611,66 @@ export function settingsPanel(ctx: Context): void {
 	};
 
 	/**
-	 * Probe every provider and hand the rows to the panel. Touches no settings, so no
-	 * state push — a completion here must never re-arm the push that clears the table.
+	 * Read every provider's credential, then ask every endpoint for its models, and hand the rows to
+	 * the panel. Touches no settings, so no state push — a completion here must never re-arm the push
+	 * that clears the table.
+	 *
+	 * Two phases, because the two halves cost wildly different things: the keychain is local and
+	 * instant, the model listing is a network round trip per endpoint. Posting the credential first is
+	 * what makes a provider that was just added light up in the same frame as its row, instead of
+	 * waiting out every other endpoint's probe.
 	 */
 	const postProviderStatus = async (): Promise<void> => {
 		if (!panel) {
 			return;
 		}
-		const rows: Record<string, unknown>[] = [];
-		for (const instance of providersOf(ctx.settings.get())) {
-			const info = await ctx.model.keyInfo(instance.id);
-			const probe = await ctx.model.probeModels(instance.id);
-			rows.push({
-				id: instance.id,
-				definitionId: definitionIdOf(instance),
-				base: instance.base,
-				model: instance.model ?? '',
-				origin: instance.origin ?? 'user',
-				key:
-					info.source === 'stored'
-						? `keychain (${info.storedScope})`
-						: info.source === 'env'
-							? `env ${info.envName ?? ''}`.trim()
-							: 'missing',
-				keyStored: info.stored,
-				storedScope: info.storedScope,
-				keyEnvName: info.envName ?? '',
-				keyPreferred: info.preferred,
-				listed: probe.ids.length,
-				rules: instance.modelRules ? `${instance.modelRules.prefix ?? ''} ${instance.modelRules.skip ?? ''}`.trim() : '',
-				fallback: (instance.fallback ?? []).join(' → '),
-				error: probe.error ?? '',
-			});
+		const run = ++statusRun;
+		const entries = providersOf(ctx.settings.get());
+		lastProviderSignature = providerSignature();
+		const postRows = (rows: ProviderStatusRow[]): void => {
+			void panel?.webview.postMessage({ type: 'providerStatus', rows });
+		};
+
+		const keyed = await Promise.all(
+			entries.map(async (entry) => ({ entry, info: await ctx.model.keyInfo(entry.id) })),
+		);
+		if (!panel || run !== statusRun) {
+			return;
 		}
-		if (panel) {
-			void panel.webview.postMessage({ type: 'providerStatus', rows });
+		const credentials = keyed.map(({ entry, info }) => providerStatusRow(entry, info, undefined, statusRows.get(entry.id)));
+		// Keep the snapshot current even mid-probe: a state push landing now carries the credential
+		// that was just read, and only the listing half is still unknown.
+		statusRows = new Map(credentials.map((row) => [row.id, row]));
+		postRows(credentials);
+
+		// Concurrent, so one dead host cannot hold back every other row: each probe is already
+		// bounded by the model menu's own timeout.
+		const probed = await Promise.all(
+			keyed.map(async ({ entry, info }) => ({ entry, info, probe: await ctx.model.probeModels(entry.id) })),
+		);
+		if (!panel || run !== statusRun) {
+			return;
 		}
+		const rows = probed.map(({ entry, info, probe }) => providerStatusRow(entry, info, probe));
+		statusRows = new Map(rows.map((row) => [row.id, row]));
+		postRows(rows);
+	};
+
+	/** Coalesce the writes one action makes into a single probe. */
+	const scheduleProviderStatus = (force = false): void => {
+		if (!panel) {
+			return;
+		}
+		clearTimeout(statusTimer);
+		statusTimer = setTimeout(() => {
+			statusTimer = undefined;
+			// A panel action may already have probed what this wake-up was queued for: the run sets
+			// the signature, so a match means nothing is left to read.
+			if (!force && providerSignature() === lastProviderSignature) {
+				return;
+			}
+			void postProviderStatus();
+		}, 150);
 	};
 
 	const handle = async (message: Record<string, unknown>): Promise<void> => {
@@ -558,6 +686,9 @@ export function settingsPanel(ctx: Context): void {
 					return;
 				case 'ready':
 					pushState();
+					// The first paint has no status yet; read the credentials now rather than making the
+					// user press List models to see where each key comes from.
+					void postProviderStatus();
 					return;
 				case 'listDirs':
 					void panel.webview.postMessage({ type: 'dirs', ...listDirs(String(message.path ?? '')) });
@@ -578,8 +709,10 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				case 'configureModel':
 					await vscode.commands.executeCommand('comonad.configureModel', { scope: panelScope(message.scope) });
-					// A newly added provider shows without another click on List models.
-					void postProviderStatus();
+					// A newly added provider shows without another click on List models. The probe goes
+					// first: `refreshModels` invalidates every catalog it touches, and a status read that
+					// ran after it would start from a cold cache for no reason.
+					await postProviderStatus();
 					void refreshModels(true);
 					break;
 				case 'saveProviders': {
@@ -815,6 +948,7 @@ export function settingsPanel(ctx: Context): void {
 		if (panel) {
 			panel.reveal();
 			pushState();
+			void postProviderStatus();
 			return;
 		}
 		const extensionUri = ctx.host.extensionUri as vscode.Uri;
@@ -831,17 +965,30 @@ export function settingsPanel(ctx: Context): void {
 			queue = queue.then(() => handle(message));
 		});
 		pushState();
+		void postProviderStatus();
 	};
 
-	ctx.on('settings/changed', schedulePush);
+	ctx.on('settings/changed', () => {
+		schedulePush();
+		// A provider added through the chat menu, the command palette, the slash command or a hand
+		// edit lands here, not in a handler of this panel. Only a change to the endpoint set costs a
+		// probe — a mode, budget or UI switch must not send every endpoint to the network.
+		if (providerSignature() === lastProviderSignature) {
+			return;
+		}
+		scheduleProviderStatus();
+	});
 	ctx.on('tools/changed', schedulePush);
 	ctx.on('plugins/changed', schedulePush);
 	ctx.on('catalog/changed', schedulePush);
-	// A saved key changes both the no-key markers and the lists each endpoint can now report.
+	// A saved key changes both the no-key markers and the lists each endpoint can now report. The
+	// key is not part of the endpoint signature, so this wake-up may not be skipped.
 	ctx.on('llm/keys-changed', () => {
 		schedulePush();
 		void refreshModels(true);
+		scheduleProviderStatus(true);
 	});
+	lastProviderSignature = providerSignature();
 
 	registerCommand(ctx, 'comonad.openSettings', () => open());
 	registerCommand(ctx, 'comonad.reloadMcp', async () => {
