@@ -137,6 +137,8 @@ import { asReferenceSpans, proseOf, renderSpanSlices, trimWithSpans } from '../l
 
 /** The summary is a short, non-thinking call; it must not inherit the chat's max effort. */
 const SUMMARY_MAX_TOKENS = 3_072;
+/** The retry cap when the endpoint cannot switch thinking off: 3072 for the summary, the rest for its thoughts. */
+const SUMMARY_THINKING_MAX_TOKENS = 8_192;
 const SUMMARY_TIMEOUT_MS = 60_000;
 /**
  * A turn may fold at its start, again when the request grows past the headroom, and once more when
@@ -1977,7 +1979,7 @@ export class Agent extends Service {
 			tail.unshift(lines[index]!);
 		}
 		const omitted = lines.length - head - tail.length;
-		const text = await this.ctx.model.complete({
+		const text = await this.ctx.model.completeQuiet({
 			model,
 			system: this.summaryInstruct(instructions),
 			prompt: [
@@ -1991,10 +1993,10 @@ export class Agent extends Service {
 			ctx,
 			// Summarizing is not reasoning: the chat's Max effort belongs to the answer, not to
 			// folding old turns, and a thinking summary can sit for minutes before emitting text.
-			// A thinking-only reply from a provider that cannot switch thinking off must not look
-			// like a silently empty summary.
-			options: { reasoningEffort: 'none', maxTokens: SUMMARY_MAX_TOKENS },
-			rejectReasoningOnly: true,
+			// An endpoint that cannot switch thinking off gets one retry with thinking headroom
+			// rather than a failed fold (see Model.completeQuiet).
+			maxTokens: SUMMARY_MAX_TOKENS,
+			thinkingMaxTokens: SUMMARY_THINKING_MAX_TOKENS,
 			timeoutMs: SUMMARY_TIMEOUT_MS,
 			onUsage,
 		});

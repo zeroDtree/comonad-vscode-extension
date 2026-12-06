@@ -1033,6 +1033,10 @@ button.chat.is-active {
 	opacity: 1;
 }
 
+.msg-actions .act[data-act='delete']:hover {
+	color: var(--vscode-errorForeground);
+}
+
 .msg-actions .act[hidden] {
 	display: none;
 }
@@ -2367,6 +2371,70 @@ details.thinking summary::before {
 	margin-top: 6px;
 }
 
+/* ------------------------------------------------------------------ delete mode */
+
+/* Every turn is a target: a checkbox in the gutter, a tinted suffix, and the composer gives way
+   to one confirmation row above it. Only horizontal padding is added, so cards keep their height. */
+#messages.selecting .turn {
+	position: relative;
+	padding-left: 26px;
+	border-radius: 8px;
+	cursor: pointer;
+}
+
+#messages.selecting .turn.selected {
+	background: color-mix(in srgb, var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.18)) 60%, transparent);
+	box-shadow: inset 2px 0 0 var(--vscode-focusBorder);
+}
+
+#messages.selecting .turn:hover:not(.selected) {
+	background: var(--vscode-list-hoverBackground);
+}
+
+#messages.selecting .msg-actions {
+	display: none;
+}
+
+#messages.selecting .summary-actions {
+	pointer-events: none;
+	opacity: 0.45;
+}
+
+.turn-pick {
+	position: absolute;
+	left: 5px;
+	top: 7px;
+	width: 14px;
+	height: 14px;
+	padding: 0;
+	border: 1px solid var(--vscode-checkbox-border, rgba(128, 128, 128, 0.5));
+	border-radius: 3px;
+	background: var(--vscode-checkbox-background, transparent);
+	color: var(--vscode-checkbox-foreground, var(--vscode-foreground));
+	cursor: pointer;
+}
+
+.turn-pick[aria-checked='true'] {
+	background: var(--vscode-focusBorder);
+	border-color: var(--vscode-focusBorder);
+}
+
+.turn-pick[aria-checked='true']::after {
+	content: '';
+	display: block;
+	width: 6px;
+	height: 3px;
+	margin: 2px auto 0;
+	border-left: 1.5px solid var(--vscode-checkbox-foreground, #fff);
+	border-bottom: 1.5px solid var(--vscode-checkbox-foreground, #fff);
+	transform: rotate(-45deg);
+}
+
+.turn-pick:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
 .msg.assistant .steps > * {
 	margin-bottom: 6px;
 }
@@ -2622,6 +2690,35 @@ footer {
 	background: var(--vscode-sideBar-background, transparent);
 }
 
+/* The delete selection's only confirmation row; the native modal is the final word. */
+#delete-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 9px;
+	margin-bottom: 8px;
+	border: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-panel-border, rgba(128, 128, 128, 0.3)));
+	border-radius: 6px;
+	background: var(--vscode-inputValidation-warningBackground, rgba(255, 204, 0, 0.08));
+	font-size: 12px;
+}
+
+#delete-hint {
+	flex: 1 1 160px;
+	color: var(--vscode-descriptionForeground);
+}
+
+#delete-count {
+	font-variant-numeric: tabular-nums;
+}
+
+#delete-actions {
+	display: inline-flex;
+	gap: 6px;
+	margin-left: auto;
+}
+
 .task {
 	display: inline-flex;
 	align-items: center;
@@ -2820,6 +2917,12 @@ footer {
 
 .stat-del {
 	color: var(--vscode-charts-red, #f85149);
+}
+
+/* The composer keeps its layout while the delete selection owns the keyboard, so CodeMirror is
+   never measured while hidden; inert does the interaction blocking. */
+#editor.deleting {
+	opacity: 0.45;
 }
 
 /* Composer: one rounded box with the mode, model and review chips in its footer. */

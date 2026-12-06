@@ -260,6 +260,29 @@ suite('openai-chat conformance', () => {
 			assert.strictEqual(body.reasoning_effort, 'none');
 			assert.ok(!('thinking' in body));
 		});
+
+		test('an undeclared provider sends neither switch for effort none', async () => {
+			// A blank custom endpoint: nothing says how thinking is switched off, so the body keeps
+			// the provider default (and a model that always thinks keeps thinking).
+			const blank: ProviderDefinition = {
+				apiVersion: 1,
+				id: 'custom',
+				protocol: 'openai-chat',
+				defaults: { baseURL: 'https://gateway.example/v1' },
+			};
+			const { runtime, transport } = setup([textUsage], blank);
+			await runtime.stream({
+				model: 'deepseek:deepseek-chat',
+				messages: [],
+				tools: [],
+				ctx: ctxOf(),
+				options: { reasoningEffort: 'none', maxTokens: 1234 },
+			});
+			const body = JSON.parse(transport.requests[0]?.body ?? '{}') as Record<string, unknown>;
+			assert.ok(!('thinking' in body), 'no vendor switch to send');
+			assert.ok(!('reasoning_effort' in body), 'no effort field either');
+			assert.strictEqual(body.max_tokens, 1234);
+		});
 	});
 
 	test('a missing key names the variable to set', async () => {

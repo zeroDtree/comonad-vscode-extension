@@ -6,7 +6,7 @@ participant in VS Code's built-in chat view.
 
 ## Sessions
 
-The title bar has three controls: **Recent Chats**, **Settings** and **New Session**.
+The title bar has four controls: **Recent Chats**, **Select Messages**, **Settings** and **New Session**.
 
 - A chat enters history after its first sent message.
 - **Recent chats** searches titles and message text; the matching line is shown under the title.
@@ -126,6 +126,25 @@ existed has no offsets to restore them from: its references show as a read-only 
 editor and are kept as they are, a file, folder or symbol pick as a locked chip and an image or PDF
 among them with no chip but with the message. If the agent wrote files at or after that turn, the
 editor offers **Restore files too**. **Regenerate** on the newest turn does the same for its reply.
+
+### Deleting messages
+
+The title bar's **Select Messages** control, the **Comonad: Select Messages to Delete** command, or
+the trash on a prompt starts a selection. Click the first turn you want gone: it and every later turn
+are highlighted, and the bar above the composer counts them. **Delete…** asks for confirmation in a
+modal with the exact number of turns and messages; **Cancel**, `Esc` or dismissing the dialog leaves
+the chat unchanged.
+
+Deletion follows SillyTavern's rule: the selected turn is removed too, together with every later
+message — replies, tool calls and their results, fold markers and quiet cards. The cut always falls
+on a user prompt, so a tool call can never be left without its result. A summary that covered a
+removed message is dropped; a summary of a kept prefix stays.
+
+Files the agent wrote are **not** restored: they remain in the Changes panel for Keep/Undo. Child
+sessions, the Task Graph, usage totals and the audit trail are kept as well. Deletion is one-way;
+fork the chat first if you want a copy. It is refused while a turn is running or paused, or while any
+task is queued, running or verifying. Compaction never deletes messages; only this explicit action
+cuts the transcript.
 
 ### Generation types
 

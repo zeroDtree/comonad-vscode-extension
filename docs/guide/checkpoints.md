@@ -75,6 +75,10 @@ Editing a prompt with the pencil and resending it offers **Restore files too** w
 files at or after that turn. **Regenerate** asks the same question about the last turn. Both use the
 same restore points and the same dirty-editor and outside-change checks as undo.
 
+Deleting messages is not a restore: files written by a deleted turn stay in the pending list, where
+**Undo** can still restore them. A restore point whose turn was deleted is gone; an earlier turn's
+restore point still covers the later writes.
+
 Because the fork and restore points are turn boundaries, a forked chat can never hold a tool call
 without the result that answers it.
 

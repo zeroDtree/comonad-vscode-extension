@@ -205,9 +205,14 @@ export class ModelRuntime {
 		}
 		const text = result.message.content.trim();
 		// A provider that cannot turn thinking off may spend the whole reply reasoning. Returning ''
-		// would make that look like an empty answer; name the cause while usage is still counted.
+		// would make that look like an empty answer; name the evidence while usage is still counted.
 		if (!text && request.rejectReasoningOnly && result.message.reasoning?.trim()) {
-			throw new ModelError('empty_response', 'the model produced only reasoning; the provider cannot turn thinking off (set thinkingOff on it)');
+			const spent = typeof result.usage?.output === 'number' ? `${result.usage.output} output tokens` : '';
+			const detail = [spent, result.finish === 'length' ? 'finish: length' : ''].filter(Boolean).join(', ');
+			throw new ModelError(
+				'empty_response',
+				`the model produced reasoning but no text${detail ? ` (${detail})` : ''}; this endpoint did not honor reasoningEffort "none"`,
+			);
 		}
 		return text;
 	}

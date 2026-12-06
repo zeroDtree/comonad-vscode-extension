@@ -6,6 +6,7 @@ import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
 import { RunBudget } from '../lib/budget';
 import { asReasoningEffort } from '../lib/effort';
+import { hasActiveWork } from '../lib/runs';
 import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
@@ -23,6 +24,16 @@ export interface SwipeCarry {
 	swipes: string[];
 	swipeId: number;
 	swipeInfo: SwipeInfo[];
+}
+
+/** What a "delete from this message to the newest" cut removed. */
+export interface Deletion {
+	/** The prompt index the transcript was cut at. */
+	from: number;
+	/** Transcript messages removed. */
+	messages: number;
+	/** Turns removed, the selected one included. */
+	turns: number;
 }
 
 export interface SessionUsage {
@@ -1505,6 +1516,101 @@ export class Sessions extends Service {
 		this.invalidateModelContext(session, session.transcript.length);
 		this.save(session);
 		this.changed(session.id);
+	}
+
+	/**
+	 * Deletes the turn at `turnIndex` and every later one — the "delete from here" action. The cut is
+	 * the selected prompt's index, never a step boundary, so a tool call and its result travel
+	 * together. Refused while a turn runs on any surface, while a tool call is suspended, or while
+	 * task work is in flight.
+	 *
+	 * `turnIndex` deliberately stays monotonic: journal entries and restore points key on it, so a
+	 * rewind could make a new turn reuse an old mark's number. Gaps after a deletion are safe.
+	 */
+	deleteFrom(session: Session, turnIndex: number): Deletion | string {
+		const turns = turnsOf(session.transcript);
+		const turn = turns.find((item) => item.index === turnIndex);
+		if (!turn || turn.promptAt === undefined) {
+			return 'That message is not a prompt that can be deleted.';
+		}
+		if (session.cursor) {
+			return 'This chat has a suspended tool call. Resume or stop it before deleting messages.';
+		}
+		const agent = this.ctx.get('agent') as { isRunning(sessionId: string): boolean } | undefined;
+		if (agent?.isRunning(session.id)) {
+			return 'A turn is running in this chat. Wait for it to finish or stop it before deleting messages.';
+		}
+		if (hasActiveWork(session)) {
+			return 'This chat has tasks in flight. Stop them in the Task Graph before deleting messages.';
+		}
+
+		const cut = turn.promptAt;
+		const messages = session.transcript.length - cut;
+		const removedTurns = turns.length - turn.index;
+		session.transcript = session.transcript.slice(0, cut);
+		session.marks = session.marks.filter((mark) => mark.length < cut);
+		trimNotes(session, cut);
+
+		if (session.quietReplies) {
+			const kept = session.quietReplies.filter((reply) => reply.anchor <= cut);
+			if (kept.length) {
+				session.quietReplies = kept;
+			} else {
+				delete session.quietReplies;
+			}
+		}
+
+		this.invalidateModelContext(session, cut);
+		if (!session.transcript.length) {
+			// A legacy summary can cover no messages at all; an empty chat has nothing to summarize.
+			session.modelContext = undefined;
+			this.verified.delete(session);
+		}
+		if (session.runtime) {
+			const promptIndex = new Map<number, number>();
+			session.transcript.forEach((message, index) => {
+				if (message.role === 'user' && typeof message.at === 'number') {
+					promptIndex.set(message.at, index);
+				}
+			});
+			const covers = session.modelContext?.covers ?? 0;
+			const kept = session.runtime.filter((entry) => (promptIndex.get(entry.at) ?? -1) >= covers);
+			if (kept.length) {
+				session.runtime = kept;
+			} else {
+				delete session.runtime;
+			}
+		}
+
+		if (session.subagents) {
+			const calls = new Set<string>();
+			for (const message of session.transcript) {
+				for (const call of message.toolCalls ?? []) {
+					calls.add(call.id);
+				}
+			}
+			const kept = Object.fromEntries(Object.entries(session.subagents).filter(([callId]) => calls.has(callId)));
+			if (Object.keys(kept).length) {
+				session.subagents = kept;
+			} else {
+				delete session.subagents;
+			}
+		}
+
+		// The measurement described the request that carried the removed messages, not this transcript.
+		session.lastInputTokens = undefined;
+		session.lastEstimateTokens = undefined;
+		session.lastInputModel = undefined;
+
+		this.save(session);
+		try {
+			this.sweepAttachments();
+		} catch {
+			// A sweep is best-effort: the transcript is already cut, and the next store open tries again.
+		}
+		this.ctx.get('audit')?.write(session.id, { kind: 'chat-delete', from: cut, messages, turns: removedTurns });
+		this.changed(session.id);
+		return { from: cut, messages, turns: removedTurns };
 	}
 
 	/**

@@ -31,6 +31,12 @@
 	const searchBox = $('search');
 	const scopeButton = $('chats-scope');
 	const jumpButton = $('jump-latest');
+	const editor = $('editor');
+	const deleteBar = $('delete-bar');
+	const deleteHint = $('delete-hint');
+	const deleteCount = $('delete-count');
+	const deleteConfirm = $('delete-confirm');
+	const deleteCancel = $('delete-cancel');
 	const tip = $('tip');
 
 	/* ------------------------------------------------------------------ tooltips */
@@ -842,6 +848,7 @@
 		fork: '<svg viewBox="0 0 16 16"><circle cx="4.6" cy="3.8" r="1.8"/><circle cx="4.6" cy="12.2" r="1.8"/><circle cx="11.4" cy="3.8" r="1.8"/><path d="M4.6 5.6v4.8M11.4 5.6c0 2.4-2 3.2-4.2 3.6"/></svg>',
 		again: '<svg viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8"/><path d="M13.4 2.6v3.3h-3.3"/></svg>',
 		pencil: '<svg viewBox="0 0 16 16"><path d="M10.8 2.6l2.6 2.6-8.1 8.1-3.3.7.7-3.3z"/><path d="M9.4 4l2.6 2.6"/></svg>',
+		trash: '<svg viewBox="0 0 16 16"><path d="M3.5 4.5h9"/><path d="M6.5 2.5h3"/><path d="M4.7 4.5l.5 8.5h5.6l.5-8.5"/><path d="M6.8 6.8v4M9.2 6.8v4"/></svg>',
 		bolt: '<svg viewBox="0 0 16 16"><path d="M9.2 1.8L3.8 8.9h3.1l-.5 5.3 5.6-7.3H8.8z"/></svg>',
 		chevron: '<svg viewBox="0 0 16 16"><path d="M4.4 6.2L8 9.8l3.6-3.6"/></svg>',
 	};
@@ -855,6 +862,7 @@
 			button.className = label === undefined ? 'act' : 'act text';
 			button.dataset.act = key;
 			button.dataset.tip = tip;
+			button.setAttribute('aria-label', tip);
 			if (label === undefined) {
 				button.innerHTML = ICONS[icon];
 			} else {
@@ -1029,6 +1037,8 @@
 
 	let turns = [];
 	let live = null;
+	/** The SillyTavern-style delete selection: from a turn to the newest, or null when idle. */
+	let deleteMode = null;
 	/** The current model-context summary, as sent by the host; `null` when the chat has none. */
 	let summaryInfo = null;
 	/** The loaded page: where it starts, how many turns exist, and whether older turns remain. */
@@ -3266,6 +3276,12 @@
 			const actions = [{ key: 'copy', icon: 'copy', tip: 'Copy message', run: (button) => copyAction(button, turn.prompt) }];
 			if (!readOnly && turnHasPrompt(turn)) {
 				actions.push({ key: 'edit', icon: 'pencil', tip: 'Edit this prompt and run it again', run: () => beginEdit(turn) });
+				actions.push({
+					key: 'delete',
+					icon: 'trash',
+					tip: 'Delete this message and every later turn',
+					run: () => startDeleteMode(turn),
+				});
 			}
 			const long = promptIsLong(turn);
 			if (long) {
@@ -3304,7 +3320,7 @@
 	 * the footer count says that before anything is sent; the host asks separately about files.
 	 */
 	function beginEdit(turn) {
-		if (running || (state && state.suspended) || turn.command || turn.notice || !turnHasPrompt(turn) || !window.__comonadComposer) {
+		if (deleteMode || running || (state && state.suspended) || turn.command || turn.notice || !turnHasPrompt(turn) || !window.__comonadComposer) {
 			return;
 		}
 		closeEdit();
@@ -3459,11 +3475,183 @@
 			button.hidden = !last || button.closest('.turn') !== last._root || running;
 		}
 		const suspended = Boolean(state && state.suspended);
-		for (const button of messagesEl.querySelectorAll('.msg.user .act[data-act="edit"]')) {
+		const blocked = running || suspended || taskWorkInFlight();
+		for (const button of messagesEl.querySelectorAll('.msg.user .act[data-act="edit"], .msg.user .act[data-act="delete"]')) {
 			const turn = button.closest('.turn')?._turn;
 			// An image-only or reference-only prompt has no text but is still a prompt to run again.
-			button.hidden = running || suspended || !turn || Boolean(turn.command) || !turnHasPrompt(turn);
+			button.hidden = blocked || !turn || Boolean(turn.command) || !turnHasPrompt(turn);
 		}
+	}
+
+	function totalTurnsNow() {
+		return Number(pageInfo.totalTurns) || (turns.length ? turns[0].index + turns.length : 0);
+	}
+
+	/** The transcript length the loaded page ends at, so a delete selection can notice a changed chat. */
+	function endNow() {
+		return turns.length ? turns[turns.length - 1].at : undefined;
+	}
+
+	/** Task work the transcript must not be cut under; the host checks the same thing again. */
+	function taskWorkInFlight() {
+		const counts = state && state.taskBoard && state.taskBoard.counts;
+		if (!counts) {
+			return false;
+		}
+		return (counts.queued || 0) + (counts.running || 0) + (counts.verifying || 0) > 0;
+	}
+
+	/**
+	 * Enters SillyTavern's delete mode: every turn becomes a target, and the chosen turn plus every
+	 * later one are tinted until the user confirms in the host's modal.
+	 */
+	function startDeleteMode(turn) {
+		if (deleteMode) {
+			if (turn) {
+				selectDeleteTurn(turn);
+			}
+			return;
+		}
+		if (running || submitting) {
+			addNotice('A turn is still running in this chat — wait for it to finish or stop it before deleting messages.');
+			return;
+		}
+		if (state && state.suspended) {
+			addNotice('This chat has a suspended tool call. Resume or stop it before deleting messages.');
+			return;
+		}
+		if (!state || !state.sessionId) {
+			addNotice('There is no chat to edit yet.');
+			return;
+		}
+		if (taskWorkInFlight()) {
+			addNotice('This chat has tasks in flight. Stop them in the Task Graph before deleting messages.');
+			return;
+		}
+		if (!turns.length) {
+			addNotice('This chat has no messages to delete.');
+			return;
+		}
+		closeEdit();
+		closeMention();
+		closeMenus();
+		closeToolMenus();
+		closePlanMenu(false);
+		closeSubagentView();
+		closeTaskGraphView();
+		deleteMode = {
+			sessionId: state.sessionId,
+			from: null,
+			at: undefined,
+			prompt: undefined,
+			totalTurns: totalTurnsNow(),
+			end: endNow(),
+			busy: false,
+		};
+		messagesEl.classList.add('selecting');
+		editor.classList.add('deleting');
+		editor.inert = true;
+		deleteBar.hidden = false;
+		applyDeleteSelection();
+		if (turn) {
+			selectDeleteTurn(turn);
+		}
+		updateDeleteBar();
+		deleteCancel.focus();
+		requestAnimationFrame(() => {
+			if (pinned) {
+				scroll(true);
+			}
+		});
+	}
+
+	function selectDeleteTurn(turn) {
+		if (!deleteMode || deleteMode.busy || !turn) {
+			return;
+		}
+		deleteMode.from = turn.index;
+		deleteMode.at = turn.at;
+		deleteMode.prompt = turn.prompt;
+		applyDeleteSelection();
+		updateDeleteBar();
+	}
+
+	/** Gives every turn its checkbox in the gutter and tints the selected suffix. */
+	function applyDeleteSelection() {
+		if (!deleteMode) {
+			return;
+		}
+		for (const turn of turns) {
+			const root = turn._root;
+			if (!root) {
+				continue;
+			}
+			let pick = null;
+			for (const child of root.children) {
+				if (child.classList && child.classList.contains('turn-pick')) {
+					pick = child;
+					break;
+				}
+			}
+			if (!pick) {
+				pick = document.createElement('button');
+				pick.type = 'button';
+				pick.className = 'turn-pick';
+				pick.setAttribute('role', 'checkbox');
+				pick.setAttribute('aria-label', 'Select this message and every later one');
+				pick.dataset.tip = 'Select this message and every later one';
+				root.insertBefore(pick, root.firstChild);
+			}
+			const selected = deleteMode.from !== null && turn.index >= deleteMode.from;
+			pick.setAttribute('aria-checked', selected ? 'true' : 'false');
+			root.classList.toggle('selected', selected);
+		}
+	}
+
+	function updateDeleteBar() {
+		if (!deleteMode) {
+			return;
+		}
+		const count = deleteMode.from === null ? 0 : Math.max(0, totalTurnsNow() - deleteMode.from);
+		deleteHint.textContent =
+			deleteMode.from === null
+				? 'Choose the first message to delete — it and every later turn will be removed.'
+				: 'The selected turn and every later turn will be deleted.';
+		deleteCount.textContent = count ? count + (count === 1 ? ' turn' : ' turns') : '';
+		deleteConfirm.disabled = !count || deleteMode.busy;
+		deleteConfirm.textContent = deleteMode.busy ? 'Waiting…' : 'Delete…';
+	}
+
+	/** Leaves the mode and restores the composer. Idempotent: a repaint may call it twice. */
+	function exitDeleteMode() {
+		const was = Boolean(deleteMode);
+		deleteMode = null;
+		messagesEl.classList.remove('selecting');
+		editor.classList.remove('deleting');
+		editor.inert = false;
+		deleteBar.hidden = true;
+		deleteHint.textContent = '';
+		deleteCount.textContent = '';
+		deleteConfirm.disabled = true;
+		deleteConfirm.textContent = 'Delete…';
+		for (const pick of messagesEl.querySelectorAll('.turn-pick')) {
+			pick.remove();
+		}
+		for (const root of messagesEl.querySelectorAll('.turn')) {
+			root.classList.remove('selected');
+		}
+		if (was && window.__comonadComposer) {
+			composer.focus();
+		}
+	}
+
+	function requestDelete() {
+		if (!deleteMode || deleteMode.from === null || deleteMode.busy) {
+			return;
+		}
+		deleteMode.busy = true;
+		updateDeleteBar();
+		vscode.postMessage({ type: 'deleteMessages', sessionId: deleteMode.sessionId, turn: deleteMode.from });
 	}
 
 	function welcome() {
@@ -3502,6 +3690,9 @@
 		rebuild.textContent = 'Rebuild';
 		rebuild.title = 'Rebuild this summary from the full conversation';
 		rebuild.addEventListener('click', () => {
+			if (deleteMode) {
+				return;
+			}
 			rebuild.disabled = true;
 			vscode.postMessage({ type: 'rebuildSummary', sessionId: state && state.sessionId });
 		});
@@ -3640,6 +3831,10 @@
 		if (summaryInfo) {
 			updateSummary(summaryInfo);
 		}
+		if (deleteMode) {
+			applyDeleteSelection();
+			updateDeleteBar();
+		}
 		renderLoadOlder();
 		// The older turns landed before the first `.turn`; a card anchored inside the range just
 		// loaded has to move down with its boundary instead of staying at the top of the page.
@@ -3664,6 +3859,20 @@
 			totalTurns: turns.length,
 			hasMore: Boolean(turns[0] && turns[0].index > 0),
 		};
+		// A repaint of the same transcript keeps the selection; a moved chat or a changed transcript
+		// drops it. This is what makes a hidden panel's resync and a display change harmless.
+		const keepDelete =
+			Boolean(deleteMode) &&
+			deleteMode.sessionId === sessionId &&
+			totalTurnsNow() === deleteMode.totalTurns &&
+			endNow() === deleteMode.end &&
+			(deleteMode.from === null ||
+				turns.some(
+					(turn) => turn.index === deleteMode.from && turn.at === deleteMode.at && turn.prompt === deleteMode.prompt,
+				));
+		if (deleteMode && !keepDelete) {
+			exitDeleteMode();
+		}
 		live = null;
 		// The editor's own DOM is about to be thrown away: destroy the instance before the redraw.
 		closeEdit();
@@ -3687,6 +3896,10 @@
 		}
 		if (summaryInfo) {
 			updateSummaryDetails(summaryInfo);
+		}
+		if (deleteMode && keepDelete) {
+			applyDeleteSelection();
+			updateDeleteBar();
 		}
 		renderLoadOlder();
 		// Quiet replies are nowhere else: the redraw that just emptied the transcript puts them back.
@@ -5015,6 +5228,26 @@
 		return false;
 	}
 
+	// Delete mode owns every click inside a turn: the range is the target, not the link or button it
+	// lands on. Summary cards, quiet cards and "load older" stay outside a turn and keep working.
+	messagesEl.addEventListener(
+		'click',
+		(event) => {
+			if (!deleteMode || deleteMode.busy) {
+				return;
+			}
+			const root = event.target.closest?.('.turn');
+			const turn = root && root._turn;
+			if (!turn) {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+			selectDeleteTurn(turn);
+		},
+		true,
+	);
+
 	messagesEl.addEventListener('click', (event) => {
 		if (handleRichClick(event)) {
 			return;
@@ -5170,6 +5403,9 @@
 
 	function setRunning(value) {
 		if (value && !running) {
+			if (deleteMode) {
+				exitDeleteMode();
+			}
 			closeEdit();
 			closeMention();
 			closeMenus();
@@ -5367,6 +5603,9 @@
 			return;
 		}
 		if (state.sessionId !== shownSession) {
+			if (deleteMode) {
+				exitDeleteMode();
+			}
 			// A query belongs to the session that was active when it was typed.
 			shownSession = state.sessionId;
 			closeMention();
@@ -5374,6 +5613,9 @@
 			// The overlay and the task graph belong to the chat they were opened from.
 			closeSubagentView();
 			closeTaskGraphView();
+		}
+		if (deleteMode && (state.suspended || taskWorkInFlight())) {
+			exitDeleteMode();
 		}
 		renderChats();
 		fillPill(modePill, state.modes, state.mode, 'Work mode — what the agent may do');
@@ -5655,7 +5897,22 @@
 					state.taskBoard = message.board || null;
 					renderTaskGraphPill();
 					syncDelegations();
+					if (deleteMode && taskWorkInFlight()) {
+						exitDeleteMode();
+					}
 				}
+				break;
+			case 'delete-mode':
+				startDeleteMode(null);
+				break;
+			case 'delete-cancelled':
+				if (deleteMode) {
+					deleteMode.busy = false;
+					updateDeleteBar();
+				}
+				break;
+			case 'delete-done':
+				exitDeleteMode();
 				break;
 			case 'turns':
 				if (message.prepend) {
@@ -6896,6 +7153,10 @@
 		}
 	}
 	async function submit() {
+		if (deleteMode) {
+			addNotice('Finish the delete selection or press Escape first.');
+			return;
+		}
 		if (running) {
 			addNotice('A turn is still running in this chat — press Stop or wait for it to finish.');
 			return;
@@ -6936,6 +7197,10 @@
 
 	/** Runs one of the generation types. `Normal` is Send; `Quiet` uses what is in the box. */
 	function runGeneration(trigger) {
+		if (deleteMode) {
+			addNotice('Finish the delete selection or press Escape first.');
+			return;
+		}
 		if (running) {
 			addNotice('A turn is still running in this chat — press Stop or wait for it to finish.');
 			return;
@@ -6982,6 +7247,8 @@
 
 	$('send').addEventListener('click', submit);
 	$('stop').addEventListener('click', requestStop);
+	deleteCancel.addEventListener('click', () => exitDeleteMode());
+	deleteConfirm.addEventListener('click', requestDelete);
 	// Every key, paste and drop in the composer arrives through the host callbacks above: the editor
 	// consumes Enter, Shift+Enter, paste and drop itself, and `composerKey` gives the picker its keys
 	// first. Nothing here listens to the mount: its content is the composer's DOM.
@@ -7022,6 +7289,11 @@
 		if (taskGraphShown) {
 			event.preventDefault();
 			closeTaskGraphView();
+			return;
+		}
+		if (deleteMode) {
+			event.preventDefault();
+			exitDeleteMode();
 			return;
 		}
 		// Escape only stops a running turn; with nothing running it must not poison the next one.

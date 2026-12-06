@@ -3,6 +3,16 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- **Messages can be deleted from a chosen turn to the newest.** `Sessions.deleteFrom()` resolves the
+  UI turn to its `promptAt` boundary, refuses while `cursor`, `agent.isRunning()` or active graph work
+  exists, then cuts the transcript and cleans the metadata the cut invalidates: marks at or after it,
+  fold notes and quiet cards beyond it, runtime snapshots for removed prompts, subagent links for
+  removed tool calls, a summary that covered removed messages, and the last-input measurement.
+  `turnIndex` stays a monotonic sequence so journal turn numbers never repeat; usage, created paths,
+  child sessions, task state and the audit trail are kept. The panel owns the native confirmation and
+  the `comonad.selectMessages` command; the webview owns the SillyTavern-style selection mode, the
+  range highlight, the per-prompt trash entry and a lifecycle that keeps a selection across identical
+  repaints (hidden-panel resync, display changes) but drops it when the chat or transcript changes.
 - **Dangerous commands have a policy of their own: ask, allow, or an independent LLM review.**
   `dangerousCommands` is a three-state setting beside `approval`; the two booleans a user might
   expect would leave "auto-approve" and "review" simultaneously true with no defined winner, so the

@@ -5241,7 +5241,7 @@ suite('Cordis kernel', () => {
 		};
 		const icons = new Map(manifest.contributes.commands.map((entry) => [entry.command, String(entry.icon ?? '')]));
 		const chatEntries = [...(manifest.contributes.menus['view/title'] ?? []), ...(manifest.contributes.menus['editor/title'] ?? [])].filter((entry) => String(entry.when).includes('comonad.chat'));
-		for (const id of ['comonad.toggleHistory', 'comonad.openSettings', 'comonad.newSession']) {
+		for (const id of ['comonad.toggleHistory', 'comonad.selectMessages', 'comonad.openSettings', 'comonad.newSession']) {
 			assert.ok(chatEntries.some((entry) => entry.command === id), `${id} is contributed to the chat title bar`);
 			assert.match(icons.get(id) ?? '', /^\$\(\w+\)$/, `${id} has a codicon`);
 		}
@@ -6057,10 +6057,15 @@ suite('Cordis kernel', () => {
 		try {
 			const notices: string[] = [];
 			kernel.ctx.on('agent/notice', (_ref, text) => notices.push(text));
+			let summaryCalls = 0;
 			useFakeModel(kernel, {
 				name: 'test',
 				async chat(request) {
-					if (request.reasoningEffort === 'none') {
+					if (request.messages.some((message) => message.content.startsWith('You summarize'))) {
+						summaryCalls += 1;
+					}
+					// The summary asks for no thinking; this endpoint thinks anyway, at either level.
+					if (request.reasoningEffort === 'none' || request.reasoningEffort === 'low') {
 						return { message: { role: 'assistant', content: '', reasoning: 'thinking hard' }, toolCalls: [], usage: { input: 10, output: 5 } };
 					}
 					return { message: { role: 'assistant', content: 'still answered' }, toolCalls: [], usage: { input: 1, output: 1 } };
@@ -6076,7 +6081,7 @@ suite('Cordis kernel', () => {
 					options: { reasoningEffort: 'none' },
 					rejectReasoningOnly: true,
 				}),
-				/only reasoning/,
+				/reasoning but no text/,
 			);
 			assert.strictEqual(
 				await kernel.ctx.model.complete({ model: 'auto', system: 'sys', prompt: 'user', ctx: makeCtx('test', 0, 'compaction'), options: { reasoningEffort: 'none' } }),
@@ -6097,8 +6102,123 @@ suite('Cordis kernel', () => {
 			const result = await kernel.ctx.agent.runTurn({ text: 'the newest ask', sessionId: 'reasoning-only' });
 
 			assert.strictEqual(result.text, 'still answered', 'the turn continues');
-			assert.strictEqual(notices.filter((text) => text.includes('only reasoning')).length, 1, 'the cause is named once');
+			assert.strictEqual(notices.filter((text) => text.includes('reasoning but no text')).length, 1, 'the cause is named once');
 			assert.strictEqual(kernel.ctx.sessions.require('reasoning-only').modelContext, undefined, 'nothing was recorded');
+			assert.strictEqual(summaryCalls, 2, 'one quiet call and one bounded retry, no more');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a summary that came back reasoning-only is retried with thinking headroom', async () => {
+		const kernel = await createTestKernel({ config: { compactionHeadroom: 20_000 } });
+		try {
+			const notices: string[] = [];
+			kernel.ctx.on('agent/notice', (_ref, text) => notices.push(text));
+			const summaries: { effort?: string; maxTokens?: number }[] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					if (request.messages.some((message) => message.content.startsWith('You summarize'))) {
+						summaries.push({ effort: request.reasoningEffort, maxTokens: request.maxTokens });
+						if (request.reasoningEffort === 'none') {
+							return { message: { role: 'assistant', content: '', reasoning: 'thinking hard' }, toolCalls: [], usage: { input: 10, output: 5 } };
+						}
+						return { message: { role: 'assistant', content: 'a real summary' }, toolCalls: [], usage: { input: 10, output: 5 } };
+					}
+					return { message: { role: 'assistant', content: 'still answered' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'thinking-summary');
+			session.contextWindow = 40_000;
+			session.policy.maxTokens = 500;
+			for (let turn = 0; turn < 5; turn += 1) {
+				session.transcript.push(
+					{ role: 'user', content: `old ask ${turn} ${'a'.repeat(8_000)}` },
+					{ role: 'assistant', content: `old answer ${turn} ${'b'.repeat(8_000)}` },
+				);
+			}
+			kernel.ctx.sessions.save(session);
+
+			const result = await kernel.ctx.agent.runTurn({ text: 'the newest ask', sessionId: 'thinking-summary' });
+
+			assert.strictEqual(result.text, 'still answered');
+			assert.strictEqual(kernel.ctx.sessions.require('thinking-summary').modelContext?.summary, 'a real summary', 'the fold was recorded');
+			assert.strictEqual(notices.filter((text) => text.startsWith('Could not summarize')).length, 0, 'the fold succeeded');
+			assert.deepStrictEqual(summaries.map((call) => call.effort), ['none', 'low']);
+			assert.deepStrictEqual(summaries.map((call) => call.maxTokens), [3_072, 8_192]);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a model known to think instead of answering starts quiet calls escalated', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const calls: { effort?: string; maxTokens?: number }[] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					calls.push({ effort: request.reasoningEffort, maxTokens: request.maxTokens });
+					if (request.reasoningEffort === 'none') {
+						return { message: { role: 'assistant', content: '', reasoning: 'thinking hard' }, toolCalls: [], usage: { input: 10, output: 5 } };
+					}
+					return { message: { role: 'assistant', content: 'quiet answer' }, toolCalls: [], usage: { input: 10, output: 5 } };
+				},
+			});
+			const quiet = (): Promise<string> =>
+				kernel.ctx.model.completeQuiet({
+					model: 'auto',
+					system: 'sys',
+					prompt: 'user',
+					ctx: makeCtx('test', 0, 'compaction'),
+					maxTokens: 3_072,
+					thinkingMaxTokens: 8_192,
+				});
+
+			assert.strictEqual(await quiet(), 'quiet answer');
+			assert.deepStrictEqual(calls.map((row) => row.effort), ['none', 'low'], 'the probe is retried once');
+			assert.deepStrictEqual(calls.map((row) => row.maxTokens), [3_072, 8_192]);
+
+			calls.length = 0;
+			assert.strictEqual(await quiet(), 'quiet answer');
+			assert.deepStrictEqual(calls.map((row) => row.effort), ['low'], 'the endpoint is remembered');
+			assert.deepStrictEqual(calls.map((row) => row.maxTokens), [8_192]);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a summary that answers without thinking is not retried', async () => {
+		const kernel = await createTestKernel({ config: { compactionHeadroom: 20_000 } });
+		try {
+			const summaries: { effort?: string; maxTokens?: number }[] = [];
+			useFakeModel(kernel, {
+				name: 'test',
+				async chat(request) {
+					if (request.messages.some((message) => message.content.startsWith('You summarize'))) {
+						summaries.push({ effort: request.reasoningEffort, maxTokens: request.maxTokens });
+						return { message: { role: 'assistant', content: 'a real summary' }, toolCalls: [], usage: { input: 10, output: 5 } };
+					}
+					return { message: { role: 'assistant', content: 'still answered' }, toolCalls: [], usage: { input: 1, output: 1 } };
+				},
+			});
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'quiet-summary');
+			session.contextWindow = 40_000;
+			session.policy.maxTokens = 500;
+			for (let turn = 0; turn < 5; turn += 1) {
+				session.transcript.push(
+					{ role: 'user', content: `old ask ${turn} ${'a'.repeat(8_000)}` },
+					{ role: 'assistant', content: `old answer ${turn} ${'b'.repeat(8_000)}` },
+				);
+			}
+			kernel.ctx.sessions.save(session);
+
+			const result = await kernel.ctx.agent.runTurn({ text: 'the newest ask', sessionId: 'quiet-summary' });
+
+			assert.strictEqual(result.text, 'still answered');
+			assert.strictEqual(kernel.ctx.sessions.require('quiet-summary').modelContext?.summary, 'a real summary');
+			assert.deepStrictEqual(summaries, [{ effort: 'none', maxTokens: 3_072 }], 'no retry when the first answer is text');
 		} finally {
 			await kernel.dispose();
 		}

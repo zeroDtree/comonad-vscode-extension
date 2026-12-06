@@ -189,6 +189,7 @@ async function main() {
 						'agent-output.test': 'src/test/agent-output.test.ts',
 						'authorization.test': 'src/test/authorization.test.ts',
 						'cancellation.test': 'src/test/cancellation.test.ts',
+						'chat-delete.test': 'src/test/chat-delete.test.ts',
 						'cache.test': 'src/test/cache.test.ts',
 						'composer.test': 'src/test/composer.test.ts',
 						'graph.test': 'src/test/graph.test.ts',

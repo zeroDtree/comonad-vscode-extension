@@ -5,7 +5,7 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 
 ## 会话
 
-标题栏有三个控件：**Recent Chats**、**Settings** 和 **New Session**。
+标题栏有四个控件：**Recent Chats**、**Select Messages**、**Settings** 和 **New Session**。
 
 - 聊天在发送第一条消息后才进入历史。
 - **Recent chats** 会搜索标题和消息正文，并在标题下显示匹配行。
@@ -96,6 +96,20 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
 
 用户提示词带有 **铅笔**。点击后气泡变成编辑器；发送会替换该提示词及其之后的所有回合。如果 agent 在该回合
 或之后写过文件，编辑器会提供 **Restore files too**。最新回合的 **Regenerate** 对回复做同样的询问。
+
+### 删除消息
+
+标题栏的 **Select Messages**、**Comonad: Select Messages to Delete** 命令，或提示词上的垃圾桶按钮会进入选择模式。
+点击想删除的第一条回合，它和之后的所有回合会高亮，输入框上方的条显示回合数量。**Delete…** 会用原生对话框
+确认确切的回合数与消息数；**Cancel**、`Esc` 或关闭对话框不会修改聊天。
+
+删除规则与 SillyTavern 相同：选中的回合也会被删除，连同之后的所有消息——回复、工具调用及其结果、折叠标记和
+quiet 卡片。切点总是落在用户提示词上，因此不会把工具调用和它的结果拆开。覆盖了被删消息的摘要会被丢弃；
+仅覆盖保留前缀的摘要保留。
+
+agent 写过的文件**不会**回滚：它们仍在 Changes 面板中，可 Keep/Undo。子会话、Task Graph、用量统计和审计记录
+都会保留。删除不可撤销；想留副本请先 fork 聊天。回合运行中、等待审批（暂停）时，或任何任务处于
+queued/running/verifying 时，删除会被拒绝。压缩不会删除聊天消息；只有这个显式操作会截断转录。
 
 ### 生成类型
 

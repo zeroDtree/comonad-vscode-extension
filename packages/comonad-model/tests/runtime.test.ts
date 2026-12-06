@@ -275,10 +275,17 @@ suite('runtime complete', () => {
 	test('a reasoning-only reply names the cause instead of returning empty', async () => {
 		const { runtime } = runtimeOf(async () => ({
 			message: { role: 'assistant', content: '', reasoning: 'thinking out loud' } as Message,
+			usage: { input: 10, output: 7 },
+			finish: 'length',
 		}));
 		await assert.rejects(
 			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), rejectReasoningOnly: true }),
-			(error: unknown) => error instanceof ModelError && error.code === 'empty_response',
+			(error: unknown) =>
+				error instanceof ModelError &&
+				error.code === 'empty_response' &&
+				/reasoning but no text/.test(error.message) &&
+				/7 output tokens, finish: length/.test(error.message) &&
+				/did not honor reasoningEffort "none"/.test(error.message),
 		);
 	});
 

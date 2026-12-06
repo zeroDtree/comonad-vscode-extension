@@ -10,6 +10,7 @@ import {
 	type AgentEvidence,
 	type PersistedOutcome,
 	type RunNotification,
+	type TaskGraph,
 	type TaskNode,
 	type TaskRun,
 	type TaskRunStatus,
@@ -60,6 +61,14 @@ export function isActiveRun(status: TaskRunStatus): boolean {
 /** A task with work in flight: what a user Stop may interrupt and what `cancel all` targets. */
 export function isActiveTask(status: TaskStatus): boolean {
 	return status === 'queued' || status === 'running' || status === 'verifying';
+}
+
+/** Work a chat must not have in flight before its transcript is cut: an active node or run. */
+export function hasActiveWork(session: { taskGraph?: TaskGraph; runs?: Record<string, TaskRun> }): boolean {
+	return Boolean(
+		session.taskGraph?.nodes.some((node) => isActiveTask(node.status)) ||
+			Object.values(session.runs ?? {}).some((run) => isActiveRun(run.status)),
+	);
 }
 
 /** The reason a user Stop writes on the node and its run; the board and the prompt both read it. */

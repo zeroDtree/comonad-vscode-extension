@@ -27,6 +27,13 @@ skill system
 
 ### Added
 
+- **Messages can be deleted from a chosen turn to the newest.** A prompt's trash action or
+  **Comonad: Select Messages to Delete** starts a selection; choosing a turn highlights it and every
+  later turn, and **Delete…** confirms with the exact turn/message counts in a native modal. The cut
+  always falls on a user prompt, so a tool call never loses its result; marks, fold markers, quiet
+  cards, runtime snapshots, subagent links and an invalidated summary are cleaned up with it, while
+  files, child sessions, the task graph, usage and the audit trail stay. Deletion is refused while a
+  turn is running or paused, or while task work is in flight.
 - **The user can stop a subagent from the chat.** Every live task carries **Stop** in its Task Graph
   card, on its delegation card and in the child overlay; the graph header offers **Stop all (n)** for
   the whole chat, and *Comonad: Stop All Subagents* does the same from the palette. A user stop is an

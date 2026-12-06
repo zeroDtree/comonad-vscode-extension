@@ -132,6 +132,17 @@ export interface CompleteCall {
 }
 
 /**
+ * A completion that must answer rather than think: the first attempt asks for `none`, and the
+ * retry needs a cap that still leaves room for the summary itself after the model's thoughts.
+ */
+export interface QuietCall extends CompleteCall {
+	/** The cap the first attempt asks for: enough for the answer alone. */
+	maxTokens: number;
+	/** The cap the retry asks for once the first reply proves the endpoint thinks anyway. */
+	thinkingMaxTokens: number;
+}
+
+/**
  * The user-scoped secret id for one provider endpoint. Two instances on the same endpoint share
  * one key. Hashed so a URL with a query does not become a huge keychain label.
  */
@@ -165,6 +176,8 @@ export class Model extends Service {
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	/** Display labels seen in the last listing, keyed by `provider:model`; `describe` is sync. */
 	private readonly labels = new Map<string, string>();
+	/** Endpoints that answered a `none` completion with reasoning only, keyed by ref and declaration. */
+	private readonly quietThinking = new Set<string>();
 
 	constructor(ctx: Context) {
 		super(ctx, 'model');
@@ -254,6 +267,54 @@ export class Model extends Service {
 			rejectReasoningOnly: call.rejectReasoningOnly,
 			onUsage: call.onUsage,
 		});
+	}
+
+	/**
+	 * A one-shot that must answer instead of thinking — a summary, not a reply. Some endpoints
+	 * cannot turn thinking off at all (a custom gateway in front of an always-thinking model, e.g.
+	 * GLM-5.3): the wire honestly sends nothing for `none`, the provider default keeps thinking on,
+	 * and the whole output budget can go to reasoning. The first reasoning-only reply is the
+	 * evidence; one retry at the shallowest level with room to think follows, and the endpoint is
+	 * remembered so later quiet calls start there instead of paying that probe again.
+	 */
+	async completeQuiet(call: QuietCall): Promise<string> {
+		this.ensureProvider();
+		const { wire, model, entry } = this.preview(call.model);
+		const ref = formatModelId(entry.id, model);
+		// The declaration and the endpoint are part of the key: adding `thinkingOff` or re-pointing
+		// the provider later re-arms the cheap probe instead of inheriting an old verdict.
+		const declared = typeof wire.options.thinkingOff === 'string' ? wire.options.thinkingOff : '';
+		const key = `${ref}|${declared}|${wire.baseURL}`;
+		// The retry never asks for less than the first attempt; the catalog only lowers the headroom.
+		const ceiling = wire.models.get(model)?.maxOutput ?? call.thinkingMaxTokens;
+		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
+		const attempt = (effort: string, maxTokens: number): Promise<string> =>
+			this.complete({
+				model: call.model,
+				system: call.system,
+				prompt: call.prompt,
+				ctx: call.ctx,
+				options: { ...call.options, reasoningEffort: effort, maxTokens },
+				timeoutMs: call.timeoutMs,
+				rejectReasoningOnly: true,
+				onUsage: call.onUsage,
+			});
+		if (this.quietThinking.has(key)) {
+			return attempt('low', escalated);
+		}
+		try {
+			return await attempt('none', call.maxTokens);
+		} catch (error) {
+			if (!(error instanceof ModelError) || error.code !== 'empty_response') {
+				throw error;
+			}
+			call.ctx.signal.throwIfAborted();
+			this.quietThinking.add(key);
+			this.ctx.log.message(
+				`quiet completion (${ref}): the endpoint answered with reasoning only; retrying at "low" with ${escalated} tokens`,
+			);
+			return attempt('low', escalated);
+		}
 	}
 
 	/**

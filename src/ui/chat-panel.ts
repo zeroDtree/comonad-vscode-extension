@@ -55,9 +55,10 @@ import {
 } from '../lib/task-graph';
 import { workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
 import { countRaw, formatTokens } from '../lib/tokens';
+import { hasActiveWork } from '../lib/runs';
 import { ChatWebviewAssets, type ChatAssetSpec } from '../services/chat-assets';
 import { slashName } from '../services/commands';
-import { inWorkspace, markForRestore, type Session, type SessionUsage } from '../services/sessions';
+import { inWorkspace, markForRestore, type Deletion, type Session, type SessionUsage } from '../services/sessions';
 import { explainDirty, restoreTo, unsavedPaths } from './journal-actions';
 import { WorkspaceFileCache, mentionResults } from './mentions';
 import { REFERENCE_LIMITS, scopeOf } from '../services/references';
@@ -251,6 +252,8 @@ export function chatPanel(ctx: Context): void {
 	} | null = null;
 	/** References picked in the editor before the chat webview finished loading, with their display text. */
 	let pendingReferences: { reference: ReferenceRequest; notation: string }[] = [];
+	/** A title-bar delete-mode request waiting for the chat webview to load, as a session id. */
+	let pendingDeleteMode: string | null = null;
 	/** The picker's file list, shared by every client and invalidated by a short TTL. */
 	const mentionFiles = new WorkspaceFileCache();
 	let seq = 0;
@@ -2180,6 +2183,100 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
+	/**
+	 * The host side of "delete from here": validates the guest's turn against the active session,
+	 * asks for confirmation with the exact counts, and revalidates after the dialog because a turn or
+	 * a task may have started while it was open.
+	 */
+	const deleteMessages = async (turnIndex: number, sessionId: string, source: vscode.Webview): Promise<void> => {
+		const refuse = (text: string): void => {
+			post({ type: 'notice', text }, source);
+			post({ type: 'delete-cancelled' }, source);
+		};
+		const session = ctx.sessions.active();
+		if (!session || !sessionId || session.id !== sessionId) {
+			refuse('That chat is no longer active.');
+			return;
+		}
+		if (running || ctx.agent.isRunning(session.id)) {
+			refuse('A turn is running in this chat. Wait for it to finish or stop it before deleting messages.');
+			return;
+		}
+		if (session.cursor) {
+			refuse('This chat has a suspended tool call. Resume or stop it before deleting messages.');
+			return;
+		}
+		if (hasActiveWork(session)) {
+			refuse('This chat has tasks in flight. Stop them in the Task Graph before deleting messages.');
+			return;
+		}
+		const turns = turnsOf(session.transcript);
+		const turn = Number.isInteger(turnIndex) ? turns.find((item) => item.index === turnIndex) : undefined;
+		if (!turn || turn.promptAt === undefined) {
+			refuse('That message is not a prompt that can be deleted.');
+			return;
+		}
+		const beforeLength = session.transcript.length;
+		const cut = turn.promptAt;
+		const removedTurns = turns.length - turn.index;
+		const removedMessages = beforeLength - cut;
+		const chatName = trimTitle(session.title) || 'this chat';
+		const answer = await vscode.window.showWarningMessage(
+			`Delete ${removedTurns} ${removedTurns === 1 ? 'turn' : 'turns'} from "${chatName}"?`,
+			{
+				modal: true,
+				detail:
+					`${removedMessages} ${removedMessages === 1 ? 'message' : 'messages'} will be removed, from the selected message to the newest one. ` +
+					'This cannot be undone — fork the chat first if you want a copy. ' +
+					'Files the agent wrote stay in the Changes panel.',
+			},
+			'Delete',
+		);
+		if (answer !== 'Delete') {
+			post({ type: 'delete-cancelled' }, source);
+			return;
+		}
+		const live = ctx.sessions.active();
+		if (!live || live.id !== sessionId) {
+			refuse('That chat is no longer active.');
+			return;
+		}
+		if (running || ctx.agent.isRunning(live.id) || live.cursor || hasActiveWork(live)) {
+			refuse('The chat started working while the confirmation was open. Stop it and try again.');
+			return;
+		}
+		if (live.transcript.length !== beforeLength) {
+			refuse('The chat changed while the confirmation was open. Select the turn again.');
+			return;
+		}
+		const liveTurns = turnsOf(live.transcript);
+		const now = liveTurns.length === turns.length ? liveTurns.find((item) => item.index === turnIndex) : undefined;
+		if (!now || now.promptAt !== cut || now.at !== turn.at || now.prompt !== turn.prompt) {
+			refuse('The chat changed while the confirmation was open. Select the turn again.');
+			return;
+		}
+		estimates.delete(live.id);
+		let outcome: Deletion | string;
+		try {
+			outcome = ctx.sessions.deleteFrom(live, turnIndex);
+		} catch (error) {
+			refuse(`Error: ${describe(error)}`);
+			return;
+		}
+		if (typeof outcome === 'string') {
+			refuse(outcome);
+			return;
+		}
+		post({ type: 'delete-done' }, source);
+		post(
+			{
+				type: 'notice',
+				text: `Deleted ${outcome.turns} ${outcome.turns === 1 ? 'turn' : 'turns'} (${outcome.messages} ${outcome.messages === 1 ? 'message' : 'messages'}).`,
+			},
+			source,
+		);
+	};
+
 	const resume = async (): Promise<void> => {
 		const session = ctx.sessions.active();
 		if (!session?.cursor || running) {
@@ -2383,6 +2480,13 @@ export function chatPanel(ctx: Context): void {
 					// Only this client is forgotten; another panel may be mid-turn with its own copy.
 					published.delete(source);
 					refresh();
+					if (pendingDeleteMode) {
+						const wanted = pendingDeleteMode;
+						pendingDeleteMode = null;
+						if (ctx.sessions.active()?.id === wanted) {
+							post({ type: 'delete-mode' }, source);
+						}
+					}
 					postPendingApprovals();
 					postPendingQuestions();
 					// References picked before the composer loaded are finally in place to receive them.
@@ -2685,6 +2789,12 @@ export function chatPanel(ctx: Context): void {
 							? undefined
 							: asReferenceSpans(trimmed.spans, trimmed.text, references, 'ingest');
 					await editPrompt(Number(message.turn), trimmed.text, message.restoreFiles === true, references, spans);
+					break;
+				}
+				case 'deleteMessages': {
+					const turn = typeof message.turn === 'number' && Number.isInteger(message.turn) ? message.turn : NaN;
+					const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+					await deleteMessages(turn, sessionId, source);
 					break;
 				}
 				case 'generate': {
@@ -3126,6 +3236,49 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
+	/** Starts the SillyTavern-style selection that deletes a turn and every later one. */
+	const selectMessages = async (): Promise<void> => {
+		const inform = (text: string): void => {
+			void vscode.window.showInformationMessage(`Comonad: ${text}`);
+		};
+		const session = ctx.sessions.active();
+		if (!session) {
+			inform('there is no chat to edit.');
+			return;
+		}
+		if (!turnsOf(session.transcript).length) {
+			inform('this chat has no messages to delete.');
+			return;
+		}
+		if (running || ctx.agent.isRunning(session.id)) {
+			inform('a turn is running in this chat. Wait for it to finish or stop it before deleting messages.');
+			return;
+		}
+		if (session.cursor) {
+			inform('this chat has a suspended tool call. Resume or stop it before deleting messages.');
+			return;
+		}
+		if (hasActiveWork(session)) {
+			inform('this chat has tasks in flight. Stop them in the Task Graph before deleting messages.');
+			return;
+		}
+		if (readyClients.size) {
+			await openChat();
+			for (const client of readyClients) {
+				post({ type: 'delete-mode' }, client);
+			}
+			return;
+		}
+		pendingDeleteMode = session.id;
+		await openChat();
+		if (pendingDeleteMode && readyClients.size) {
+			pendingDeleteMode = null;
+			for (const client of readyClients) {
+				post({ type: 'delete-mode' }, client);
+			}
+		}
+	};
+
 	/**
 	 * Put a structured reference in the composer of the chat the command just revealed. `notation`
 	 * is the display text; a caller without one gets it derived from the request.
@@ -3183,6 +3336,7 @@ export function chatPanel(ctx: Context): void {
 		chatUsed = false;
 		focusedClients.clear();
 		pendingReferences = [];
+		pendingDeleteMode = null;
 		mentionFiles.dispose();
 		syncFocus();
 		syncActive();
@@ -3192,6 +3346,7 @@ export function chatPanel(ctx: Context): void {
 	registerCommand(ctx, 'comonad.openChatWindow', () => openPanel({ popOut: true }));
 	// The title-bar icons are commands; the chat list itself lives in the webview.
 	registerCommand(ctx, 'comonad.toggleHistory', () => post({ type: 'toggleHistory' }));
+	registerCommand(ctx, 'comonad.selectMessages', () => selectMessages());
 }
 chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'runs', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'catalog', 'audit', 'log', 'host'];
 
@@ -3293,6 +3448,14 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 			</span>
 		</div>
 		<div id="changes-list"></div>
+	</div>
+	<div id="delete-bar" hidden role="region" aria-label="Delete messages" aria-describedby="delete-hint">
+		<span id="delete-hint" aria-live="polite"></span>
+		<span id="delete-count" aria-live="polite"></span>
+		<span id="delete-actions">
+			<button id="delete-cancel" type="button" class="ghost">Cancel</button>
+			<button id="delete-confirm" type="button" class="primary" disabled>Delete…</button>
+		</span>
 	</div>
 	<div id="editor">
 		<div id="composer-pastes" class="composer-pastes" hidden></div>

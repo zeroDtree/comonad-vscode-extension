@@ -289,6 +289,12 @@
         "icon": "$(history)"
       },
       {
+        "command": "comonad.selectMessages",
+        "title": "Comonad: Select Messages to Delete",
+        "category": "Comonad",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "comonad.reloadMcp",
         "title": "Comonad: Reload MCP Servers",
         "category": "Comonad"
@@ -463,6 +469,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "comonad.selectMessages",
+          "when": "view == comonad.chat",
+          "group": "navigation@1"
+        },
+        {
           "command": "comonad.openSettings",
           "when": "view == comonad.chat",
           "group": "navigation@2"
@@ -498,6 +509,11 @@
           "command": "comonad.toggleHistory",
           "when": "activeWebviewPanelId == comonad.chat",
           "group": "navigation@0"
+        },
+        {
+          "command": "comonad.selectMessages",
+          "when": "activeWebviewPanelId == comonad.chat",
+          "group": "navigation@1"
         },
         {
           "command": "comonad.openSettings",
