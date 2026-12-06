@@ -107,6 +107,13 @@ const NOTIFICATION_DELAY_MS = 500;
 export class Runs extends Service {
 	static inject = ['agent', 'orchestrator', 'sessions', 'settings', 'catalog', 'tools', 'mailbox', 'audit', 'log'];
 
+	/**
+	 * How long a settled notice waits before it may take the chat: a user prompt gets the first
+	 * chance. 500ms in production; a test seam, so a timing test asserts debounce periods instead
+	 * of sleeping through the real one.
+	 */
+	notificationDelayMs = NOTIFICATION_DELAY_MS;
+
 	private readonly bootId = randomUUID();
 	private readonly active = new Set<string>();
 	private readonly queues = new Map<string, string[]>();
@@ -1305,7 +1312,7 @@ export class Runs extends Service {
 		const timer = setTimeout(() => {
 			this.notificationTimers.delete(rootSessionId);
 			void this.pumpNotifications(rootSessionId);
-		}, NOTIFICATION_DELAY_MS);
+		}, this.notificationDelayMs);
 		this.notificationTimers.set(rootSessionId, timer);
 	}
 
@@ -1334,7 +1341,7 @@ export class Runs extends Service {
 			return;
 		}
 		const last = session.orchestration?.lastNotificationAt ?? 0;
-		if (Date.now() - last < NOTIFICATION_DELAY_MS) {
+		if (Date.now() - last < this.notificationDelayMs) {
 			this.scheduleNotification(rootSessionId);
 			return;
 		}

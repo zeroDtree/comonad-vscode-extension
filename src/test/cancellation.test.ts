@@ -10,18 +10,7 @@ import { objectSchema, type Message, type ToolCall, type ToolContext } from '../
 import { sanitizeTodos, todosFromTranscript } from '../lib/util';
 import { shellTools } from '../tools/shell';
 import { todoTools } from '../tools/todo';
-import { createTestKernel, useFakeModel } from './harness';
-
-/** Waits for a condition, so a test never depends on a fixed sleep. */
-async function until(check: () => boolean, ms = 4_000): Promise<void> {
-	const started = Date.now();
-	while (!check()) {
-		if (Date.now() - started > ms) {
-			throw new Error('condition was not met in time');
-		}
-		await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
-	}
-}
+import { createTestKernel, useFakeModel, waitFor } from './harness';
 
 /** Fails a promise that outlives its budget instead of letting the suite hang. */
 function within<T>(promise: Promise<T>, ms = 4_000): Promise<T> {
@@ -95,7 +84,7 @@ suite('Cancellation', () => {
 		const raced = abortable(controller.signal, work);
 		controller.abort();
 		await assert.rejects(raced);
-		await until(() => failed);
+		await waitFor('the late rejection to be handled', () => failed);
 		assert.ok(true, 'the late rejection was handled');
 	});
 
@@ -354,7 +343,7 @@ suite('Cancellation', () => {
 			// A surface that never answers: only the turn's signal can settle this request.
 			kernel.ctx.on('approval/request', () => new Promise(() => undefined));
 			const turn = kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
-			await until(() => Boolean(kernel.ctx.sessions.active()?.cursor));
+			await waitFor('the turn to suspend on the approval', () => Boolean(kernel.ctx.sessions.active()?.cursor));
 			assert.strictEqual(kernel.ctx.agent.stop(), true);
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
@@ -402,7 +391,7 @@ suite('Cancellation', () => {
 			kernel.ctx.sessions.save(session);
 			kernel.ctx.on('approval/request', () => new Promise(() => undefined));
 			const turn = kernel.ctx.agent.runTurn({ text: 'two', sessionId: 'reused-id', surface: 'test' });
-			await until(() => Boolean(kernel.ctx.sessions.require('reused-id').cursor));
+			await waitFor('the resumed turn to suspend', () => Boolean(kernel.ctx.sessions.require('reused-id').cursor));
 			assert.strictEqual(kernel.ctx.agent.stop(), true);
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
@@ -487,13 +476,13 @@ suite('Cancellation', () => {
 				process.env,
 				controller.signal,
 			);
-			await until(() => existsSync(pidFile));
+			await waitFor('the child pid file', () => existsSync(pidFile));
 			const child = Number(readFileSync(pidFile, 'utf8').trim());
 			assert.ok(alive(child), 'the background child is running');
 			controller.abort();
 			const result = await within(running, 3_000);
 			assert.strictEqual(result.aborted, true);
-			await until(() => !alive(child));
+			await waitFor('the child to exit', () => !alive(child));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

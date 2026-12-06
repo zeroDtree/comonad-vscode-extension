@@ -96,6 +96,12 @@ if (broker && realCode) {
 
 export default defineConfig({
 	files: 'out/test/**/*.test.js',
+	// The suite runs inside a real VS Code extension host: mocha's 2s unit-test default is not a
+	// budget anything here can meet on a shared runner. `slow` keeps a 1s+ test visible in the log.
+	mocha: {
+		timeout: 10_000,
+		slow: 1_000,
+	},
 	env,
 	...installation,
 	launchArgs: [

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as assert from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -188,11 +189,37 @@ export function fakeHost(root: string, values: Record<string, unknown>, workspac
 }
 
 /**
+ * Wait for what a real turn produces. Mocha's timeout is the outer bound; this one fails with the
+ * thing that was awaited, which is what a red CI log actually needs to read.
+ */
+export async function waitFor(
+	what: string,
+	check: () => boolean,
+	options: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<void> {
+	const timeoutMs = options.timeoutMs ?? 5_000;
+	const intervalMs = options.intervalMs ?? 10;
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (check()) {
+			return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, intervalMs));
+	}
+	assert.fail(`timed out after ${timeoutMs}ms waiting for ${what}`);
+}
+
+/**
  * A headless kernel. `skip` leaves a *feature* plugin out of the tree, which is how a test asks the
  * question a user asks with `cordis.yml`: does everything else still work without it?
  */
 export async function createTestKernel(
-	options: { config?: Record<string, unknown>; skip?: Array<'checkpoints'> } = {},
+	options: {
+		config?: Record<string, unknown>;
+		skip?: Array<'checkpoints'>;
+		/** Shrink the notification debounce so a timing test asserts periods, not wall clock. */
+		notificationDelayMs?: number;
+	} = {},
 ): Promise<TestKernel> {
 	const root = mkdtempSync(join(tmpdir(), 'comonad-'));
 	const workspace = join(root, 'ws');
@@ -307,6 +334,9 @@ export async function createTestKernel(
 	});
 	await fiber;
 	await readyPromise;
+	if (options.notificationDelayMs !== undefined) {
+		ctx.runs.notificationDelayMs = options.notificationDelayMs;
+	}
 	return {
 		ctx,
 		root,

@@ -2,7 +2,7 @@
 import * as assert from 'node:assert';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createTestKernel, useFakeModel, type FakeModel } from './harness';
+import { createTestKernel, useFakeModel, waitFor, type FakeModel, type TestKernel } from './harness';
 import { BUILTIN_ROLES } from '../lib/agents';
 import { COMONAD_BLOCK } from '../lib/blocks';
 import { clampResumeBudget } from '../lib/budget';
@@ -44,6 +44,16 @@ const waitCall = (ids: string[], until: 'settled' | 'verified' = 'verified', mod
 	name: 'task_wait',
 	arguments: JSON.stringify({ tasks: ids, mode, until, timeoutMs: 5000 }),
 });
+
+/** The debounce these tests run with: short enough to assert on, real enough to sequence turns. */
+const NOTIFY_DELAY = 20;
+
+/**
+ * The quiet window a "nothing woke" assertion waits: several debounce periods. That is stricter than
+ * the 700ms-vs-500ms gamble it replaces (1.4 periods) and an order of magnitude faster.
+ */
+const quiet = (kernel: TestKernel, periods = 5): Promise<void> =>
+	new Promise((resolve) => setTimeout(resolve, kernel.ctx.runs.notificationDelayMs * periods));
 
 function rootStep(request: { messages: Array<{ role: string; toolCalls?: ToolCall[] }> }): ToolCall['name'] | undefined {
 	const calls = request.messages.filter((message) => message.role === 'assistant').flatMap((message) => message.toolCalls ?? []);
@@ -1159,7 +1169,7 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('a user stop writes a notice and wakes one turn that must not resume it', async () => {
-		const kernel = await createTestKernel();
+		const kernel = await createTestKernel({ notificationDelayMs: NOTIFY_DELAY });
 		let startedA!: () => void;
 		const aStarted = new Promise<void>((resolve) => {
 			startedA = resolve;
@@ -1182,11 +1192,7 @@ suite('Orchestrator task loop', () => {
 			await aStarted;
 			const rootId = kernel.ctx.sessions.active()!.id;
 			await kernel.ctx.runs.stop(rootId, ['a']);
-
-			const deadline = Date.now() + 3000;
-			while (Date.now() < deadline && wakes === 0) {
-				await new Promise((resolve) => setTimeout(resolve, 20));
-			}
+			await waitFor('the wake turn', () => wakes === 1, { timeoutMs: 2_000 });
 			assert.strictEqual(wakes, 1, 'a user stop wakes exactly one notification turn');
 			assert.match(wakeText, /interrupted: stopped by the user/);
 			assert.match(wakeText, /The user stopped: a\./);
@@ -1209,7 +1215,7 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('background notifications off keeps a user stop in the inbox', async () => {
-		const kernel = await createTestKernel({ config: { backgroundNotifications: false } });
+		const kernel = await createTestKernel({ config: { backgroundNotifications: false }, notificationDelayMs: NOTIFY_DELAY });
 		let startedA!: () => void;
 		const aStarted = new Promise<void>((resolve) => {
 			startedA = resolve;
@@ -1222,7 +1228,9 @@ suite('Orchestrator task loop', () => {
 			await aStarted;
 			const rootId = kernel.ctx.sessions.active()!.id;
 			await kernel.ctx.runs.stop(rootId, ['a']);
-			await new Promise((resolve) => setTimeout(resolve, 800));
+			// Any wake that ignored the setting would still land inside this window: it is several
+			// debounce periods long, not an arbitrary sleep.
+			await quiet(kernel);
 
 			assert.strictEqual(wakes, 0, 'notifications off schedules no wake turn');
 			const after = kernel.ctx.sessions.require(rootId);
@@ -1238,7 +1246,7 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('a settled background run wakes a notification turn', async () => {
-		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' }, notificationDelayMs: NOTIFY_DELAY });
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -1298,12 +1306,9 @@ suite('Orchestrator task loop', () => {
 			await kernel.ctx.plugin(orchestrateTools);
 			await kernel.ctx.agent.runTurn({ text: 'notify me', surface: 'test' });
 			release();
-			const deadline = Date.now() + 1500;
 			const synthetic = (): boolean =>
 				kernel.ctx.sessions.active()!.transcript.some((message) => message.role === 'user' && message.synthetic === true);
-			while (Date.now() < deadline && (updates === 0 || !synthetic())) {
-				await new Promise((resolve) => setTimeout(resolve, 20));
-			}
+			await waitFor('the notice turn', () => updates > 0 && synthetic(), { timeoutMs: 2_000 });
 			assert.strictEqual(updates, 1, 'a notification turn ran');
 			assert.ok(synthetic(), 'the update is a synthetic prompt');
 			assert.strictEqual(
@@ -1328,7 +1333,7 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('a user turn wins over a background notification and the notice arrives afterwards', async () => {
-		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' }, notificationDelayMs: NOTIFY_DELAY });
 		let releaseChild!: () => void;
 		let releaseUser!: () => void;
 		const childGate = new Promise<void>((resolve) => {
@@ -1400,14 +1405,15 @@ suite('Orchestrator task loop', () => {
 			const userTurn = kernel.ctx.agent.runTurn({ text: 'chat now', surface: 'test' });
 			await userRunning;
 			releaseChild();
-			await new Promise((resolve) => setTimeout(resolve, 700));
+			// The settled notice may not take the chat while the user turn owns it. Wait for the run to
+			// settle, then sit through several debounce periods: a window derived from the delay says
+			// more than the fixed 700ms this used to sleep, and costs a fraction of it.
+			await waitFor('the run to settle', () => kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status === 'accepted');
+			await quiet(kernel);
 			assert.strictEqual(notifications, 0, 'the notification did not interrupt the user turn');
 			releaseUser();
 			await userTurn;
-			const deadline = Date.now() + 1200;
-			while (Date.now() < deadline && notifications === 0) {
-				await new Promise((resolve) => setTimeout(resolve, 20));
-			}
+			await waitFor('the notice turn', () => notifications > 0);
 			assert.strictEqual(notifications, 1, 'the notice arrived after the user turn');
 		} finally {
 			releaseChild();
@@ -1417,7 +1423,10 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('background notifications off leaves the notice in the inbox', async () => {
-		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto', backgroundNotifications: false } });
+		const kernel = await createTestKernel({
+			config: { orchestrationMode: 'auto', backgroundNotifications: false },
+			notificationDelayMs: NOTIFY_DELAY,
+		});
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -1472,11 +1481,8 @@ suite('Orchestrator task loop', () => {
 			await kernel.ctx.plugin(orchestrateTools);
 			await kernel.ctx.agent.runTurn({ text: 'quiet', surface: 'test' });
 			release();
-			const deadline = Date.now() + 900;
-			while (Date.now() < deadline && kernel.ctx.sessions.active()!.taskGraph?.nodes[0]?.status !== 'accepted') {
-				await new Promise((resolve) => setTimeout(resolve, 20));
-			}
-			await new Promise((resolve) => setTimeout(resolve, 600));
+			await waitFor('the run to settle', () => kernel.ctx.sessions.active()!.taskGraph?.nodes[0]?.status === 'accepted');
+			await quiet(kernel);
 			assert.strictEqual(notifications, 0, 'no notification turn starts when the setting is off');
 			assert.ok(kernel.ctx.sessions.active()!.inbox?.some((item) => !item.readAt), 'the notice stays unread in the inbox');
 		} finally {
@@ -1486,7 +1492,7 @@ suite('Orchestrator task loop', () => {
 	});
 
 	test('Stop on the main turn leaves background work running and pauses notifications', async () => {
-		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' } });
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' }, notificationDelayMs: NOTIFY_DELAY });
 		let releaseChild!: () => void;
 		const childGate = new Promise<void>((resolve) => {
 			releaseChild = resolve;
@@ -1560,10 +1566,13 @@ suite('Orchestrator task loop', () => {
 			const held = kernel.ctx.agent.runTurn({ text: 'hold', surface: 'test', signal: controller.signal });
 			await holdingStarted;
 			releaseChild();
-			await new Promise((resolve) => setTimeout(resolve, 700));
+			// The settled notice must not take the chat while the held turn owns it.
+			await waitFor('the run to settle', () => kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status === 'accepted');
+			await quiet(kernel);
 			controller.abort();
 			await held;
-			await new Promise((resolve) => setTimeout(resolve, 700));
+			// Abort pauses notifications: no wake turn even after several debounce periods.
+			await quiet(kernel);
 			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
 			assert.strictEqual(notifications, 0, 'Stop paused the notification turn');
 		} finally {
