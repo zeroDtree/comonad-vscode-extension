@@ -4,6 +4,11 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.2] — 2026-12-06
+
+- feat: introduce notification delay configuration and enhance test wait mechanisms
+- feat: enhance provider status handling with pending state and error reporting
+
 ## [0.6.1] — 2026-12-05
 
 - feat: update chat references from code to context and remove welcome lead sentence
