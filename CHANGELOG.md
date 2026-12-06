@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.3] — 2026-12-06
+
+- feat: implement chat message deletion functionality
+
 ## [0.6.2] — 2026-12-06
 
 - feat: introduce notification delay configuration and enhance test wait mechanisms
