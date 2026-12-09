@@ -2,7 +2,15 @@
 import * as assert from 'node:assert';
 import { isComonadPath, type FileChange, type JournalEntry, type JournalFile } from '../lib/journal';
 import { diffLines, hunkKey, sameDocumentText } from '../lib/line-diff';
-import { fileReviewBlocked, fileReviewIdle, fileReviewState, hunkAnchorLine, hunkViews } from '../lib/file-review-model';
+import {
+	fileReviewBlocked,
+	fileReviewIdle,
+	fileReviewState,
+	hunkAnchorLine,
+	hunkStartLine,
+	hunkViews,
+	nextHunkAfterAction,
+} from '../lib/file-review-model';
 import { fileSummary, findHunk, reviewBlocks, reviewedPaths, reviewState } from '../lib/review-model';
 import type { ReviewBlock } from '../lib/review-protocol';
 
@@ -238,6 +246,38 @@ suite('File review view model', () => {
 		// `current` has one line; an anchor of 1 is the line after it, which the guest draws at the
 		// document end. The model does not clamp: the guest owns the document's line count.
 		assert.strictEqual(views[0]!.anchorLine, 1);
+	});
+
+	test('hunkStartLine names the first new line, or the line after a pure deletion', () => {
+		assert.strictEqual(hunkStartLine({ newStart: 5, newLines: 1 }), 4, 'a replacement starts on its first new line');
+		assert.strictEqual(hunkStartLine({ newStart: 5, newLines: 3 }), 4, 'an insertion starts on its first added line');
+		assert.strictEqual(hunkStartLine({ newStart: 5, newLines: 0 }), 5, 'a pure deletion starts on the line that took its place');
+		assert.strictEqual(hunkStartLine({ newStart: 1, newLines: 0 }), 1, 'a deletion after the last line may equal the document line count');
+	});
+
+	test('nextHunkAfterAction follows document order after a keep', () => {
+		const baseline = Array.from({ length: 12 }, (_, index) => `line ${index + 1}\n`).join('');
+		const current = baseline.replace('line 3\n', 'changed 3\n').replace('line 7\n', 'changed 7\n').replace('line 11\n', 'changed 11\n');
+		const views = hunkViews(changeOf('a.txt', baseline, current).hunks);
+		assert.strictEqual(views.length, 3);
+
+		const afterKeep = views.filter((view) => view.key !== views[1]!.key);
+		assert.strictEqual(nextHunkAfterAction(afterKeep, views[1]!, 'keep')?.key, views[2]!.key);
+		assert.strictEqual(nextHunkAfterAction(views.filter((view) => view.key !== views[2]!.key), views[2]!, 'keep'), undefined, 'the last block has nowhere to go');
+		assert.strictEqual(nextHunkAfterAction(views, views[0]!, 'keep'), undefined, 'a block that is still present was not acted on');
+	});
+
+	test('nextHunkAfterAction uses the restored height after an undo', () => {
+		const acted = { key: 'acted', newStart: 10, newLines: 4, oldLines: 1 };
+		const before = { key: 'before', newStart: 5, newLines: 1, oldLines: 1 };
+		const after = { key: 'after', newStart: 12, newLines: 1, oldLines: 1 };
+		// The undone block starts at 0-based line 9 and leaves one line there; the next block starts at line 11.
+		assert.strictEqual(nextHunkAfterAction([before, after], acted, 'undo')?.key, 'after');
+		assert.strictEqual(nextHunkAfterAction([before], acted, 'undo'), undefined);
+
+		const insertion = { key: 'insertion', newStart: 4, newLines: 3, oldLines: 0 };
+		const following = { key: 'following', newStart: 4, newLines: 1, oldLines: 1 };
+		assert.strictEqual(nextHunkAfterAction([following], insertion, 'undo')?.key, 'following', 'undoing an insertion leaves the following block at its old line');
 	});
 
 	test('fileReviewState carries the baseline and marks binary content unreadable', () => {

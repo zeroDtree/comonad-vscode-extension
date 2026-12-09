@@ -53,7 +53,9 @@ undo/redo, save, the dirty dot and the close prompt are VS Code's own. Inserted 
 deleted lines are restored in place as real red rows that wrap and scroll like the rest of the file,
 with an **Undo** / **Keep** bar under each block. The deleted text is complete — VS Code's decoration
 API cannot draw inline text that spans or wraps lines, which is why this tab exists. It speaks the
-same journal as the other surfaces, so a decision made here shows up everywhere.
+same journal as the other surfaces, so a decision made here shows up everywhere. After **Keep** or
+**Undo**, the tab moves to the next change by default; **Next Change** (also `F8`) jumps there on
+demand, and the **Auto Jump** toggle turns the automatic move off — it starts on.
 
 Editing is editing and saving is saving: a save whose bytes differ from the agent's last write marks
 the file **Changed outside** (exactly as saving it in a normal editor would). Per-block actions keep

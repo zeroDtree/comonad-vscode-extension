@@ -10885,9 +10885,10 @@ suite('Markdown math plugin', () => {
 			assert.match(document, /default-src 'none'/);
 			assert.match(document, /script-src 'nonce-[^']+';/);
 			assert.doesNotMatch(document, /script-src [^;]*unsafe-inline/, 'no inline script may run');
-			for (const id of ['fr-top', 'fr-path', 'fr-open', 'fr-diff', 'fr-undo', 'fr-keep', 'fr-editor', 'fr-notice']) {
+			for (const id of ['fr-top', 'fr-path', 'fr-next', 'fr-auto', 'fr-open', 'fr-diff', 'fr-undo', 'fr-keep', 'fr-editor', 'fr-notice']) {
 				assert.match(document, new RegExp(`id="${id}"`), `${id} is part of the shell`);
 			}
+			assert.match(document, /id="fr-auto"[^>]*aria-pressed="true"/, 'Auto Jump starts on');
 			assert.match(document, />Open in Editor</, 'the escape hatch to the standard editor is named for what it does');
 		} finally {
 			panel.dispose();
@@ -10978,12 +10979,14 @@ suite('Markdown math plugin', () => {
 			assert.ok(messages.some((message) => message.type === 'ready'), 'the guest bundle loads and installs its listener');
 			// The webview DOM is not reachable from the extension host: a state that draws and reports
 			// no error is the assertion that CodeMirror and the merge view constructed.
+			const first = { key: '["2",1,"2",1]', anchorLine: 2, oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, additions: 1, deletions: 1 };
+			const second = { key: '["4",1,"4",1]', anchorLine: 4, oldStart: 4, oldLines: 1, newStart: 4, newLines: 1, additions: 1, deletions: 1 };
 			const state = {
 				path: 'src/a.py',
 				reason: 'ready',
 				message: '',
-				baseline: 'import os\nold line\nkeep\n',
-				hunks: [{ key: '["2",1,"2",1]', anchorLine: 2, oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, additions: 1, deletions: 1 }],
+				baseline: 'import os\nold one\nkeep\nold two\n',
+				hunks: [first, second],
 				created: false,
 				deleted: false,
 				changedOutside: false,
@@ -10992,9 +10995,11 @@ suite('Markdown math plugin', () => {
 				blockedReason: '',
 			};
 			await panel.webview.postMessage({ type: 'state', state });
-			await panel.webview.postMessage({ type: 'document', text: 'import os\nnew line\nkeep\n', languageId: 'python', tabSize: 4 });
+			await panel.webview.postMessage({ type: 'document', text: 'import os\nnew one\nkeep\nnew two\n', languageId: 'python', tabSize: 4 });
 			await panel.webview.postMessage({ type: 'dirty', dirty: true });
-			await panel.webview.postMessage({ type: 'replace', text: 'import os\nnewer line\nkeep\n' });
+			await panel.webview.postMessage({ type: 'replace', text: 'import os\nnewer one\nkeep\nnew two\n' });
+			// A refresh can drop one block while the other stays, without rebuilding the editor.
+			await panel.webview.postMessage({ type: 'state', state: { ...state, hunks: [second] } });
 			// The diff can disappear and come back without the editor being thrown away.
 			await panel.webview.postMessage({ type: 'state', state: { ...state, reason: 'no-pending', baseline: '', hunks: [], message: 'No pending changes for this file.' } });
 			await panel.webview.postMessage({ type: 'state', state });

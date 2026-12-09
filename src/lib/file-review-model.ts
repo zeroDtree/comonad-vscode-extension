@@ -20,6 +20,31 @@ export function hunkAnchorLine(hunk: LineHunk): number {
 	return hunk.newLines > 0 ? hunk.newStart - 1 + hunk.newLines : hunk.newStart;
 }
 
+/** The fields a guest needs to place a block in the document, without the display-only counts. */
+export type HunkPosition = Pick<FileHunkView, 'key' | 'newStart' | 'newLines' | 'oldLines'>;
+
+/**
+ * The 0-based line where a block starts: the first line it adds, or the line that took a pure
+ * deletion's place. The result may equal the file's line count; the guest clamps it.
+ */
+export function hunkStartLine(hunk: Pick<FileHunkView, 'newStart' | 'newLines'>): number {
+	return hunk.newLines > 0 ? hunk.newStart - 1 : hunk.newStart;
+}
+
+/**
+ * The block to reveal after keeping or undoing `acted`, in the refreshed list. A block still
+ * present means the action did not land, so nothing is revealed. The acted block occupies
+ * `newLines` in the current file and `oldLines` after an undo; the first remaining block at or
+ * below its far edge is the next one to review. `undefined` means there is no block below.
+ */
+export function nextHunkAfterAction<T extends HunkPosition>(hunks: readonly T[], acted: HunkPosition, action: 'keep' | 'undo'): T | undefined {
+	if (hunks.some((hunk) => hunk.key === acted.key)) {
+		return undefined;
+	}
+	const pivot = hunkStartLine(acted) + (action === 'undo' ? acted.oldLines : acted.newLines);
+	return hunks.find((hunk) => hunkStartLine(hunk) >= pivot);
+}
+
 /** Every block as the guest draws it, keyed the way the journal revalidates it. */
 export function hunkViews(hunks: LineHunk[]): FileHunkView[] {
 	return hunks.map((hunk) => {

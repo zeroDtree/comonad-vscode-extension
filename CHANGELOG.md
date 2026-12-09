@@ -31,6 +31,10 @@ skill system
 
 ### Added
 
+- **The File Review tab can move through changes one at a time.** **Next Change** (also `F8`) jumps
+  to the next block, looping at the end; **Keep** or **Undo** on a block moves to the next change
+  automatically, controlled by an **Auto Jump** toggle that starts on and is remembered per review
+  tab.
 - **Messages can be deleted from a chosen turn to the newest.** A prompt's trash action or
   **Comonad: Select Messages to Delete** starts a selection; choosing a turn highlights it and every
   later turn, and **Delete…** confirms with the exact turn/message counts in a native modal. The cut

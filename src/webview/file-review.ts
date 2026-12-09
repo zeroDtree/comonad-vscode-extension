@@ -40,7 +40,7 @@ import { toml as tomlMode } from '@codemirror/legacy-modes/mode/toml';
 import { html as htmlMode, xml as xmlMode } from '@codemirror/legacy-modes/mode/xml';
 import { yaml as yamlMode } from '@codemirror/legacy-modes/mode/yaml';
 import { diffLines, splitLines, stripEol } from '../lib/line-diff';
-import { hunkViews } from '../lib/file-review-model';
+import { hunkStartLine, hunkViews, nextHunkAfterAction } from '../lib/file-review-model';
 import type { FileHunkView, FileReviewChange, FileReviewGuestMessage, FileReviewHostMessage, FileReviewState } from '../lib/file-review-protocol';
 
 /**
@@ -78,6 +78,8 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const pathLabel = byId<HTMLSpanElement>('fr-path');
 const badges = byId<HTMLSpanElement>('fr-badges');
+const nextButton = byId<HTMLButtonElement>('fr-next');
+const autoButton = byId<HTMLButtonElement>('fr-auto');
 const openButton = byId<HTMLButtonElement>('fr-open');
 const diffButton = byId<HTMLButtonElement>('fr-diff');
 const undoFileButton = byId<HTMLButtonElement>('fr-undo');
@@ -92,6 +94,12 @@ let dirty = false;
 let language = 'plaintext';
 let tabSize = 4;
 let noticeTimer: number | undefined;
+/** The block last opened or revealed; Next starts after it. */
+let currentHunkKey: string | null = null;
+/** The block a Keep/Undo is acting on, kept until the refreshed state says what follows. */
+let pendingAction: { hunk: FileHunkView; action: 'keep' | 'undo' } | null = null;
+/** View preference, not a settings key: it travels with this review tab like Wrap in the Review tab. */
+let autoJump = (vscode.getState() as { autoJump?: boolean } | undefined)?.autoJump !== false;
 
 /** The value the tab is drawn with, read once: webviews reload on a theme change. */
 const dark = (() => {
@@ -304,6 +312,16 @@ function button(className: string, text: string, title: string, disabled: boolea
 	return element;
 }
 
+/** Remembers which block a Keep/Undo is acting on, so the refreshed state can reveal what follows. */
+function actOnHunk(action: 'keep' | 'undo', hunk: FileHunkView): void {
+	pendingAction = { hunk, action };
+	if (action === 'keep') {
+		post({ type: 'keepHunk', hunk: hunk.key });
+	} else {
+		post({ type: 'undoHunk', hunk: hunk.key });
+	}
+}
+
 /** One block's Cursor-like bar: the counts on the left, Undo and Keep on the right. */
 class HunkBar extends WidgetType {
 	constructor(
@@ -324,10 +342,10 @@ class HunkBar extends WidgetType {
 		meta.className = 'fr-hunk-meta';
 		meta.textContent = `+${this.hunk.additions} −${this.hunk.deletions}`;
 		const undo = button('fr-hunk-button', '↶ Undo', this.blocked || 'Restore this block to the baseline', Boolean(this.blocked), () =>
-			post({ type: 'undoHunk', hunk: this.hunk.key }),
+			actOnHunk('undo', this.hunk),
 		);
 		const keep = button('fr-hunk-button fr-hunk-keep', '✓ Keep', this.blocked || 'Accept this block into the baseline', Boolean(this.blocked), () =>
-			post({ type: 'keepHunk', hunk: this.hunk.key }),
+			actOnHunk('keep', this.hunk),
 		);
 		bar.append(meta, undo, keep);
 		return bar;
@@ -551,6 +569,9 @@ function renderHeader(current: FileReviewState): void {
 		badge('Large', '', 'Too large or too different to diff block by block; the file is shown as it is on disk.');
 	}
 
+	const canJump = Boolean(view) && current.reason === 'ready' && !current.truncated && current.hunks.length > 0 && !dirty;
+	nextButton.disabled = !canJump;
+	nextButton.title = canJump ? 'Jump to the next change (F8)' : dirty ? 'Save the file first' : current.blockedReason || 'No changes to jump to';
 	const pendingTab = current.reason === 'ready' || current.reason === 'binary' || current.reason === 'too-large';
 	openButton.disabled = false;
 	openButton.title = 'Open the file in VS Code’s editor beside this tab';
@@ -560,6 +581,12 @@ function renderHeader(current: FileReviewState): void {
 	undoFileButton.title = dirty ? 'Save the file first' : 'Restore the accepted baseline';
 	keepFileButton.disabled = !pendingTab || dirty;
 	keepFileButton.title = dirty ? 'Save the file first' : 'Accept this file as it is now';
+}
+
+function applyAutoJump(): void {
+	autoButton.setAttribute('aria-pressed', String(autoJump));
+	autoButton.classList.toggle('is-active', autoJump);
+	autoButton.title = autoJump ? 'Jump to the next change after Keep or Undo' : 'Stay on the current change after Keep or Undo';
 }
 
 /** A reason without a diff still keeps the editor: this is a file tab, not a review-only view. */
@@ -625,6 +652,13 @@ function extensions(): Extension[] {
 						return true;
 					},
 				},
+				{
+					key: 'F8',
+					run: () => {
+						nextChange();
+						return true;
+					},
+				},
 			]),
 		),
 		keymap.of([...closeBracketsKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
@@ -659,17 +693,84 @@ function extensions(): Extension[] {
 	return extensions;
 }
 
+function canNavigate(): boolean {
+	return Boolean(view && state && state.reason === 'ready' && !state.truncated && !dirty && state.hunks.length > 0);
+}
+
+/** Puts a block's first line in the middle of the view; the document itself is untouched. */
+function revealHunk(hunk: FileHunkView): void {
+	if (!view) {
+		return;
+	}
+	const line = hunkStartLine(hunk);
+	const target = view.state.doc.line(Math.max(0, Math.min(view.state.doc.lines - 1, line)) + 1).from;
+	currentHunkKey = hunk.key;
+	view.dispatch({ effects: EditorView.scrollIntoView(target, { y: 'center' }) });
+	view.focus();
+}
+
+/** Next Change: from the last opened/revealed block, or from the last action when it removed its block. */
+function nextChange(): void {
+	if (!canNavigate() || !state) {
+		return;
+	}
+	const hunks = state.hunks;
+	const pending = pendingAction;
+	if (pending && !hunks.some((hunk) => hunk.key === pending.hunk.key)) {
+		const target = nextHunkAfterAction(hunks, pending.hunk, pending.action);
+		pendingAction = null;
+		if (target) {
+			revealHunk(target);
+			return;
+		}
+	}
+	const index = currentHunkKey ? hunks.findIndex((hunk) => hunk.key === currentHunkKey) : -1;
+	const target = hunks[index + 1] ?? hunks[0];
+	if (target) {
+		revealHunk(target);
+	}
+}
+
+/**
+ * After Keep/Undo, reveal the next block in the refreshed state. A block still present means the
+ * action was refused or stale, so the view stays put; the pending action stays available for Next
+ * while Auto Jump is off.
+ */
+function maybeRevealAfterAction(): void {
+	const pending = pendingAction;
+	if (!pending) {
+		return;
+	}
+	if (!state || state.reason !== 'ready' || state.truncated) {
+		pendingAction = null;
+		return;
+	}
+	if (!autoJump || dirty) {
+		return;
+	}
+	if (state.hunks.some((hunk) => hunk.key === pending.hunk.key)) {
+		pendingAction = null;
+		return;
+	}
+	const target = nextHunkAfterAction(state.hunks, pending.hunk, pending.action);
+	pendingAction = null;
+	if (target) {
+		requestAnimationFrame(() => {
+			if (autoJump && state?.hunks.some((hunk) => hunk.key === target.key)) {
+				revealHunk(target);
+			}
+		});
+	}
+}
+
 function scrollToFirstChange(): void {
-	if (!view || !state || state.reason !== 'ready' || dirty) {
+	if (!canNavigate() || !state) {
 		return;
 	}
 	const first = state.hunks[0];
-	if (!first) {
-		return;
+	if (first) {
+		revealHunk(first);
 	}
-	const line = first.newLines > 0 ? first.newStart - 1 : first.newStart;
-	const target = view.state.doc.line(Math.max(0, Math.min(view.state.doc.lines - 1, line)) + 1).from;
-	view.dispatch({ effects: EditorView.scrollIntoView(target, { y: 'center' }) });
 }
 
 /** Builds the editor for the document the host owns; the view is created exactly once. */
@@ -723,6 +824,13 @@ function replaceDocument(text: string): void {
 	});
 	view.setState(next);
 	view.scrollDOM.scrollTop = scrollTop;
+	// If the refreshed state arrived before this replacement, the block is already gone from it;
+	// retry the reveal now that the document has caught up. The old state still has the key, so a
+	// normal undo's replace is a no-op here and `applyState` below owns the decision.
+	const pending = pendingAction;
+	if (pending && state && !state.hunks.some((hunk) => hunk.key === pending.hunk.key)) {
+		maybeRevealAfterAction();
+	}
 }
 
 function applyState(next: FileReviewState): void {
@@ -736,7 +844,11 @@ function applyState(next: FileReviewState): void {
 	if (!view) {
 		return;
 	}
+	if (currentHunkKey && !next.hunks.some((hunk) => hunk.key === currentHunkKey)) {
+		currentHunkKey = null;
+	}
 	updateReview();
+	maybeRevealAfterAction();
 }
 
 /* ---------------------------------------------------------------- messages */
@@ -773,9 +885,17 @@ window.addEventListener('message', (event: MessageEvent<FileReviewHostMessage>) 
 	}
 });
 
+nextButton.addEventListener('click', () => nextChange());
+autoButton.addEventListener('click', () => {
+	autoJump = !autoJump;
+	applyAutoJump();
+	const saved = (vscode.getState() as { autoJump?: boolean } | undefined) ?? {};
+	vscode.setState({ ...saved, autoJump });
+});
 openButton.addEventListener('click', () => post({ type: 'openEditor' }));
 diffButton.addEventListener('click', () => post({ type: 'openDiff' }));
 undoFileButton.addEventListener('click', () => post({ type: 'undoFile' }));
 keepFileButton.addEventListener('click', () => post({ type: 'keepFile' }));
 
+applyAutoJump();
 post({ type: 'ready' });

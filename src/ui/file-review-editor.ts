@@ -70,6 +70,8 @@ export function fileReviewDocument(webview: vscode.Webview, extensionUri: vscode
 	<span id="fr-badges"></span>
 	<span class="fr-spacer"></span>
 	<span id="fr-actions">
+		<button id="fr-next" type="button" title="Jump to the next change (F8)" aria-keyshortcuts="F8" disabled>Next Change</button>
+		<button id="fr-auto" type="button" aria-pressed="true" title="Jump to the next change after Keep or Undo">Auto Jump</button>
 		<button id="fr-open" type="button">Open in Editor</button>
 		<button id="fr-diff" type="button">Open Diff</button>
 		<button id="fr-undo" type="button">Undo File</button>
