@@ -98,6 +98,8 @@ let noticeTimer: number | undefined;
 let currentHunkKey: string | null = null;
 /** The block a Keep/Undo is acting on, kept until the refreshed state says what follows. */
 let pendingAction: { hunk: FileHunkView; action: 'keep' | 'undo' } | null = null;
+/** True from a Keep/Undo click until the refreshed state arrives; disables every block action. */
+let actionBusy = false;
 /** View preference, not a settings key: it travels with this review tab like Wrap in the Review tab. */
 let autoJump = (vscode.getState() as { autoJump?: boolean } | undefined)?.autoJump !== false;
 
@@ -315,6 +317,8 @@ function button(className: string, text: string, title: string, disabled: boolea
 /** Remembers which block a Keep/Undo is acting on, so the refreshed state can reveal what follows. */
 function actOnHunk(action: 'keep' | 'undo', hunk: FileHunkView): void {
 	pendingAction = { hunk, action };
+	actionBusy = true;
+	updateReview();
 	if (action === 'keep') {
 		post({ type: 'keepHunk', hunk: hunk.key });
 	} else {
@@ -521,23 +525,35 @@ const reviewField = StateField.define<DecorationSet>({
 	provide: (field) => EditorView.decorations.from(field),
 });
 
+function sameReviewData(next: ReviewData): boolean {
+	if (next.blocked !== reviewData.blocked || next.diffable !== reviewData.diffable || next.live !== reviewData.live || next.baseline !== reviewData.baseline) {
+		return false;
+	}
+	if (next.hunks.length !== reviewData.hunks.length) {
+		return false;
+	}
+	return next.hunks.every((hunk, index) => hunk.key === reviewData.hunks[index]?.key);
+}
+
 function updateReview(): void {
 	if (!view) {
 		return;
 	}
 	const current = state;
 	const diffable = Boolean(current && current.reason === 'ready' && !current.truncated);
-	view.dispatch({
-		effects: setReview.of({
-			// While the buffer is unsaved the host's hunks describe the file on disk, so the guest
-			// diffs the baseline against the buffer itself (see `liveHunks`).
-			hunks: current && diffable && !dirty ? current.hunks : [],
-			blocked: dirty ? DIRTY_BLOCKED : (current?.blockedReason ?? ''),
-			baseline: current && diffable ? current.baseline : '',
-			diffable,
-			live: diffable && dirty,
-		}),
-	});
+	const next: ReviewData = {
+		// While the buffer is unsaved the host's hunks describe the file on disk, so the guest
+		// diffs the baseline against the buffer itself (see `liveHunks`).
+		hunks: current && diffable && !dirty ? current.hunks : [],
+		blocked: actionBusy ? 'Working…' : dirty ? DIRTY_BLOCKED : (current?.blockedReason ?? ''),
+		baseline: current && diffable ? current.baseline : '',
+		diffable,
+		live: diffable && dirty,
+	};
+	if (sameReviewData(next)) {
+		return;
+	}
+	view.dispatch({ effects: setReview.of(next) });
 }
 
 /* ---------------------------------------------------------------- rendering */
@@ -745,11 +761,11 @@ function maybeRevealAfterAction(): void {
 		pendingAction = null;
 		return;
 	}
-	if (!autoJump || dirty) {
-		return;
-	}
 	if (state.hunks.some((hunk) => hunk.key === pending.hunk.key)) {
 		pendingAction = null;
+		return;
+	}
+	if (!autoJump || dirty) {
 		return;
 	}
 	const target = nextHunkAfterAction(state.hunks, pending.hunk, pending.action);
@@ -847,8 +863,17 @@ function applyState(next: FileReviewState): void {
 	if (currentHunkKey && !next.hunks.some((hunk) => hunk.key === currentHunkKey)) {
 		currentHunkKey = null;
 	}
+	if (actionBusy && (!pendingAction || !next.hunks.some((hunk) => hunk.key === pendingAction!.hunk.key))) {
+		actionBusy = false;
+	}
 	updateReview();
 	maybeRevealAfterAction();
+	if (actionBusy && !pendingAction) {
+		actionBusy = false;
+		// The action was refused or stale: repaint once with the normal buttons after the pending
+		// marker is cleared instead of leaving the block stuck on "Working…".
+		updateReview();
+	}
 }
 
 /* ---------------------------------------------------------------- messages */

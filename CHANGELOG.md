@@ -35,6 +35,10 @@ skill system
   to the next block, looping at the end; **Keep** or **Undo** on a block moves to the next change
   automatically, controlled by an **Auto Jump** toggle that starts on and is remembered per review
   tab.
+- **Keep and Undo in the File Review tab respond immediately and skip redundant journal work.**
+  A block shows a short `Working…` disabled state while the action runs, and the journal/refresh
+  path avoids duplicate file hashing, pending scans and diff passes. The final Keep/Undo result and
+  all review checks are unchanged.
 - **Messages can be deleted from a chosen turn to the newest.** A prompt's trash action or
   **Comonad: Select Messages to Delete** starts a selection; choosing a turn highlights it and every
   later turn, and **Delete…** confirms with the exact turn/message counts in a native modal. The cut

@@ -6,10 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { Service, type Context } from 'cordis';
 import { parseDiffs, type JournalHunk } from '../lib/diff';
-import { applyHunk, diffLines, hunkKey, type LineHunk } from '../lib/line-diff';
+import { applyHunk, diffLines, hunkKey, type DiffResult, type LineHunk } from '../lib/line-diff';
 import {
 	ChangedOutsideError,
 	DirtyEditorError,
+	StaleChangeError,
 	isComonadPath,
 	type Blob,
 	type FileChange,
@@ -113,6 +114,10 @@ export class Checkpoints extends Service implements JournalApi {
 	private readonly blobs = new Map<string, Buffer>();
 	/** The empty blob's hash, by repository: it is the same blob in every one, but hashed once each. */
 	private readonly empties = new Map<string, string>();
+	/** Content-addressed line diffs: a blob hash names exact bytes, so a hit is never stale. */
+	private readonly lineDiffs = new Map<string, DiffResult>();
+	/** The same cache for the `git diff` view the pending listings need. */
+	private readonly fileDiffs = new Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>();
 	/** A fresh name for each temporary review index, so two diffs at once cannot share one. */
 	private reviewIndex = 0;
 	/** One initialization per shadow repository: parallel first writes must not race `git init`. */
@@ -210,8 +215,9 @@ export class Checkpoints extends Service implements JournalApi {
 		// remains pending and comes back when the setting is off. A named file (`includeExcluded`) is
 		// read as usual: the setting trims listings, not an explicit open.
 		const hide = options.includeExcluded !== true && this.ctx.settings.get().excludeComonadFromReview;
+		const only = options.paths ? new Set(options.paths.map(relativePath)) : undefined;
 		const paths = [...new Set(doc.entries.map((entry) => entry.path))].filter(
-			(path) => (!hide || !isComonadPath(path)) && working(doc.entries, path).length > 0,
+			(path) => (!only || only.has(path)) && (!hide || !isComonadPath(path)) && working(doc.entries, path).length > 0,
 		);
 		if (paths.length === 0) {
 			return { available: true, files: [] };
@@ -238,7 +244,7 @@ export class Checkpoints extends Service implements JournalApi {
 				? new Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>()
 				: await this.diffs(
 						repo,
-						changed.map((item) => ({ path: item.path, baseline: item.baseline })),
+						changed.map((item) => ({ path: item.path, baseline: item.baseline, current: item.now })),
 					);
 		return {
 			available: true,
@@ -402,7 +408,9 @@ export class Checkpoints extends Service implements JournalApi {
 		// The current side is the file itself; reading it beats a `git cat-file` process.
 		const currentBytes = now ? ((await this.workBytes(repo, rel)) ?? Buffer.alloc(0)) : Buffer.alloc(0);
 		const binary = isBinary(baselineBytes) || isBinary(currentBytes);
-		const diff = binary ? { hunks: [], truncated: false } : diffLines(baselineBytes.toString('utf8'), currentBytes.toString('utf8'));
+		const baselineText = baselineBytes.toString('utf8');
+		const currentText = currentBytes.toString('utf8');
+		const diff = binary ? { hunks: [], truncated: false } : this.lineDiff(baseline, now, baselineText, currentText);
 		return {
 			path: rel,
 			baseline: baselineBytes.toString('utf8'),
@@ -422,14 +430,14 @@ export class Checkpoints extends Service implements JournalApi {
 	 * longer where the caller saw them all refuse first. The review surfaces pass `overwrite: 'all'`
 	 * because their blocks come from a diff of the current disk text.
 	 */
-	async keepHunk(workspace: string, sessionId: string, path: string, hunk: LineHunk, options: KeepHunkOptions = {}): Promise<void> {
-		await this.queued(async () => {
+	async keepHunk(workspace: string, sessionId: string, path: string, hunk: LineHunk, options: KeepHunkOptions = {}): Promise<FileChange | undefined> {
+		return this.queued(async () => {
 			const repo = await this.open(workspace, sessionId);
 			const rel = relativePath(path);
 			const doc = await this.load(repo);
 			const work = working(doc.entries, rel);
 			if (!work.length) {
-				throw new Error(`${rel} is not pending review`);
+				throw new StaleChangeError(`${rel} is not pending review`);
 			}
 			if (options.isDirty?.(rel)) {
 				throw new DirtyEditorError([rel]);
@@ -445,26 +453,42 @@ export class Checkpoints extends Service implements JournalApi {
 				throw new Error(`${rel} is not text`);
 			}
 			const baselineText = baselineBytes.toString('utf8');
-			const result = diffLines(baselineText, currentBytes.toString('utf8'));
+			const currentText = currentBytes.toString('utf8');
+			const result = this.lineDiff(baseline, now, baselineText, currentText);
 			if (result.truncated) {
 				throw new Error(`${rel} is too large to keep one block at a time`);
 			}
 			const located = result.hunks.find((candidate) => hunkKey(candidate) === hunkKey(hunk));
 			if (!located) {
-				throw new Error('the file changed since this change was shown');
+				throw new StaleChangeError();
 			}
-			const nextBlob = await this.storeText(repo, applyHunk(baselineText, located));
+			const nextBaselineText = applyHunk(baselineText, located);
+			const nextBlob = await this.storeText(repo, nextBaselineText);
 			if (nextBlob === now) {
 				// The whole file is accepted now: the file-level keep, without the second command.
 				const last = lastOf(work)!;
 				last.accepted = true;
 				last.acceptedAt = Date.now();
 				delete doc.baselines[rel];
-			} else {
-				doc.baselines[rel] = [...(doc.baselines[rel] ?? []), { blob: nextBlob, at: Date.now() }];
+				await this.save(repo, doc);
+				this.ctx.emit('checkpoints/changed');
+				return undefined;
 			}
+			doc.baselines[rel] = [...(doc.baselines[rel] ?? []), { blob: nextBlob, at: Date.now() }];
 			await this.save(repo, doc);
 			this.ctx.emit('checkpoints/changed');
+			const after = this.lineDiff(nextBlob, now, nextBaselineText, currentText);
+			return {
+				path: rel,
+				baseline: nextBaselineText,
+				current: currentText,
+				hunks: after.hunks,
+				created: work[0]!.before === null,
+				deleted: now === null,
+				changedOutside: now !== lastOf(work)!.after,
+				truncated: after.truncated,
+				binary: false,
+			};
 		});
 	}
 
@@ -605,20 +629,84 @@ export class Checkpoints extends Service implements JournalApi {
 		return this.hashFiles(
 			repo,
 			paths.map((path) => join(repo.work, relativePath(path))),
+			false,
 		);
 	}
 
+	/** A key for a pair of content-addressed blobs: equal bytes always produce the same key. */
+	private diffKey(baseline: Blob, current: Blob): string {
+		return `${baseline ?? ''}\u0000${current ?? ''}`;
+	}
+
+	/** A cached line diff for a baseline/current blob pair. */
+	private lineDiff(baseline: Blob, current: Blob, baselineText: string, currentText: string): DiffResult {
+		const key = this.diffKey(baseline, current);
+		const cached = this.lineDiffs.get(key);
+		if (cached) {
+			return cached;
+		}
+		const result = diffLines(baselineText, currentText);
+		if (this.lineDiffs.size >= 32) {
+			this.lineDiffs.clear();
+		}
+		this.lineDiffs.set(key, result);
+		return result;
+	}
+
+	/** A cached `git diff` result for the pending listing. */
+	private async fileDiff(repo: Repo, items: { path: string; baseline: Blob; current: Blob }[]): Promise<Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>> {
+		const missing = items.filter((item) => !this.fileDiffs.has(this.diffKey(item.baseline, item.current)));
+		if (missing.length > 0) {
+			const empty = await this.emptyBlob(repo);
+			const index = join(repo.dir, `review-${this.reviewIndex++}.index`);
+			await unlink(index).catch(() => undefined);
+			const info = missing.map((item) => `100644 ${item.baseline ?? empty}\t${item.path}\n`).join('');
+			try {
+				const built = await gitInput(repo, ['update-index', '--index-info'], info, index);
+				if (built.code !== 0) {
+					throw new Error(built.stderr || 'could not build the review index');
+				}
+				const diff = await gitInput(repo, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--unified=2'], '', index);
+				if (diff.code !== 0) {
+					throw new Error(diff.stderr || 'could not diff the workspace');
+				}
+				const parsed = parseDiffs(diff.stdout);
+				const all = [...this.fileDiffs.entries()];
+				if (all.length + parsed.size >= 32) {
+					this.fileDiffs.clear();
+				}
+				for (const [path, value] of parsed) {
+					const item = missing.find((candidate) => candidate.path === path);
+					if (item) {
+						this.fileDiffs.set(this.diffKey(item.baseline, item.current), value);
+					}
+				}
+			} finally {
+				await unlink(index).catch(() => undefined);
+			}
+		}
+		const result = new Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>();
+		for (const item of items) {
+			const value = this.fileDiffs.get(this.diffKey(item.baseline, item.current));
+			if (value) {
+				result.set(item.path, value);
+			}
+		}
+		return result;
+	}
+
 	/** Stores the bytes of the existing files among `files` as blobs, in one `git hash-object` call. */
-	private async hashFiles(repo: Repo, files: string[]): Promise<Blob[]> {
+	private async hashFiles(repo: Repo, files: string[], write = true): Promise<Blob[]> {
 		const present = await Promise.all(files.map((file) => exists(file)));
 		const list = files.filter((_, index) => present[index]);
 		const result: Blob[] = files.map(() => null);
 		if (list.length === 0) {
 			return result;
 		}
-		const hashed = await gitInput(repo, ['hash-object', '-w', '--no-filters', '--stdin-paths'], `${list.join('\n')}\n`);
+		const args = ['hash-object', ...(write ? ['-w'] : []), '--no-filters', '--stdin-paths'];
+		const hashed = await gitInput(repo, args, `${list.join('\n')}\n`);
 		if (hashed.code !== 0) {
-			throw new Error(hashed.stderr || 'could not store the files');
+			throw new Error(hashed.stderr || (write ? 'could not store the files' : 'could not hash the files'));
 		}
 		const hashes = hashed.stdout.trim().split('\n');
 		let next = 0;
@@ -635,24 +723,8 @@ export class Checkpoints extends Service implements JournalApi {
 	 * so `git diff` compares exactly them with the working tree. A created file's baseline is the
 	 * empty blob, so all of it counts as added.
 	 */
-	private async diffs(repo: Repo, items: { path: string; baseline: Blob }[]): Promise<Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>> {
-		const empty = await this.emptyBlob(repo);
-		const index = join(repo.dir, `review-${this.reviewIndex++}.index`);
-		await unlink(index).catch(() => undefined);
-		const info = items.map((item) => `100644 ${item.baseline ?? empty}\t${item.path}\n`).join('');
-		try {
-			const built = await gitInput(repo, ['update-index', '--index-info'], info, index);
-			if (built.code !== 0) {
-				throw new Error(built.stderr || 'could not build the review index');
-			}
-			const diff = await gitInput(repo, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--unified=2'], '', index);
-			if (diff.code !== 0) {
-				throw new Error(diff.stderr || 'could not diff the workspace');
-			}
-			return parseDiffs(diff.stdout);
-		} finally {
-			await unlink(index).catch(() => undefined);
-		}
+	private async diffs(repo: Repo, items: { path: string; baseline: Blob; current: Blob }[]): Promise<Map<string, { additions: number; deletions: number; hunks: JournalHunk[] }>> {
+		return this.fileDiff(repo, items);
 	}
 
 	private async restore(repo: Repo, path: string, blob: Blob): Promise<void> {

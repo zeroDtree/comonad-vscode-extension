@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { describe } from '../lib/util';
 import type { FileChange } from '../lib/journal';
-import { ChangedOutsideError, DirtyEditorError } from '../lib/journal';
+import { ChangedOutsideError, DirtyEditorError, StaleChangeError } from '../lib/journal';
 import { fileReviewIdle, fileReviewState } from '../lib/file-review-model';
 import type { FileReviewChange, FileReviewHostMessage, FileReviewState } from '../lib/file-review-protocol';
 import { findHunk } from '../lib/review-model';
@@ -187,6 +187,8 @@ export class FileReviewEditor {
 	private readonly document: vscode.TextDocument;
 	private readonly ctx: Context;
 	private state: FileReviewState | null = null;
+	/** The last change read for this document, reused only as a hint; the journal revalidates every action. */
+	private lastChange: FileChange | undefined;
 	private ready = false;
 	private visible = false;
 	private disposed = false;
@@ -354,12 +356,14 @@ export class FileReviewEditor {
 		const run = ++this.generation;
 		const path = this.displayPath();
 		if (this.document.getText().length > MAX_TEXT) {
+			this.lastChange = undefined;
 			const state = fileReviewIdle(path, 'too-large', `${path} is too large to draw here. Open in Editor edits it in the editor.`);
 			this.push(state);
 			return state;
 		}
 		const target = this.scopePath();
 		if (!target) {
+			this.lastChange = undefined;
 			const state = fileReviewIdle(
 				path,
 				'no-pending',
@@ -368,50 +372,59 @@ export class FileReviewEditor {
 			this.push(state);
 			return state;
 		}
-		let pending: Awaited<ReturnType<typeof this.ctx.checkpoints.pending>>;
+		// Read the file directly: this is the normal path and avoids hashing every pending path just
+		// to discover that this one is still pending. `pending` is only the error/no-pending classifier.
 		try {
-			pending = await this.ctx.checkpoints.pending(target.scope.workspace, target.scope.sessionId, unsavedPaths(target.scope.workspace), {
-				diff: false,
-				// The user named this file; the review setting trims listings, not an explicit open.
-				includeExcluded: true,
-			});
-		} catch (error) {
+			const change = await this.ctx.checkpoints.change(target.scope.workspace, target.scope.sessionId, target.path);
 			if (run !== this.generation || this.disposed) {
 				return this.state ?? fallback;
 			}
-			this.ctx.log.message(`file review: ${describe(error)}`);
-			const state = fileReviewIdle(path, 'error', `${describe(error)} ${SHELL_NOTE}`);
+			if (change.hunks.length === 0 && change.baseline === change.current) {
+				this.lastChange = undefined;
+				const state = fileReviewIdle(path, 'no-pending', 'No pending changes for this file.');
+				this.push(state);
+				return state;
+			}
+			this.lastChange = change;
+			this.noteDiskChange(change.current);
+			const state = fileReviewState(change, this.document.isDirty);
+			state.path = path;
 			this.push(state);
 			return state;
-		}
-		if (run !== this.generation || this.disposed) {
-			return this.state ?? fallback;
-		}
-		const summary = pending.files.find((file) => file.path === target.path);
-		if (!summary) {
-			const state = fileReviewIdle(path, 'no-pending', 'No pending changes for this file.');
-			this.push(state);
-			return state;
-		}
-		let change: FileChange;
-		try {
-			change = await this.ctx.checkpoints.change(target.scope.workspace, target.scope.sessionId, target.path);
-		} catch (error) {
+		} catch (changeError) {
+			let pending: Awaited<ReturnType<typeof this.ctx.checkpoints.pending>>;
+			try {
+				pending = await this.ctx.checkpoints.pending(target.scope.workspace, target.scope.sessionId, unsavedPaths(target.scope.workspace), {
+					diff: false,
+					// The user named this file; the review setting trims listings, not an explicit open.
+					includeExcluded: true,
+					paths: [target.path],
+				});
+			} catch (pendingError) {
+				if (run !== this.generation || this.disposed) {
+					return this.state ?? fallback;
+				}
+				this.lastChange = undefined;
+				this.ctx.log.message(`file review: ${describe(pendingError)}`);
+				const state = fileReviewIdle(path, 'error', `${describe(pendingError)} ${SHELL_NOTE}`);
+				this.push(state);
+				return state;
+			}
 			if (run !== this.generation || this.disposed) {
 				return this.state ?? fallback;
 			}
-			const state = fileReviewIdle(path, 'error', describe(error));
+			const summary = pending.files.find((file) => file.path === target.path);
+			if (!summary) {
+				this.lastChange = undefined;
+				const state = fileReviewIdle(path, 'no-pending', 'No pending changes for this file.');
+				this.push(state);
+				return state;
+			}
+			this.lastChange = undefined;
+			const state = fileReviewIdle(path, 'error', describe(changeError));
 			this.push(state);
 			return state;
 		}
-		if (run !== this.generation || this.disposed) {
-			return this.state ?? fallback;
-		}
-		this.noteDiskChange(change.current);
-		const state = fileReviewState(change, this.document.isDirty);
-		state.path = path;
-		this.push(state);
-		return state;
 	}
 
 	/**
@@ -536,19 +549,39 @@ export class FileReviewEditor {
 		}
 	}
 
-	private async mutate(run: () => Promise<void>): Promise<void> {
+	private async mutate(run: () => Promise<FileChange | undefined | void>): Promise<void> {
 		this.mutating += 1;
+		let result: FileChange | undefined;
 		try {
-			await run();
+			const next = await run();
+			result = next && typeof next === 'object' ? next : undefined;
 		} catch (error) {
 			this.actionError(error);
 		} finally {
 			this.mutating = Math.max(0, this.mutating - 1);
 		}
-		await this.refresh();
+		if (result) {
+			this.pushChange(result);
+		} else {
+			await this.refresh();
+		}
 	}
 
-	private async keepHunk(key: string): Promise<void> {
+	/** Replaces the current state from a just-completed action without reading the journal again. */
+	private pushChange(change: FileChange): void {
+		if (change.hunks.length === 0 && change.baseline === change.current) {
+			this.lastChange = undefined;
+			this.push(fileReviewIdle(this.displayPath(), 'no-pending', 'No pending changes for this file.'));
+			return;
+		}
+		this.lastChange = change;
+		this.noteDiskChange(change.current);
+		const state = fileReviewState(change, this.document.isDirty);
+		state.path = this.displayPath();
+		this.push(state);
+	}
+
+	private async keepHunk(key: string): Promise<FileChange | undefined> {
 		const target = this.scopePath();
 		if (!target) {
 			return;
@@ -557,14 +590,26 @@ export class FileReviewEditor {
 			this.notify('warn', `${target.path} has unsaved changes. Save it first.`);
 			return;
 		}
-		let change: FileChange;
-		try {
-			change = await this.ctx.checkpoints.change(target.scope.workspace, target.scope.sessionId, target.path);
-		} catch {
-			this.notify('info', 'This change moved — the review has been refreshed.');
-			return;
+		let change = this.lastChange;
+		if (!change || change.path !== target.path) {
+			try {
+				change = await this.ctx.checkpoints.change(target.scope.workspace, target.scope.sessionId, target.path);
+			} catch {
+				this.notify('info', 'This change moved — the review has been refreshed.');
+				return;
+			}
 		}
-		const hunk = findHunk(change, key);
+		let hunk = findHunk(change, key);
+		if (!hunk) {
+			// The hint may be one refresh old; only a fresh read can declare the block moved.
+			try {
+				change = await this.ctx.checkpoints.change(target.scope.workspace, target.scope.sessionId, target.path);
+			} catch {
+				this.notify('info', 'This change moved — the review has been refreshed.');
+				return;
+			}
+			hunk = findHunk(change, key);
+		}
 		if (!hunk) {
 			this.notify('info', 'This change moved — the review has been refreshed.');
 			return;
@@ -573,15 +618,26 @@ export class FileReviewEditor {
 			this.notify('warn', `${target.path} cannot be reviewed block by block.`);
 			return;
 		}
-		await keepHunkAction(this.ctx, target.scope, target.path, hunk);
+		try {
+			return await keepHunkAction(this.ctx, target.scope, target.path, hunk);
+		} catch (error) {
+			if (error instanceof StaleChangeError) {
+				this.notify('info', 'This change moved — the review has been refreshed.');
+				return;
+			}
+			throw error;
+		}
 	}
 
-	private async undoHunk(key: string): Promise<void> {
+	private async undoHunk(key: string): Promise<FileChange | undefined> {
 		const target = this.scopePath();
 		if (!target) {
 			return;
 		}
 		const outcome = await undoHunkAction(this.ctx, target.scope, target.path, key);
+		if (outcome.kind === 'done') {
+			return outcome.change;
+		}
 		if (outcome.kind === 'dirty') {
 			this.notify('warn', `${target.path} has unsaved changes. Save it first.`);
 		} else if (outcome.kind === 'stale') {

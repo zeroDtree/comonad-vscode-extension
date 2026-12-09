@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import type { FileChange } from '../lib/journal';
 import { DirtyEditorError } from '../lib/journal';
-import { editForHunk, revertHunk, sameDocumentText, type LineHunk } from '../lib/line-diff';
+import { diffLines, editForHunk, revertHunk, sameDocumentText, type LineHunk } from '../lib/line-diff';
 import { findHunk } from '../lib/review-model';
 import type { JournalScope } from './journal-actions';
 import { unsavedPaths } from './journal-actions';
@@ -21,8 +21,8 @@ import { unsavedPaths } from './journal-actions';
  */
 
 /** Accepts one block into the baseline. A dirty editor refuses inside the journal; the journal itself re-checks the block against the disk. */
-export async function keepHunkAction(ctx: Context, scope: JournalScope, path: string, hunk: LineHunk): Promise<void> {
-	await ctx.checkpoints.keepHunk(scope.workspace, scope.sessionId, path, hunk, {
+export async function keepHunkAction(ctx: Context, scope: JournalScope, path: string, hunk: LineHunk): Promise<FileChange | undefined> {
+	return ctx.checkpoints.keepHunk(scope.workspace, scope.sessionId, path, hunk, {
 		isDirty: unsavedPaths(scope.workspace),
 		overwrite: 'all',
 	});
@@ -92,5 +92,10 @@ export async function undoHunkAction(ctx: Context, scope: JournalScope, path: st
 	if (!change.changedOutside) {
 		await ctx.checkpoints.amend(scope.workspace, scope.sessionId, path);
 	}
-	return { kind: 'done', change, text };
+	const after = diffLines(change.baseline, text);
+	return {
+		kind: 'done',
+		change: { ...change, current: text, hunks: after.hunks, deleted: false, truncated: after.truncated, binary: false },
+		text,
+	};
 }

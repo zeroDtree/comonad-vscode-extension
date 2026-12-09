@@ -8789,8 +8789,10 @@ suite('Per-file checkpoints', () => {
 				[false, false, false, false, false],
 			);
 
-			await h.checkpoints.keepHunk(h.work, 's', 'a.txt', before.hunks[0]!);
+			const kept = await h.checkpoints.keepHunk(h.work, 's', 'a.txt', before.hunks[0]!);
 			const after = await h.checkpoints.change(h.work, 's', 'a.txt');
+			assert.strictEqual(kept?.hunks.length, 1, 'the action returns the refreshed diff');
+			assert.strictEqual(kept?.baseline, after.baseline, 'the action returns the new baseline');
 			assert.strictEqual(after.hunks.length, 1, 'the kept block is gone from the diff');
 			assert.strictEqual(after.baseline, 'ONE\ntwo\nthree\nfour\nfive\n', 'the baseline advanced by exactly that block');
 			assert.strictEqual(readFileSync(join(h.work, 'a.txt'), 'utf8'), 'ONE\ntwo\nthree\nfour\nFIVE\n', 'keeping writes nothing to disk');
@@ -8803,6 +8805,23 @@ suite('Per-file checkpoints', () => {
 			await h.checkpoints.keepHunk(h.work, 's', 'a.txt', after.hunks[0]!);
 			assert.deepStrictEqual((await h.checkpoints.pending(h.work, 's')).files, [], 'the file is accepted once every block is');
 			assert.strictEqual(await h.checkpoints.baselineContent(h.work, 's', 'a.txt'), 'ONE\ntwo\nthree\nfour\nFIVE\n', 'the accepted baseline is the file');
+		} finally {
+			h.dispose();
+		}
+	});
+
+	test('a pending listing can be restricted to named paths', async () => {
+		const h = await harness();
+		try {
+			writeFileSync(join(h.work, 'a.txt'), 'a\n');
+			writeFileSync(join(h.work, 'b.txt'), 'b\n');
+			await agentWrite(h, 's', 1, 'a.txt', 'A\n');
+			await agentWrite(h, 's', 1, 'b.txt', 'B\n');
+
+			const all = await h.checkpoints.pending(h.work, 's', undefined, { diff: false });
+			assert.deepStrictEqual(all.files.map((file) => file.path).sort(), ['a.txt', 'b.txt']);
+			const only = await h.checkpoints.pending(h.work, 's', undefined, { diff: false, paths: ['b.txt'] });
+			assert.deepStrictEqual(only.files.map((file) => file.path), ['b.txt'], 'only the named path is read');
 		} finally {
 			h.dispose();
 		}
@@ -8956,6 +8975,9 @@ suite('Per-file checkpoints', () => {
 			document = (await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true })).document;
 			const outcome = await undoHunkAction(h.ctx, { sessionId: 's', workspace: h.work }, 'a.txt', hunkKey(change.hunks[0]!));
 			assert.strictEqual(outcome.kind, 'done');
+			if (outcome.kind === 'done') {
+				assert.strictEqual(outcome.change.current, readFileSync(file, 'utf8'), 'the outcome carries the post-undo change');
+			}
 			assert.strictEqual(readFileSync(file, 'utf8'), 'one\nkeep\nTWO\n', 'the first block is back on disk');
 			const after = await h.checkpoints.change(h.work, 's', 'a.txt');
 			assert.strictEqual(after.changedOutside, false, 'amend kept the review edit inside the journal');

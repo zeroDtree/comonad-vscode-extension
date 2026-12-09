@@ -1078,6 +1078,14 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'changes', files, reviewed });
 		}
 	};
+	let changesTimer: NodeJS.Timeout | undefined;
+	const changesSoon = (): void => {
+		clearTimeout(changesTimer);
+		changesTimer = setTimeout(() => {
+			changesTimer = undefined;
+			void refreshChanges();
+		}, 60);
+	};
 
 	/** Only this panel's quiet turn accumulates; another trigger or chat is ignored. */
 	const quietTraceFor = (ref: { sessionId: string }): QuietTrace | undefined => {
@@ -1351,7 +1359,7 @@ export function chatPanel(ctx: Context): void {
 	});
 	// Storing or clearing a key changes which rows the model menu can actually run.
 	ctx.on('llm/keys-changed', refreshSoon);
-	ctx.on('checkpoints/changed', () => void refreshChanges());
+	ctx.on('checkpoints/changed', changesSoon);
 	// The `/` menu is state, not a query: a new command (a plugin mounting, a file written) repaints it.
 	ctx.on('commands/changed', refreshSoon);
 	ctx.on('catalog/changed', refreshSoon);

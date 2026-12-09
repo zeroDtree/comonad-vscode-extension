@@ -54,6 +54,8 @@ export interface PendingOptions {
 	diff?: boolean;
 	/** Keep files the review setting hides (`.comonad/**`). Only an explicit per-file open asks. */
 	includeExcluded?: boolean;
+	/** Restrict the listing to these workspace-relative paths; omit for every pending path. */
+	paths?: string[];
 }
 
 /**
@@ -117,6 +119,13 @@ export class ChangedOutsideError extends Error {
 	}
 }
 
+/** A review action reached a block the journal no longer has at that identity. */
+export class StaleChangeError extends Error {
+	constructor(message = 'the file changed since this change was shown') {
+		super(message);
+	}
+}
+
 /**
  * What the rest of the extension asks of the journal.
  *
@@ -140,8 +149,8 @@ export interface JournalApi {
 	keep(workspace: string, sessionId: string, paths: string[]): Promise<void>;
 	/** One path's change, block by block, against the accepted baseline. */
 	change(workspace: string, sessionId: string, path: string): Promise<FileChange>;
-	/** Accepts one block: the baseline advances by that block and the rest stays pending. */
-	keepHunk(workspace: string, sessionId: string, path: string, hunk: LineHunk, options?: KeepHunkOptions): Promise<void>;
+	/** Accepts one block: the baseline advances by that block and the rest stays pending. Returns the refreshed change, or `undefined` when the whole file is accepted. */
+	keepHunk(workspace: string, sessionId: string, path: string, hunk: LineHunk, options?: KeepHunkOptions): Promise<FileChange | undefined>;
 	/** Notes that the file changed by the review UI itself, so it is not "changed outside". */
 	amend(workspace: string, sessionId: string, path: string): Promise<void>;
 	/** Undoes the remaining changes: the file goes back to the accepted baseline (what Keep left). */
