@@ -26,5 +26,9 @@
 	"files": [
 		"dist",
 		"resources"
-	]
+	],
+	"dependencies": {
+		"cordis": "4.0.0-rc.10",
+		"katex": "^0.16.47"
+	}
 }

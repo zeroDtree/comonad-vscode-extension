@@ -11,5 +11,9 @@
 	},
 	"files": [
 		"dist"
-	]
+	],
+	"dependencies": {
+		"cordis": "4.0.0-rc.10",
+		"unpdf": "^1.9.1"
+	}
 }

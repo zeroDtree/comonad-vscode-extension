@@ -34,7 +34,7 @@ command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required." >&2; exit 1; }
 
 if [ ! -d node_modules ]; then
 	echo "→ Installing dependencies"
-	pnpm install --ignore-scripts
+	pnpm install
 fi
 
 VERSION="$(node -p "require('./packages/comonad/package.json').version")"

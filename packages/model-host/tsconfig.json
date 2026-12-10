@@ -1,7 +1,13 @@
 {
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
-		"noEmit": true
+		"noEmit": true,
+		"paths": {
+			"@comonad/model": ["../comonad-model/src/index.ts"],
+			"@comonad/model/*": ["../comonad-model/src/*"],
+			"@comonad/protocol": ["../protocol/src/index.ts"],
+			"@comonad/protocol/*": ["../protocol/src/*"]
+		}
 	},
 	"include": ["src", "tests"]
 }

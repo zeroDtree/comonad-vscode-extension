@@ -8,6 +8,12 @@ importers:
 
   .:
     devDependencies:
+      '@types/mocha':
+        specifier: ^10.0.10
+        version: 10.0.10
+      '@types/node':
+        specifier: 24.x
+        version: 24.19.4
       eslint:
         specifier: ^10.5.0
         version: 10.16.0(supports-color@8.1.1)
@@ -129,12 +135,33 @@ importers:
       '@comonad/protocol':
         specifier: workspace:*
         version: link:../protocol
+    devDependencies:
+      '@types/vscode':
+        specifier: ^1.137.0
+        version: 1.146.0
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.2
 
   packages/comonad-model: {}
 
-  packages/comonad-plugin-math: {}
+  packages/comonad-plugin-math:
+    dependencies:
+      cordis:
+        specifier: 4.0.0-rc.10
+        version: 4.0.0-rc.10
+      katex:
+        specifier: ^0.16.47
+        version: 0.16.47
 
-  packages/comonad-plugin-pdf: {}
+  packages/comonad-plugin-pdf:
+    dependencies:
+      cordis:
+        specifier: 4.0.0-rc.10
+        version: 4.0.0-rc.10
+      unpdf:
+        specifier: ^1.9.1
+        version: 1.9.1
 
   packages/model-host:
     dependencies:
