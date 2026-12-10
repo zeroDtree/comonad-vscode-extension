@@ -63,12 +63,14 @@ pnpm --filter comonad watch        # 类型检查 + watch 打包
 pnpm -r check-types
 pnpm -r lint
 pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
-pnpm --filter comonad test         # 完整 VS Code 测试宿主
-pnpm --filter comonad-local test
-pnpm --filter protocol test
+pnpm test                          # 先构建共享模型包，再跑全部测试
+pnpm package                       # 先构建共享包，再打包
 pnpm --filter comonad test:pair
 pnpm build                         # 全部 package
 ```
+
+`pnpm test` 会先构建 `@comonad/model`、`@comonad/protocol` 和 `@comonad/model-host`，所以 clean
+checkout 不需要额外先跑 `pnpm build`。
 
 esbuild 把扩展打成单个 CJS 文件；测试包用同样方式构建，所以快速套件在无头 Cordis 上下文和假 Host
 （`packages/comonad/src/test/harness.ts`）上运行真实服务。测试覆盖策略门控、规则语法、图解析/编译/挂起、frontmatter、

@@ -65,12 +65,14 @@ pnpm --filter comonad watch        # typecheck + bundle in watch mode
 pnpm -r check-types
 pnpm -r lint
 pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
-pnpm --filter comonad test         # full VS Code test host
-pnpm --filter comonad-local test
-pnpm --filter protocol test
+pnpm test                          # builds shared model packages, then all tests
+pnpm package                       # builds shared packages, then packages
 pnpm --filter comonad test:pair
 pnpm build                         # all packages
 ```
+
+`pnpm test` first builds `@comonad/model`, `@comonad/protocol` and `@comonad/model-host`, so a clean
+checkout does not need a separate `pnpm build` before the suite.
 
 esbuild bundles the extension into one CJS file; the test bundle is built the same way, so the fast
 suite runs the real services on a headless Cordis context with a fake host

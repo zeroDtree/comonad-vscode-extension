@@ -26,7 +26,8 @@ so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one
 
 1. Copy the repository into `$COMONAD_SCRATCH/repo` (or a subdirectory); keep `node_modules` a
    read-only link to the host.
-2. Run `pnpm --filter comonad test` from the copy. `packages/comonad/.vscode-test.mjs` finds the host
+2. Run `pnpm build:test-deps && pnpm --filter comonad test` from the copy.
+   `packages/comonad/.vscode-test.mjs` finds the host
    install through `COMONAD_WORKSPACE` (or `COMONAD_VSCODE_EXECUTABLE`), creates
    `$COMONAD_SCRATCH/ud` and `ext`, checks the socket path length, and points `useInstallation` at
    `scripts/broker-vscode`.
@@ -51,7 +52,7 @@ the host, or rewrite them against the scratch/workspace profile they actually ne
 
 - `pnpm -r check-types`
 - `pnpm -r lint`
-- `pnpm --filter comonad test` on the host (direct `sandbox-exec`, no broker)
+- `pnpm build:test-deps && pnpm --filter comonad test` on the host (direct `sandbox-exec`, no broker)
 - `pnpm --filter comonad-local test` and `pnpm --filter protocol test` for the local/model contract
 - `pnpm --filter comonad test:pair` for both extensions in one host
 - A brokered run: `ud/logs/<timestamp>/main.log` exists, the install directory is unchanged, and a

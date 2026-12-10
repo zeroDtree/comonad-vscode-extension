@@ -125,10 +125,9 @@ pnpm install
 pnpm --filter comonad watch        # typecheck + bundle in watch mode
 pnpm -r check-types
 pnpm -r lint
-pnpm --filter comonad test         # full VS Code test host
-pnpm --filter comonad-local test
-pnpm --filter protocol test
+pnpm test                          # build shared model packages, then all tests
 pnpm --filter comonad test:pair    # both extensions in one host
+pnpm package                       # build shared packages, then package
 pnpm build                         # all workspace packages
 ```
 
