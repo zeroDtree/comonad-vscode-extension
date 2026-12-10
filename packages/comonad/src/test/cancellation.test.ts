@@ -610,8 +610,8 @@ suite('Cancellation', () => {
 		assert.match(ack, /setRunning\(false\)/);
 		assert.match(ack, /requestResync\(true\)/);
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /post\(\{ type: 'stop-ack', ok, running \}, source\)/);
-		assert.match(panel, /stopped \|\|= ok/, 'a second Stop cannot un-stop a stopped turn');
+		assert.match(panel, /type: 'stop-ack', ok, running: sessionRunning\(active\?\.id\)/);
+		assert.match(panel, /run\.stopped = true/, 'a second Stop cannot un-stop a stopped turn');
 	});
 
 	test('a waiting question survives a closed panel and notifies once', () => {
@@ -630,6 +630,25 @@ suite('Cancellation', () => {
 		assert.match(panel, /executeCommand\('comonad\.openChat'\)/);
 	});
 
+	test('the source keeps running state per chat instead of panel-global', () => {
+		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		assert.match(panel, /const runs = new Map<string, PanelRun>\(\)/);
+		assert.match(panel, /const sessionRunning = \(sessionId: string \| undefined\)/);
+		assert.match(panel, /runs\.has\(sessionId\) \|\| ctx\.agent\.isRunning\(sessionId\)/);
+		assert.doesNotMatch(panel, /let running = false/);
+		assert.doesNotMatch(panel, /runningSessionId = session\.id/);
+
+		const send = panel.slice(panel.indexOf('const send = async'), panel.indexOf('const generate = async'));
+		assert.match(send, /if \(active && sessionRunning\(active\.id\)\)/, 'send checks only the active chat');
+		assert.match(send, /runs\.set\(session\.id, run\)/, 'send registers its own run');
+		const stop = panel.slice(panel.indexOf("case 'stop':"), panel.indexOf("case 'stopTasks':"));
+		assert.match(stop, /const target =[\s\S]*?message\.sessionId/, 'Stop follows the card that sent it');
+		assert.match(stop, /const run = target \? runs\.get\(target\)/, 'Stop aborts the matching run');
+		assert.doesNotMatch(stop, /runningSessionId/, 'Stop has no panel-global target');
+		assert.match(panel, /running: activeRunning/, 'state projects the active session');
+		assert.match(panel, /running: session !== undefined && sessionRunning\(session\.id\)/, 'publishTurns projects its own session');
+	});
+
 	test('a first turn names the chat it runs in before the panel draws it', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const start = panel.indexOf('const send = async');
@@ -637,7 +656,7 @@ suite('Cancellation', () => {
 		assert.ok(start >= 0 && end > start, 'send() sits before generate()');
 		const body = panel.slice(start, end);
 		const ensure = body.indexOf('ensureActive(ctx.agent.policyFor())');
-		const assign = body.indexOf('runningSessionId = session.id');
+		const assign = body.indexOf('runs.set(session.id, run)');
 		const draw = body.indexOf("type: 'turn-start'");
 		assert.ok(ensure >= 0, 'send resolves the chat a first prompt runs in');
 		assert.ok(assign > ensure && draw > assign, 'the drawn turn carries that chat id');
@@ -1039,7 +1058,7 @@ suite('Idle chat panel', () => {
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const published = panel.slice(panel.indexOf('const publishTurns ='), panel.indexOf('/** A subagent'));
-		assert.match(published, /running: session !== undefined && running && runningSessionId === session\.id/);
+		assert.match(published, /running: session !== undefined && sessionRunning\(session\.id\)/);
 		const history = panel.slice(panel.indexOf('const history = '), panel.indexOf('/** The turn that just finished'));
 		assert.match(history, /sessionId: session\.id/);
 	});
@@ -1149,7 +1168,7 @@ suite('Idle chat panel', () => {
 		const rewrote = panel.slice(panel.indexOf('const rewrote ='), panel.indexOf('const deliver ='));
 		assert.match(rewrote, /!== 'quiet'/, 'a quiet turn writes nothing, so it repaints nothing');
 		const history = panel.slice(panel.indexOf('const history = '), panel.indexOf('const settledTurn ='));
-		assert.match(history, /runningTrigger !== 'quiet'/, 'a redraw cannot re-arm a transcript turn for quiet');
+		assert.match(history, /run\.trigger !== 'quiet'/, 'a redraw cannot re-arm a transcript turn for quiet');
 		assert.ok(
 			(panel.match(/quiet: true/g) || []).length >= 2,
 			'both runners tell the guest the turn-end belongs to a quiet turn',
@@ -1196,7 +1215,7 @@ suite('Idle chat panel', () => {
 		assert.match(prepend, /renderQuietReplies\(state && state\.sessionId\)/, 'a loaded page re-places the cards it moved');
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /let quietTrace: QuietTrace \| null/);
+		assert.match(panel, /quietTrace: QuietTrace \| null/);
 		assert.match(panel, /const quietTraceFor = /);
 		assert.match(panel, /const finishQuietTrace = /);
 		assert.match(panel, /quietReplies: quietRepliesPayload\(session\)/, 'publishTurns rehydrates the history');
@@ -1272,11 +1291,11 @@ suite('Idle chat panel', () => {
 		// The preemption window: `send()` marks its turn running before `runTurn` preempts the wake turn,
 		// so a `running` guard at turn-end sees the panel's own turn and skips the replay.
 		assert.ok(
-			panel.indexOf('running = true') < panel.indexOf('ctx.agent.runTurn'),
-			'the running flag is set before runTurn preempts a notification turn',
+			panel.indexOf('runs.set(session.id, run)') < panel.indexOf('ctx.agent.runTurn'),
+			'the run is registered before runTurn preempts a notification turn',
 		);
 		assert.ok(
-			panel.indexOf('pendingPrompt = {') < panel.indexOf('ctx.agent.runTurn'),
+			panel.indexOf('run.pendingPrompt = {') < panel.indexOf('ctx.agent.runTurn'),
 			'the pending prompt rides the repaint as the live turn',
 		);
 	});

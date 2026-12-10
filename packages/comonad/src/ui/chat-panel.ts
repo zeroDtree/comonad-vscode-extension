@@ -202,6 +202,28 @@ interface QuietTrace {
 	tools: Map<string, { step: Step; startedAt: number }>;
 }
 
+/** A prompt accepted by the composer but not yet committed by `runTurn`. */
+interface PendingPrompt {
+	sessionId: string;
+	text: string;
+	attachments?: AttachmentPart[];
+	references: ReferenceRequest[];
+	referenceSpans: ReferenceSpan[];
+	at: number;
+	fromLength: number;
+}
+
+/** One panel-owned turn. Agent owns the turn itself; this is its UI/stream state. */
+interface PanelRun {
+	sessionId: string;
+	trigger: GenerationTrigger;
+	controller: AbortController;
+	streamed: boolean;
+	stopped: boolean;
+	quietTrace: QuietTrace | null;
+	pendingPrompt?: PendingPrompt;
+}
+
 /** The chat: a webview view in the Secondary Side Bar, plus an optional editor window. */
 
 const SURFACE = 'panel';
@@ -220,36 +242,13 @@ export function chatPanel(ctx: Context): void {
 	const listeners = new Map<vscode.Webview, vscode.Disposable>();
 	let view: vscode.WebviewView | null = null;
 	let panel: vscode.WebviewPanel | null = null;
-	let running = false;
-	let streamed = false;
-	let stopped = false;
-	/** The chat that owns the running turn, so Stop and turn-end target it even after a switch. */
-	let runningSessionId: string | null = null;
-	/** The generation type of the running turn: a quiet or impersonated stream belongs to no transcript turn. */
-	let runningTrigger: GenerationTrigger | null = null;
-	/**
-	 * The thoughts and tool calls of the quiet turn in flight. A quiet turn writes no transcript, so
-	 * the panel is the only place its process exists; it is persisted with the reply and redrawn after
-	 * a reload. The final answer is the `quiet-reply` text, so no text steps are kept.
-	 */
-	let quietTrace: QuietTrace | null = null;
-	/** The panel's own stop for work before `runTurn` registers the agent's turn signal. */
-	let turnController: AbortController | null = null;
-	/**
-	 * A normal prompt accepted by the composer but not yet committed by `runTurn`. The host knows it
-	 * before the agent saves it, so a resync during pre-flight still draws the turn it belongs to.
-	 */
-	let pendingPrompt: {
-		sessionId: string;
-		text: string;
-		attachments?: AttachmentPart[];
-		/** The explicit references sent with the prompt, kept so a redraw draws the same turn. */
-		references: ReferenceRequest[];
-		/** Where each pick sits in `text`: the live bubble paints pills, not a chip row. */
-		referenceSpans: ReferenceSpan[];
-		at: number;
-		fromLength: number;
-	} | null = null;
+	/** One panel-owned turn per session; Agent may run other sessions at the same time. */
+	const runs = new Map<string, PanelRun>();
+	const runFor = (sessionId: string | undefined): PanelRun | undefined =>
+		sessionId ? runs.get(sessionId) : undefined;
+	/** `runs` covers preflight; the Agent covers participant/notification turns too. */
+	const sessionRunning = (sessionId: string | undefined): boolean =>
+		Boolean(sessionId && (runs.has(sessionId) || ctx.agent.isRunning(sessionId)));
 	/** References picked in the editor before the chat webview finished loading, with their display text. */
 	let pendingReferences: { reference: ReferenceRequest; notation: string }[] = [];
 	/** A title-bar delete-mode request waiting for the chat webview to load, as a session id. */
@@ -431,6 +430,7 @@ export function chatPanel(ctx: Context): void {
 	const state = (): Record<string, unknown> => {
 		const config = ctx.settings.get();
 		const session = ctx.sessions.active();
+		const activeRunning = sessionRunning(session?.id);
 		const all = ctx.sessions.list().filter(inHistory);
 		const effort = session?.reasoningEffort ?? config.reasoningEffort;
 		// Until the provider measures this chat, a snapshot has no context number of its own. Reuse the
@@ -450,8 +450,8 @@ export function chatPanel(ctx: Context): void {
 				pricedFor(ctx, session?.policy.model),
 			),
 			suspended: Boolean(session?.cursor),
-			running,
-			runningSessionId,
+			running: activeRunning,
+			runningSessionId: activeRunning ? session?.id ?? null : null,
 			sessionId: session?.id ?? null,
 			workspace: config.workingDirectory,
 			mode: config.mode,
@@ -650,24 +650,22 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	/** Whether the prompt the host is about to draw has already reached the session transcript. */
-	const pendingCommitted = (session: Session): boolean => {
-		if (!pendingPrompt || pendingPrompt.sessionId !== session.id) {
-			return true;
-		}
-		return session.transcript
-			.slice(pendingPrompt.fromLength)
-			.some((message) => message.role === 'user' && message.content === pendingPrompt!.text);
-	};
+	const pendingCommitted = (session: Session, pending: PendingPrompt): boolean =>
+		session.transcript
+			.slice(pending.fromLength)
+			.some((message) => message.role === 'user' && message.content === pending.text);
 
 	const history = (session: Session | undefined, before?: number, limit = 60) => {
 		if (!session) {
 			return { turns: [] as unknown[], summary: undefined, firstTurnIndex: undefined, totalTurns: 0, hasMore: false };
 		}
+		const run = runFor(session.id);
+		const pendingPrompt = run?.pendingPrompt;
 		// A resync can land while the host is still resolving references or compacting, before
 		// `runTurn` commits the prompt. Publish it as the newest turn anyway, so the guest binds the
 		// live stream to it instead of the previous, already settled turn.
 		const pending =
-			running && before === undefined && pendingPrompt?.sessionId === session.id && !pendingCommitted(session)
+			pendingPrompt && before === undefined && !pendingCommitted(session, pendingPrompt)
 				? ({
 						role: 'user',
 						content: pendingPrompt.text,
@@ -689,7 +687,7 @@ export function chatPanel(ctx: Context): void {
 		// A quiet turn streams into a bubble of its own and an impersonation into the composer: neither
 		// is a turn of the transcript, so a redraw must never re-arm the last persisted turn for them.
 		const liveIndex =
-			running && session.id === runningSessionId && runningTrigger !== 'quiet' && runningTrigger !== 'impersonate'
+			run && run.trigger !== 'quiet' && run.trigger !== 'impersonate'
 				? all[all.length - 1]?.index
 				: undefined;
 		return {
@@ -765,7 +763,7 @@ export function chatPanel(ctx: Context): void {
 				quietReplies: quietRepliesPayload(session),
 				// Decided here, beside the transcript it describes: a redraw after a hidden view is shown
 				// may only re-attach a live stream to a turn the host is really running in this chat.
-				running: session !== undefined && running && runningSessionId === session.id,
+				running: session !== undefined && sessionRunning(session.id),
 				...history(session),
 			},
 			only,
@@ -891,7 +889,7 @@ export function chatPanel(ctx: Context): void {
 		if (!clients.size) {
 			return;
 		}
-		if (running) {
+		if (runs.size) {
 			assetsDirty = true;
 			return;
 		}
@@ -946,7 +944,7 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	const refresh = (): void => {
-		if (assetsDirty && !running) {
+		if (assetsDirty && !runs.size) {
 			rebuildAssets();
 		}
 		refreshState();
@@ -984,6 +982,7 @@ export function chatPanel(ctx: Context): void {
 	const deliver = (
 		trigger: GenerationTrigger,
 		text: string,
+		streamed: boolean,
 	): { type: 'notice' | 'command' | 'draft' | 'quiet-reply'; text: string } | null => {
 		if (text.startsWith('Error:') || text.startsWith('Blocked by hook')) {
 			return { type: 'notice', text };
@@ -1005,6 +1004,7 @@ export function chatPanel(ctx: Context): void {
 		// snapshot can never arrive behind the turn it describes.
 		post(state());
 		const session = ctx.sessions.active();
+		const activeRunning = sessionRunning(session?.id);
 		if (panel) {
 			panel.title = session ? `Comonad · ${trimTitle(session.title)}` : 'Comonad';
 		}
@@ -1023,11 +1023,11 @@ export function chatPanel(ctx: Context): void {
 		for (const client of clients) {
 			const seen = published.get(client);
 			const moved = seen?.id !== session.id;
-			const cut = !running && seen?.id === session.id && session.transcript.length < seen.length;
+			const cut = !activeRunning && seen?.id === session.id && session.transcript.length < seen.length;
 			const summaryChanged = seen?.id === session.id && seen.modelContextVersion !== session.modelContext?.version;
-			if (moved || cut || (!running && summaryChanged)) {
+			if (moved || cut || (!activeRunning && summaryChanged)) {
 				publishTurns(session, client);
-			} else if (running && summaryChanged) {
+			} else if (activeRunning && summaryChanged) {
 				// Never wipe a live stream for a summary card. The guest moves covered turns and updates the
 				// card in place; the regular repaint after the turn settles the rest.
 				post({ type: 'summary', sessionId: session.id, summary: summaryMeta(session) }, client);
@@ -1096,11 +1096,12 @@ export function chatPanel(ctx: Context): void {
 
 	/** Only this panel's quiet turn accumulates; another trigger or chat is ignored. */
 	const quietTraceFor = (ref: { sessionId: string }): QuietTrace | undefined => {
-		if (runningTrigger !== 'quiet' || ref.sessionId !== runningSessionId) {
+		const run = runFor(ref.sessionId);
+		if (!run || run.trigger !== 'quiet') {
 			return undefined;
 		}
-		quietTrace ??= { steps: [], tools: new Map() };
-		return quietTrace;
+		run.quietTrace ??= { steps: [], tools: new Map() };
+		return run.quietTrace;
 	};
 
 	const closeQuietThought = (trace: QuietTrace): void => {
@@ -1111,8 +1112,8 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	/** Freeze the open thought, clip every field, and hand back what the card should store. */
-	const finishQuietTrace = (): Step[] | undefined => {
-		const trace = quietTrace;
+	const finishQuietTrace = (run: PanelRun): Step[] | undefined => {
+		const trace = run.quietTrace;
 		if (!trace) {
 			return undefined;
 		}
@@ -1136,7 +1137,10 @@ export function chatPanel(ctx: Context): void {
 				// The answer has started: the thought that preceded it is over.
 				closeQuietThought(trace);
 			}
-			streamed = true;
+			const run = runFor(ref.sessionId);
+			if (run) {
+				run.streamed = true;
+			}
 			if (activeSession(ref.sessionId)) {
 				postForSession(ref.sessionId, { type: 'text', text });
 			}
@@ -1180,7 +1184,10 @@ export function chatPanel(ctx: Context): void {
 				trace.steps.push(step);
 				trace.tools.set(call.id, { step, startedAt: Date.now() });
 			}
-			streamed = true;
+			const run = runFor(ref.sessionId);
+			if (run) {
+				run.streamed = true;
+			}
 			if (activeSession(ref.sessionId)) {
 				postForSession(ref.sessionId, {
 					type: 'tool-start',
@@ -1630,19 +1637,24 @@ export function chatPanel(ctx: Context): void {
 		spans: ReferenceSpan[],
 		source?: vscode.Webview,
 	): Promise<void> => {
-		if (running) {
+		const active = ctx.sessions.active();
+		if (active && sessionRunning(active.id)) {
 			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' }, source);
 			post({ type: 'send-refused' }, source);
 			return;
 		}
-		running = true;
-		runningTrigger = 'normal';
-		quietTrace = null;
-		streamed = false;
-		stopped = false;
-		turnController = new AbortController();
-		let turnSession = ctx.sessions.active()?.id ?? null;
-		runningSessionId = turnSession;
+		const run: PanelRun = {
+			sessionId: active?.id ?? '',
+			trigger: 'normal',
+			controller: new AbortController(),
+			streamed: false,
+			stopped: false,
+			quietTrace: null,
+		};
+		if (active) {
+			runs.set(active.id, run);
+		}
+		let turnSession = active?.id ?? null;
 		let started = false;
 		let handledByCommand = false;
 		let rewrite = false;
@@ -1653,7 +1665,7 @@ export function chatPanel(ctx: Context): void {
 		try {
 			const input = text.trim();
 			const { attachments, problem } = await ingestAttachments(incoming);
-			if (turnController.signal.aborted) {
+			if (run.controller.signal.aborted) {
 				return;
 			}
 			if (problem) {
@@ -1678,8 +1690,12 @@ export function chatPanel(ctx: Context): void {
 					});
 				}
 			}
+			if (run.sessionId && run.sessionId !== session.id && runs.get(run.sessionId) === run) {
+				runs.delete(run.sessionId);
+			}
+			run.sessionId = session.id;
+			runs.set(session.id, run);
 			turnSession = session.id;
-			runningSessionId = session.id;
 			started = true;
 			post({
 				type: 'turn-start',
@@ -1733,11 +1749,11 @@ export function chatPanel(ctx: Context): void {
 			const handled = await ctx.commands.handle(undefined, prompt, surface);
 			// `/quiet` reaches the panel as a slash command first: the type is only known now, and the
 			// transcript it leaves untouched must not be replayed to the panel as if a turn had landed.
-			runningTrigger = handled.trigger ?? 'normal';
-			quietTurn = runningTrigger === 'quiet';
+			run.trigger = handled.trigger ?? 'normal';
+			quietTurn = run.trigger === 'quiet';
 			// A Stop during command handling ends the turn here; the slash command itself is not
 			// cancellable, so the turn waits for it but never starts the model afterwards.
-			if (turnController.signal.aborted) {
+			if (run.controller.signal.aborted) {
 				return;
 			}
 			if (handled.done) {
@@ -1750,7 +1766,7 @@ export function chatPanel(ctx: Context): void {
 					publishTurns(active);
 				}
 				flush();
-				if (handled.result && !streamed) {
+				if (handled.result && !run.streamed) {
 					postForSession(turnSession ?? '', { type: 'command', text: handled.result });
 				}
 				if (attachments.length) {
@@ -1789,7 +1805,7 @@ export function chatPanel(ctx: Context): void {
 				storedSpans = [];
 			}
 			if ((handled.trigger ?? 'normal') === 'normal' && (turnText.trim() || references.length)) {
-				pendingPrompt = {
+				run.pendingPrompt = {
 					sessionId: session.id,
 					text: turnText,
 					attachments,
@@ -1808,23 +1824,22 @@ export function chatPanel(ctx: Context): void {
 				policy: handled.policy,
 				trigger: handled.trigger,
 				surface: SURFACE,
-				signal: turnController.signal,
+				signal: run.controller.signal,
 			});
 			turnSession = result.sessionId;
-			stopped ||= result.stopped === true;
+			run.stopped ||= result.stopped === true;
 			refused = result.promptKept === false;
 			// `/continue`, `/impersonate`, `/swipe`, `/regenerate` and `/quiet` are the ▾ menu from the
 			// keyboard, so their answer is delivered the same way the menu's is.
-			settled = result.stopped && !result.text ? null : deliver(handled.trigger ?? 'normal', result.text);
+			settled = result.stopped && !result.text ? null : deliver(handled.trigger ?? 'normal', result.text, run.streamed);
 			rewrite = rewrote(handled.trigger);
 		} finally {
-			pendingPrompt = null;
-			running = false;
-			runningSessionId = null;
-			runningTrigger = null;
-			turnController = null;
+			run.pendingPrompt = undefined;
+			if (runs.get(run.sessionId) === run) {
+				runs.delete(run.sessionId);
+			}
 			const settledSession = ctx.sessions.get(turnSession ?? '') ?? ctx.sessions.active();
-			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace() : undefined;
+			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace(run) : undefined;
 			// Persist before `turn-end`: a reload between the two messages must still find the card.
 			const stored =
 				settled?.type === 'quiet-reply' && turnSession
@@ -1839,7 +1854,7 @@ export function chatPanel(ctx: Context): void {
 				post({
 					type: 'turn-end',
 					sessionId: settledSession?.id ?? turnSession,
-					stopped,
+					stopped: run.stopped,
 					command: handledByCommand,
 					...(quietTurn ? { quiet: true } : settledTurn(settledSession)),
 				});
@@ -1848,7 +1863,6 @@ export function chatPanel(ctx: Context): void {
 				// tell the guest its pending send is over; the text is still in the composer.
 				post({ type: 'send-refused' }, source);
 			}
-			stopped = false;
 			// After the redraw: a notice, a quiet reply and a draft have nowhere else to be read.
 			if (settled) {
 				if (settled.type === 'quiet-reply') {
@@ -1876,7 +1890,6 @@ export function chatPanel(ctx: Context): void {
 					referenceSpans: spans,
 				});
 			}
-			quietTrace = null;
 			refresh();
 		}
 	};
@@ -1887,7 +1900,7 @@ export function chatPanel(ctx: Context): void {
 		if (!session) {
 			return;
 		}
-		if (running) {
+		if (sessionRunning(session.id)) {
 			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' });
 			post({ type: 'send-refused', ...(trigger === 'quiet' && text ? { text } : {}) });
 			return;
@@ -1910,13 +1923,15 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'notice', text: 'Quiet needs a prompt in the box — say what to ask privately.' });
 			return;
 		}
-		running = true;
-		runningTrigger = trigger;
-		quietTrace = null;
-		runningSessionId = session.id;
-		streamed = false;
-		stopped = false;
-		turnController = new AbortController();
+		const run: PanelRun = {
+			sessionId: session.id,
+			trigger,
+			controller: new AbortController(),
+			streamed: false,
+			stopped: false,
+			quietTrace: null,
+		};
+		runs.set(session.id, run);
 		// A swipe and a regenerate replace the last reply in place: the webview swaps that turn for the
 		// streaming one, and the variants it had are handed over so nothing the reader saw is lost.
 		const replaces = trigger === 'swipe' || trigger === 'regenerate' ? last?.index : undefined;
@@ -1943,17 +1958,16 @@ export function chatPanel(ctx: Context): void {
 				sessionId: session.id,
 				trigger,
 				surface: SURFACE,
-				signal: turnController.signal,
+				signal: run.controller.signal,
 			});
-			stopped ||= result.stopped === true;
+			run.stopped ||= result.stopped === true;
 			refused = result.promptKept === false;
-			settled = result.stopped && !result.text ? null : deliver(trigger, result.text);
+			settled = result.stopped && !result.text ? null : deliver(trigger, result.text, run.streamed);
 		} finally {
-			running = false;
-			runningSessionId = null;
-			runningTrigger = null;
-			turnController = null;
-			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace() : undefined;
+			if (runs.get(run.sessionId) === run) {
+				runs.delete(run.sessionId);
+			}
+			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace(run) : undefined;
 			// Persist before `turn-end`: a reload between the two messages must still find the card.
 			const stored =
 				settled?.type === 'quiet-reply'
@@ -1968,11 +1982,10 @@ export function chatPanel(ctx: Context): void {
 			post({
 				type: 'turn-end',
 				sessionId: session.id,
-				stopped,
+				stopped: run.stopped,
 				// A quiet turn is not a turn of the chat: it must not settle the previous turn's steps.
 				...(trigger === 'quiet' ? { quiet: true } : settledTurn(session)),
 			});
-			stopped = false;
 			// After the redraw: a quiet reply, a draft and an error have nowhere else to be read.
 			if (settled) {
 				if (settled.type === 'quiet-reply') {
@@ -1990,7 +2003,6 @@ export function chatPanel(ctx: Context): void {
 			if (refused && trigger === 'quiet' && text) {
 				postForSession(session.id, { type: 'draft', text });
 			}
-			quietTrace = null;
 			refresh();
 		}
 	};
@@ -1998,7 +2010,7 @@ export function chatPanel(ctx: Context): void {
 	/** Switches a reply to one of its variants. Nothing is generated: the text is already there. */
 	const swipeTo = (index: number, turn?: number): void => {
 		const session = ctx.sessions.active();
-		if (!session || running) {
+		if (!session || sessionRunning(session.id)) {
 			return;
 		}
 		if (ctx.sessions.setSwipe(session.id, index, turn)) {
@@ -2012,7 +2024,7 @@ export function chatPanel(ctx: Context): void {
 	/** Runs a turn again, dropping the reply it produced (the Regenerate button on the last turn). */
 	const regenerate = async (turn: number | undefined): Promise<void> => {
 		const session = ctx.sessions.active();
-		if (!session || running) {
+		if (!session || sessionRunning(session.id)) {
 			return;
 		}
 		const turns = turnsOf(session.transcript);
@@ -2076,7 +2088,7 @@ export function chatPanel(ctx: Context): void {
 	): Promise<void> => {
 		const input = text.trim();
 		const session = ctx.sessions.active();
-		if (!session || running) {
+		if (!session || sessionRunning(session.id)) {
 			return;
 		}
 		if (session.cursor) {
@@ -2122,12 +2134,15 @@ export function chatPanel(ctx: Context): void {
 		}
 		const promptAt = turn.promptAt;
 		const journal = ctx.get('checkpoints') as JournalApi | undefined;
-		running = true;
-		runningTrigger = 'normal';
-		runningSessionId = session.id;
-		streamed = false;
-		stopped = false;
-		turnController = new AbortController();
+		const run: PanelRun = {
+			sessionId: session.id,
+			trigger: 'normal',
+			controller: new AbortController(),
+			streamed: false,
+			stopped: false,
+			quietTrace: null,
+		};
+		runs.set(session.id, run);
 		let started = false;
 		let settled: ReturnType<typeof deliver> = null;
 		try {
@@ -2138,7 +2153,7 @@ export function chatPanel(ctx: Context): void {
 				referenceSpans: promptSpans,
 				sessionId: session.id,
 				surface: SURFACE,
-				signal: turnController.signal,
+				signal: run.controller.signal,
 				rewriteAt: promptAt,
 				prepareRewrite: async (live) => {
 					const mark = restoreFiles ? markForRestore(live.marks, promptAt) : undefined;
@@ -2188,9 +2203,9 @@ export function chatPanel(ctx: Context): void {
 					return true;
 				},
 			});
-			stopped ||= result.stopped === true;
+			run.stopped ||= result.stopped === true;
 			if (started) {
-				settled = result.stopped && !result.text ? null : deliver('normal', result.text);
+				settled = result.stopped && !result.text ? null : deliver('normal', result.text, run.streamed);
 			} else if (result.text) {
 				// A hook or a stale index stopped the edit before anything was cut or redrawn.
 				postForSession(session.id, { type: 'notice', text: result.text });
@@ -2205,16 +2220,14 @@ export function chatPanel(ctx: Context): void {
 				}
 			}
 		} finally {
-			running = false;
-			runningSessionId = null;
-			runningTrigger = null;
-			turnController = null;
+			if (runs.get(run.sessionId) === run) {
+				runs.delete(run.sessionId);
+			}
 			if (started) {
 				// A turn can end with the panel on another chat: settle the one that was edited.
 				const edited = ctx.sessions.get(session.id) ?? ctx.sessions.active();
 				publishTurns(edited);
-				post({ type: 'turn-end', sessionId: session.id, stopped, ...settledTurn(edited) });
-				stopped = false;
+				post({ type: 'turn-end', sessionId: session.id, stopped: run.stopped, ...settledTurn(edited) });
 				if (settled) {
 					postForSession(session.id, settled);
 				}
@@ -2238,7 +2251,7 @@ export function chatPanel(ctx: Context): void {
 			refuse('That chat is no longer active.');
 			return;
 		}
-		if (running || ctx.agent.isRunning(session.id)) {
+		if (sessionRunning(session.id)) {
 			refuse('A turn is running in this chat. Wait for it to finish or stop it before deleting messages.');
 			return;
 		}
@@ -2281,7 +2294,7 @@ export function chatPanel(ctx: Context): void {
 			refuse('That chat is no longer active.');
 			return;
 		}
-		if (running || ctx.agent.isRunning(live.id) || live.cursor || hasActiveWork(live)) {
+		if (sessionRunning(live.id) || live.cursor || hasActiveWork(live)) {
 			refuse('The chat started working while the confirmation was open. Stop it and try again.');
 			return;
 		}
@@ -2319,30 +2332,31 @@ export function chatPanel(ctx: Context): void {
 
 	const resume = async (): Promise<void> => {
 		const session = ctx.sessions.active();
-		if (!session?.cursor || running) {
+		if (!session?.cursor || sessionRunning(session.id)) {
 			return;
 		}
-		running = true;
-		runningTrigger = 'normal';
-		runningSessionId = session.id;
-		streamed = false;
-		stopped = false;
-		turnController = new AbortController();
+		const run: PanelRun = {
+			sessionId: session.id,
+			trigger: 'normal',
+			controller: new AbortController(),
+			streamed: false,
+			stopped: false,
+			quietTrace: null,
+		};
+		runs.set(session.id, run);
 		// A resume continues the suspended turn: no new prompt, the same turn keeps going.
 		post({ type: 'turn-resume', sessionId: session.id });
 		try {
-			const result = await ctx.agent.resume(session.id, { surface: SURFACE, signal: turnController.signal });
-			stopped ||= result.stopped === true;
+			const result = await ctx.agent.resume(session.id, { surface: SURFACE, signal: run.controller.signal });
+			run.stopped ||= result.stopped === true;
 			if (result.text.startsWith('Error:') || result.text.startsWith('Blocked by hook')) {
 				postForSession(session.id, { type: 'notice', text: result.text });
 			}
 		} finally {
-			running = false;
-			runningSessionId = null;
-			runningTrigger = null;
-			turnController = null;
-			post({ type: 'turn-end', sessionId: session.id, stopped, ...settledTurn(session) });
-			stopped = false;
+			if (runs.get(run.sessionId) === run) {
+				runs.delete(run.sessionId);
+			}
+			post({ type: 'turn-end', sessionId: session.id, stopped: run.stopped, ...settledTurn(session) });
 			refresh();
 		}
 	};
@@ -2436,12 +2450,12 @@ export function chatPanel(ctx: Context): void {
 		mode: unknown,
 		source: vscode.Webview,
 	): Promise<void> => {
-		if (running) {
-			post({ type: 'notice', text: 'A turn is already running — wait for it to finish.' }, source);
-			return;
-		}
 		const session = ctx.sessions.active();
 		if (!session) {
+			return;
+		}
+		if (sessionRunning(session.id)) {
+			post({ type: 'notice', text: 'A turn is already running — wait for it to finish.' }, source);
 			return;
 		}
 		if (typeof owner === 'string' && owner && owner !== session.id) {
@@ -2474,7 +2488,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		// The reads above leave time for a switch or a second click; check again before starting work.
-		if (running || ctx.sessions.active()?.id !== session.id) {
+		if (sessionRunning(session.id) || ctx.sessions.active()?.id !== session.id) {
 			post({ type: 'notice', text: 'The chat changed — press Build again.' }, source);
 			return;
 		}
@@ -2487,7 +2501,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		// The key check is async too: a switch or a second click can land while it runs.
-		if (running || ctx.sessions.active()?.id !== session.id) {
+		if (sessionRunning(session.id) || ctx.sessions.active()?.id !== session.id) {
 			post({ type: 'notice', text: 'The chat changed — press Build again.' }, source);
 			return;
 		}
@@ -2592,22 +2606,25 @@ export function chatPanel(ctx: Context): void {
 					break;
 				}
 				case 'stop': {
-					// The host knows which turn it owns; the guest's id is only a fallback.
-					const target = runningSessionId ?? (typeof message.sessionId === 'string' ? message.sessionId : null);
-					const controller = turnController;
+					// A Stop belongs to the chat whose card was clicked; the guest's id is authoritative.
+					const active = ctx.sessions.active();
+					const target =
+						typeof message.sessionId === 'string' && message.sessionId
+							? message.sessionId
+							: active?.id;
+					const run = target ? runs.get(target) : undefined;
 					let ok = false;
-					if (controller && !controller.signal.aborted) {
-						controller.abort();
+					if (run && !run.controller.signal.aborted) {
+						run.controller.abort();
+						run.stopped = true;
 						ok = true;
 					}
 					if (ctx.agent.stop(target ?? undefined)) {
 						ok = true;
 					}
-					// A second Stop must not un-stop a turn that is already aborting.
-					stopped ||= ok;
-					// The ack carries the host's truth: a guest that asks to stop something the host
-					// does not have can settle itself from this instead of waiting for a turn-end.
-					post({ type: 'stop-ack', ok, running }, source);
+					// The ack carries the host's truth for the chat currently on screen; another
+					// chat's Stop must not clear this one's button.
+					post({ type: 'stop-ack', ok, running: sessionRunning(active?.id) }, source);
 					break;
 				}
 				case 'stopTasks': {
@@ -2742,12 +2759,12 @@ export function chatPanel(ctx: Context): void {
 					break;
 				}
 				case 'rebuildSummary': {
-					if (running) {
-						post({ type: 'notice', text: 'A turn is already running in this chat — wait for it to finish.' }, source);
-						break;
-					}
 					const session = ctx.sessions.active();
 					if (!session) {
+						break;
+					}
+					if (sessionRunning(session.id)) {
+						post({ type: 'notice', text: 'A turn is already running in this chat — wait for it to finish.' }, source);
 						break;
 					}
 					if (message.sessionId && String(message.sessionId) !== session.id) {
@@ -2812,7 +2829,7 @@ export function chatPanel(ctx: Context): void {
 					// Fork from a turn: the same conversation up to the end of it, as a new chat. Turns
 					// always end on a boundary, so a fork can never cut a tool call off its result.
 					const session = ctx.sessions.active();
-					if (!session || running) {
+					if (!session || sessionRunning(session.id)) {
 						break;
 					}
 					const index = Number(message.turn);
@@ -3098,7 +3115,8 @@ export function chatPanel(ctx: Context): void {
 	const pastedPart = (session: Session, turn: number, index: number): TextAttachment | undefined => {
 		const stored = turnsOf(session.transcript, 0, session.notes ?? []).find((candidate) => candidate.index === turn);
 		let parts = stored?.promptAttachments;
-		if (!parts && pendingPrompt?.sessionId === session.id) {
+		const pendingPrompt = runFor(session.id)?.pendingPrompt;
+		if (!parts && pendingPrompt) {
 			const pending: Message = {
 				role: 'user',
 				content: pendingPrompt.text,
@@ -3301,7 +3319,7 @@ export function chatPanel(ctx: Context): void {
 			inform('this chat has no messages to delete.');
 			return;
 		}
-		if (running || ctx.agent.isRunning(session.id)) {
+		if (sessionRunning(session.id)) {
 			inform('a turn is running in this chat. Wait for it to finish or stop it before deleting messages.');
 			return;
 		}

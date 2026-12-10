@@ -82,6 +82,9 @@ skill system
   edit/delete/replay, and the footer renders every item instead of silently stopping at six.
   `todo_write` now accepts at most one in-progress item and tells the model to start a fresh list
   for an unrelated task.
+- **Running state belongs to each chat.** Starting or switching chats no longer inherits another
+  chat's Stop button or send lock. A panel may run several chat sessions at once; each chat still
+  allows only one active turn, and Stop targets the card that sent it.
 
 ### Added
 
