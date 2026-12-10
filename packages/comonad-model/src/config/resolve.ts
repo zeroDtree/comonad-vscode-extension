@@ -24,23 +24,6 @@ export async function resolveProvider(
 	// The entry's `keyEnv` replaces the definition's list wholesale when present.
 	const envNames = keyEnvNames(entry.keyEnv ?? definition.keyEnv);
 	const preferEnv = entry.keySource === 'env';
-	if (keys.delegated) {
-		const stored = Boolean(await keys.hasStored?.(wire.baseURL, entry.id, entry.origin));
-		const env = Boolean(await keys.hasEnv?.(envNames));
-		const present = preferEnv ? env || stored : stored || env;
-		return {
-			...wire,
-			providerId: entry.id,
-			definitionId: definition.id,
-			protocolId: protocol.id,
-			chatURL: resolveSameOrigin(wire.baseURL, wire.chatPath),
-			modelsURL: resolveSameOrigin(wire.baseURL, wire.modelsPath),
-			keySource: present ? 'delegated' : 'none',
-			keyEnvNames: envNames,
-			origin: entry.origin ?? 'user',
-			keyPreference: entry.keySource ?? 'keychain',
-		};
-	}
 	const stored = (await keys.keyFor(wire.baseURL, entry.id, entry.origin))?.trim() || undefined;
 	let env: string | undefined;
 	for (const name of envNames) {
@@ -64,7 +47,5 @@ export async function resolveProvider(
 		key,
 		keySource,
 		keyEnvNames: envNames,
-		origin: entry.origin ?? 'user',
-		keyPreference: entry.keySource ?? 'keychain',
 	};
 }

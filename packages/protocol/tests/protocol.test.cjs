@@ -3,31 +3,30 @@ const assert = require('node:assert');
 const { test } = require('node:test');
 const protocol = require('../dist/index.js');
 
-test('protocol version and methods are stable', () => {
-	assert.equal(protocol.PROTOCOL_VERSION, 1);
+test('protocol version and model methods are stable', () => {
+	assert.equal(protocol.PROTOCOL_VERSION, 2);
 	assert.equal(protocol.isRpcMethod('bridge.hello'), true);
-	assert.equal(protocol.isRpcMethod('http.start'), true);
-	assert.equal(protocol.isRpcMethod('shell.exec'), false);
+	assert.equal(protocol.isRpcMethod('model.catalog'), true);
+	assert.equal(protocol.isRpcMethod('model.start'), true);
+	assert.equal(protocol.isRpcMethod('http.start'), false);
+	assert.equal(protocol.isRpcMethod('credentials.status'), false);
 });
 
 test('rpc request validation rejects malformed and wrong-version messages', () => {
 	const valid = {
-		protocol: 1,
+		protocol: 2,
 		connectionId: 'c1',
 		requestId: 'r1',
-		method: 'bridge.ping',
+		method: 'model.catalog',
 	};
 	assert.equal(protocol.isRpcRequest(valid), true);
-	assert.equal(protocol.isRpcRequest({ ...valid, protocol: 2 }), false);
-	assert.equal(protocol.isRpcRequest({ ...valid, method: 'unknown' }), false);
+	assert.equal(protocol.isRpcRequest({ ...valid, protocol: 1 }), false);
+	assert.equal(protocol.isRpcRequest({ ...valid, method: 'http.start' }), false);
 	assert.equal(protocol.isRpcRequest({ ...valid, connectionId: '' }), false);
 });
 
-test('body limits and URL validation are enforced', () => {
+test('payload limits are shared by both ends', () => {
+	assert.ok(protocol.PROTOCOL_LIMITS.maxChunkBytes > 0);
 	assert.equal(protocol.validateBodySize('hello'), undefined);
-	assert.equal(protocol.isHttpUrl('http://127.0.0.1:3425/v1'), true);
-	assert.equal(protocol.isHttpUrl('https://example.com'), true);
-	assert.equal(protocol.isHttpUrl('file:///etc/passwd'), false);
-	assert.equal(protocol.isHttpUrl('not a url'), false);
 	assert.equal(protocol.validateBodySize('x'.repeat(protocol.PROTOCOL_LIMITS.maxBodyBytes + 1)).code, 'request_limit');
 });

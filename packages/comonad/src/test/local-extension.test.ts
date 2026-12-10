@@ -14,15 +14,15 @@ suite('Comonad Local extension', () => {
 			ok: boolean;
 			result?: { protocol: number; capabilities: string[]; localVersion: string };
 		}>('comonad.local.rpc', {
-			protocol: 1,
+			protocol: 2,
 			connectionId: 'test-connection',
 			requestId: 'test-request',
 			method: 'bridge.hello',
 			params: { clientVersion: 'test' },
 		});
 		assert.equal(response.ok, true);
-		assert.equal(response.result?.protocol, 1);
-		assert.ok(response.result?.capabilities.includes('http.v1'));
+		assert.equal(response.result?.protocol, 2);
+		assert.ok(response.result?.capabilities.includes('model.v1'));
 		assert.equal(typeof response.result?.localVersion, 'string');
 	});
 });

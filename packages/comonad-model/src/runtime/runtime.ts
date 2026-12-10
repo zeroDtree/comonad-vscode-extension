@@ -38,22 +38,41 @@ import { ModelCatalog } from './catalog';
 import { fallbackChain } from './fallback';
 import { planRetry, sleep } from './retry';
 
-/** `auto` picks the first provider; a bare id its default model; `id:model` names one. */
+export type ModelScope = 'local' | 'remote';
+
+/** `auto` picks the first provider; `[scope/]id[:model]` names one. */
 export interface ModelRef {
+	/** Absent on legacy/unqualified refs; the host defaults those to remote. */
+	scope?: ModelScope;
 	providerId?: string;
 	model?: string;
 }
 
 export function parseModelRef(ref: string): ModelRef {
-	const trimmed = ref.trim();
+	let trimmed = ref.trim();
+	let scope: ModelScope | undefined;
+	const slash = trimmed.indexOf('/');
+	if (slash > 0) {
+		const candidate = trimmed.slice(0, slash);
+		if (candidate === 'local' || candidate === 'remote') {
+			scope = candidate;
+			trimmed = trimmed.slice(slash + 1);
+		}
+	}
 	if (!trimmed || trimmed === 'auto') {
-		return {};
+		return scope ? { scope } : {};
 	}
 	const colon = trimmed.indexOf(':');
 	if (colon === -1) {
-		return { providerId: trimmed };
+		return { ...(scope ? { scope } : {}), providerId: trimmed };
 	}
-	return { providerId: trimmed.slice(0, colon), model: trimmed.slice(colon + 1) || undefined };
+	return { ...(scope ? { scope } : {}), providerId: trimmed.slice(0, colon), model: trimmed.slice(colon + 1) || undefined };
+}
+
+/** Format the public scoped form; remote refs keep their historical unscoped spelling. */
+export function formatModelRef(scope: ModelScope | undefined, providerId: string, model?: string): string {
+	const id = model ? `${providerId}:${model}` : providerId;
+	return scope === 'local' ? `local/${id}` : id;
 }
 
 export interface ModelRuntimeDeps {

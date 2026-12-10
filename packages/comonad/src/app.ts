@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as vscode from 'vscode';
 import type { Context, Plugin } from 'cordis';
 import { host, type HostConfig } from './host';
 import { reactions } from './plugins/reactions';
@@ -16,7 +17,7 @@ import { decisionsPlugin } from './services/decisions';
 import { graphPlugin } from './services/graph';
 import { hooksPlugin } from './services/hooks';
 import { modelPlugin } from './services/model';
-import { localBridgePlugin } from './services/local-bridge';
+import { localModelClientPlugin } from './services/local-model-client';
 import { logPlugin } from './services/log';
 import { mailboxPlugin } from './services/mailbox';
 import { mcpPlugin } from './services/mcp';
@@ -125,7 +126,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	'ui-chat': chatPanel,
 	'ui-participant': participant,
 	reactions,
-	localBridge: localBridgePlugin,
+	localModelClient: localModelClientPlugin,
 };
 
 /**
@@ -157,7 +158,7 @@ export const ROWS: PluginRow[] = [
 	{ id: 'tools', group: 'kernel' },
 	{ id: 'catalog', group: 'kernel' },
 	{ id: 'tokenizers', group: 'kernel' },
-	{ id: 'localBridge', group: 'kernel' },
+	{ id: 'localModelClient', group: 'kernel' },
 	{ id: 'model', group: 'kernel' },
 	{ id: 'hooks', group: 'kernel' },
 	{ id: 'mcp', group: 'kernel' },
@@ -219,4 +220,10 @@ export async function apply(ctx: Context, config: ComonadConfig): Promise<void> 
 	// Everything else is a row, and the host is the plugin that applies them: one `await` here is what
 	// makes the whole tree present by the time this application is active.
 	await ctx.plugin(pluginHost, { rows: config.rows ?? ROWS, plugins: config.plugins ?? PLUGINS });
+	ctx.effect(() => {
+		const disposable = vscode.commands.registerCommand('comonad.remote.modelCatalogChanged', () => {
+			ctx.model.invalidateCatalog();
+		});
+		return () => disposable.dispose();
+	});
 }

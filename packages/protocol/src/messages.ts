@@ -1,104 +1,135 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type {
+	ChatOptions,
+	ChatResult,
+	Message,
+	ModelInfo,
+	Pricing,
+	RuntimeStreamEvent,
+	ToolDeclaration,
+} from '@comonad/model';
 import type { Capability } from './capabilities';
 
-/** A serialisable description of how a provider authenticates. */
-export type AuthDescriptor =
-	| { kind: 'bearer' }
-	| { kind: 'header'; name: string }
-	| { kind: 'query'; name: string };
+/** One row in the model picker. Remote choices keep their historical unscoped id. */
+export interface ModelChoiceWire {
+	id: string;
+	label: string;
+	modelId?: string;
+	description: string;
+	needsKey: boolean;
+	definitionId: string;
+	providerLabel: string;
+	scope?: 'local' | 'remote';
+}
 
-/** Everything the local host needs to inject a credential without receiving the secret from remote. */
-export interface DelegatedAuth {
+export interface ModelSetupChoiceWire {
+	id: string;
 	providerId: string;
-	baseURL: string;
-	origin: 'user' | 'workspace';
-	/** Workspace identity used to namespace workspace-scoped secrets. */
-	workspace?: string;
-	keyEnv: string[];
-	keySource: 'keychain' | 'env';
-	auth: AuthDescriptor;
+	providerLabel: string;
+	label: string;
+	description: string;
+	scope?: 'local' | 'remote';
 }
 
-export interface HttpStartParams {
-	url: string;
-	method: 'GET' | 'POST';
-	headers: Record<string, string>;
-	body?: string;
-	stream?: boolean;
-	timeoutMs?: number;
-	delegatedAuth?: DelegatedAuth;
+export interface ModelProfileWire {
+	providerId: string;
+	providerLabel: string;
+	base: string;
+	model: string;
+	info?: ModelInfo;
+	maxTokens?: number;
+	effortTop?: string;
+	needsKey: boolean;
+	pricing?: Pricing;
 }
 
-export interface HttpStartResult {
+export interface ModelCatalogResult {
+	choices: ModelChoiceWire[];
+	setup: ModelSetupChoiceWire[];
+	profiles: Record<string, ModelProfileWire>;
+}
+
+export interface ModelContextWire {
+	conversationId: string;
+	turnId: string;
 	requestId: string;
-	status: number;
-	headers: Record<string, string>;
+	attributes?: Record<string, string | number | boolean>;
 }
 
-export interface SseEventData {
-	event?: string;
-	data: string;
+export interface ModelStartParams {
+	model: string;
+	messages: Message[];
+	tools: ToolDeclaration[];
+	options?: ChatOptions;
+	context: ModelContextWire;
+	/** Set by the chunked upload path; otherwise the object above is inline. */
+	bufferId?: string;
 }
 
-export interface HttpNextParams {
-	requestId: string;
-	/** Server-side long-poll wait, bounded by the hello waitMs. */
+export interface ModelStartResult {
+	streamId: string;
+}
+
+export interface ModelNextParams {
+	streamId: string;
 	waitMs?: number;
 	maxEvents?: number;
 	maxBytes?: number;
 }
 
-export interface HttpNextResult {
-	events: SseEventData[];
-	/** Present for non-streaming responses; mutually exclusive with `events`. */
-	text?: string;
+export interface ModelNextResult {
+	events: RuntimeStreamEvent[];
 	done: boolean;
+	result?: ChatResult;
+	error?: {
+		code: string;
+		message: string;
+		retryable?: boolean;
+	};
 }
 
-export interface HttpCancelParams {
-	requestId: string;
+export interface ModelCancelParams {
+	streamId: string;
 }
 
-export interface HttpReleaseParams {
-	requestId: string;
+export interface ModelOpenResult {
+	bufferId: string;
 }
 
-export interface CredentialStatusParams {
-	base: string;
-	scope: 'user' | 'workspace';
-	workspace?: string;
+export interface ModelChunkParams {
+	bufferId: string;
+	index: number;
+	/** UTF-8 JSON chunk; the sender splits on character boundaries. */
+	data: string;
+}
+
+export interface ModelCompleteParams {
+	model: string;
+	system: string;
+	prompt: string;
+	options?: ChatOptions;
+	timeoutMs?: number;
+	rejectReasoningOnly?: boolean;
+}
+
+export interface ModelCompleteQuietParams extends ModelCompleteParams {
+	maxTokens: number;
+	thinkingMaxTokens: number;
+}
+
+export interface ModelProbeParams {
 	providerId: string;
-	keyEnv: string[];
-	preferred: 'keychain' | 'env';
 }
 
-export interface CredentialStatusResult {
-	stored: boolean;
-	storedScope: 'user' | 'workspace' | 'none';
-	env: boolean;
-	envName?: string;
-	source: 'stored' | 'env' | 'none';
-}
-
-export interface CredentialPromptParams {
-	base: string;
-	scope: 'user' | 'workspace';
-	workspace?: string;
-	providerId: string;
-	/** Human-readable provider name shown in the local input box. */
-	label?: string;
-}
-
-export interface CredentialForgetParams {
-	base: string;
-	scope: 'user' | 'workspace';
-	workspace?: string;
-	providerId: string;
+export interface ModelProbeResult {
+	ids: string[];
+	models: ModelInfo[];
+	error?: string;
 }
 
 export interface BridgePingResult {
 	ok: true;
-	protocol: 1;
+	protocol: 2;
 	localVersion?: string;
 	capabilities?: Capability[];
 }

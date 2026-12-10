@@ -1493,7 +1493,7 @@ export class Agent extends Service {
 		const text = await this.summaryText(
 			makeCtx(session.id, session.turnIndex, 'compaction', signal),
 			// A summary may run on its own model — a small one for folding old turns.
-			this.ctx.settings.get().modelRoutes.compaction ?? session.policy.model,
+			this.ctx.model.route('compaction') ?? session.policy.model,
 			older,
 			rebuild ? undefined : previous?.summary,
 			instructions,
@@ -1523,7 +1523,7 @@ export class Agent extends Service {
 			summary.cacheWrite = (summary.cacheWrite ?? 0) + Math.max(0, usage.cacheWrite);
 		}
 		this.ctx.usage.add(usage);
-		const cost = this.ctx.model.costFor(this.ctx.settings.get().modelRoutes.compaction ?? session.policy.model, usage);
+		const cost = this.ctx.model.costFor(this.ctx.model.route('compaction') ?? session.policy.model, usage);
 		if (cost) {
 			summary.cost += cost;
 			// The budget alert follows the chat's total spend, summaries included.
@@ -2079,7 +2079,7 @@ export class Agent extends Service {
 		// list that would have been offered without the block.
 		const visible = this.toolModes.get(session.id) === false ? [] : this.ctx.tools.visible(session.policy);
 		const files = session.instructions ?? [];
-		const instance = this.ctx.model.providerFor(session.policy.model);
+		const providerId = this.ctx.model.providerIdFor(session.policy.model);
 		const system = this.systems.get(session.id) ?? '';
 		const budget = this.budgetFor(session.policy, session.contextWindow, system, visible);
 		const room = this.roomFor(budget);
@@ -2088,7 +2088,7 @@ export class Agent extends Service {
 		const currentPressure = calibrate(estimateMessages(modelHistory) + budget.overhead, sample);
 		const used = session.lastInputTokens;
 		const windowLine = this.ctx.model.modelInfo(session.policy.model)?.contextWindow
-			? `- window: ${budget.window} tokens${session.contextWindow ? ' (set for this chat)' : ` — from the ${instance?.id ?? 'first'} provider`}`
+			? `- window: ${budget.window} tokens${session.contextWindow ? ' (set for this chat)' : ` — from the ${providerId || 'first'} provider`}`
 			: `- window: ${budget.window} tokens — **a fallback, not this model's own**. Set \`contextWindow\` on its provider.`;
 		return [
 			'**Context**',
@@ -2198,7 +2198,7 @@ export class Agent extends Service {
 					signal,
 					choose: (request: SoftRequest) =>
 						this.ctx.model.choose(
-							this.ctx.settings.get().modelRoutes.softRoute ?? state.policy.model,
+							this.ctx.model.route('softRoute') ?? state.policy.model,
 							request,
 							makeCtx(state.sessionId, state.turn, 'soft-route', signal, {
 								...(state.ref.surface ? { surface: state.ref.surface } : {}),
@@ -3736,7 +3736,7 @@ export class Agent extends Service {
 					signal: abort.signal,
 					choose: (soft: SoftRequest) =>
 						this.ctx.model.choose(
-							this.ctx.settings.get().modelRoutes.softRoute ?? policy.model,
+							this.ctx.model.route('softRoute') ?? policy.model,
 							soft,
 							makeCtx(state.sessionId, state.turn, 'soft-route', abort.signal, {
 								...(state.agentName ? { agentName: state.agentName } : {}),

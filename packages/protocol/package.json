@@ -4,6 +4,9 @@
 	"private": true,
 	"description": "Versioned RPC contract shared by the Comonad workspace and local model host extensions.",
 	"license": "AGPL-3.0-only",
+	"dependencies": {
+		"@comonad/model": "workspace:*"
+	},
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"files": ["dist", "src"],

@@ -123,6 +123,9 @@ importers:
       '@comonad/model':
         specifier: workspace:*
         version: link:../comonad-model
+      '@comonad/model-host':
+        specifier: workspace:*
+        version: link:../model-host
       '@comonad/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -133,7 +136,20 @@ importers:
 
   packages/comonad-plugin-pdf: {}
 
-  packages/protocol: {}
+  packages/model-host:
+    dependencies:
+      '@comonad/model':
+        specifier: workspace:*
+        version: link:../comonad-model
+      '@comonad/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/protocol:
+    dependencies:
+      '@comonad/model':
+        specifier: workspace:*
+        version: link:../comonad-model
 
 packages:
 

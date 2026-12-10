@@ -1509,6 +1509,7 @@
 	$('mcp-reload').addEventListener('click', () => post({ type: 'reloadMcp' }));
 	$('providers-save').addEventListener('click', () => post({ type: 'saveProviders', json: $('providers').value, scope: activeScope }));
 	$('providers-add').addEventListener('click', () => post({ type: 'configureModel', scope: activeScope }));
+	$('open-local-models').addEventListener('click', () => post({ type: 'openLocalModels' }));
 	$('providers-probe').addEventListener('click', () => post({ type: 'probeProviders' }));
 	$('routes-save').addEventListener('click', () =>
 		post({

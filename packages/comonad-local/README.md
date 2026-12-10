@@ -1,13 +1,14 @@
 # Comonad Local Model Host
 
 This is the local companion extension for Comonad. It runs on the machine that
-shows the VS Code window (`extensionKind: ui`) and keeps model credentials and
-model HTTP traffic away from remote workspaces.
+shows the VS Code window (`extensionKind: ui`) and owns local model providers.
 
-- `comonad` (workspace extension) sends JSON RPC over `comonad.local.rpc`.
-- `comonad-local` reads API keys from its own VS Code `SecretStorage`, performs
-  HTTP/SSE requests from the local machine, and returns streamed events.
-- Endpoint access is allowlisted and confirmed locally on first use.
+- Provider configuration: `~/.comonad-local/settings.json`
+- API keys: this extension's VS Code `SecretStorage`
+- Model HTTP/SSE: sent from this machine
+- Remote `comonad` calls it through `comonad.local.rpc` using `model.*` methods
 
-Install this extension locally. The remote `comonad` extension discovers it at
-runtime; no tunnel or `RemoteForward` is required when it is available.
+Use **Comonad Local: Open Model Settings** to add providers and **Set Model API
+Key** to store a key locally. The remote model menu shows these providers as
+`local/<provider>:<model>`; remote providers use `remote/<provider>` or their
+legacy unscoped id.

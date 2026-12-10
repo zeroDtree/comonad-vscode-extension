@@ -272,7 +272,7 @@ export class Hooks extends Service {
 			event: context.event,
 		});
 		const text = await this.ctx.model.complete({
-			model: handler.model ?? this.ctx.settings.get().modelRoutes.hook ?? this.ctx.settings.get().model,
+			model: handler.model ?? this.ctx.model.route('hook') ?? this.ctx.settings.get().model,
 			system: 'You are a policy evaluator for a coding agent. Reply with JSON {"ok": true} or {"ok": false, "reason": "..."} only.',
 			prompt,
 			ctx,

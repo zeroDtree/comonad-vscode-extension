@@ -104,8 +104,8 @@ export { fallbackChain } from './runtime/fallback';
 export { chatRequest, modelsRequest } from './runtime/request';
 export { backoffMs, planRetry, sleep } from './runtime/retry';
 export type { RetryPlan } from './runtime/retry';
-export { ModelRuntime, parseModelRef } from './runtime/runtime';
-export type { CompleteRequest, Disposable, ModelRef, ModelRuntimeDeps, ResolvedCall } from './runtime/runtime';
+export { ModelRuntime, formatModelRef, parseModelRef } from './runtime/runtime';
+export type { CompleteRequest, Disposable, ModelRef, ModelScope, ModelRuntimeDeps, ResolvedCall } from './runtime/runtime';
 export { addUsage } from './runtime/usage';
 export { RecordingTransport, formatSse } from './replay/record';
 export { ReplayTransport } from './replay/replay-transport';
@@ -119,7 +119,7 @@ export { HttpTransport } from './transport/http';
 export { parseSse } from './transport/sse';
 export { DEFAULT_SSE_LIMITS, normalizeEndpoint, originOf, resolveSameOrigin } from './transport/security';
 export type { SseLimits } from './transport/security';
-export type { DelegatedAuth, SseEvent, Transport, TransportRequest, TransportResponse } from './transport/transport';
+export type { SseEvent, Transport, TransportRequest, TransportResponse } from './transport/transport';
 export type {
 	AttachmentPart,
 	AttachmentSource,

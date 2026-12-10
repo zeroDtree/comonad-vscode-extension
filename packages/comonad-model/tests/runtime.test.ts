@@ -61,6 +61,9 @@ suite('model refs', () => {
 		assert.deepStrictEqual(parseModelRef('deepseek'), { providerId: 'deepseek' });
 		assert.deepStrictEqual(parseModelRef('deepseek:deepseek-chat'), { providerId: 'deepseek', model: 'deepseek-chat' });
 		assert.deepStrictEqual(parseModelRef('deepseek:'), { providerId: 'deepseek', model: undefined });
+		assert.deepStrictEqual(parseModelRef('local/custom:qwen3'), { scope: 'local', providerId: 'custom', model: 'qwen3' });
+		assert.deepStrictEqual(parseModelRef('remote/deepseek'), { scope: 'remote', providerId: 'deepseek' });
+		assert.deepStrictEqual(parseModelRef('auto'), {});
 	});
 });
 

@@ -1,46 +1,42 @@
 # Remote and containers
 
-Comonad is split into two extensions:
+Comonad supports **two model hosts**:
 
-- **comonad** (`extensionKind: ["workspace"]`) runs the agent, tools, terminal and sessions where the workspace lives.
-- **comonad-local** (`extensionKind: ["ui"]`) runs on your computer and owns model credentials and model HTTP traffic.
+- **comonad** (`workspace`) owns the agent, tools, terminal and sessions. It can also own **remote
+  providers** in the remote `~/.comonad/settings.json`.
+- **comonad-local** (`ui`, optional) owns **local providers**, local API keys and model HTTP
+  traffic. Its settings live in `~/.comonad-local/settings.json` on your computer.
 
-In a Remote-SSH window both extension hosts are active at once. The agent stays on the remote host,
-but model requests are sent to `comonad-local` over VS Code's cross-host command channel. The local
-extension reads API keys from its own `SecretStorage` and performs the HTTP/SSE request from your
-computer.
+Both catalogs are merged into one model menu. A model ref carries its scope:
+
+```text
+local/custom:qwen3        # runs on your computer
+remote/deepseek:deepseek-chat  # runs on the remote host
+auto                      # local key-ready provider first, then remote
+```
+
+You can install only `comonad` in a remote window and use public/remote providers. Install
+`comonad-local` locally when you want a model server on `127.0.0.1`, or when you want keys and
+network traffic to stay on your machine. The `comonad-extension-pack` installs both.
 
 ## Credentials
 
-API keys live only in `comonad-local`'s VS Code `SecretStorage`; they are never sent to the remote
-workspace or `~/.vscode-server`. Provider entries still live in Comonad's settings because they are
-not secret. A provider whose base URL is `http://127.0.0.1:3425/v1` therefore keeps working in a
-remote window when `comonad-local` is installed locally.
+- Remote provider keys live in the remote extension's `SecretStorage`; `keyEnv` reads the remote
+  environment.
+- Local provider keys live only in `comonad-local`'s `SecretStorage`; `keyEnv` reads the local
+  environment.
+- Keys never cross the `model.*` RPC boundary. The remote extension sends model refs, messages,
+  tools and options; the local host resolves its own provider, endpoint and key.
 
-The first request to a new endpoint shows a local confirmation prompt; approve it once in
-**comonad-local**. The local extension stores the allowed origin in its own storage.
+Local provider configuration is opened with **Comonad Local: Open Model Settings**. The remote
+Settings page can invoke the same local command.
 
-## Installing both halves
+## No tunnel required
 
-Install `comonad` in the remote window and `comonad-local` on your computer. The
-`comonad-extension-pack` extension pack installs both in one action; VS Code uses each extension's
-`extensionKind` to place it on the correct side. If you install from VSIX, install
-`comonad-local-<version>.vsix` locally and `comonad-<version>.vsix` in the remote window.
-
-## Fallback without the local host
-
-If `comonad-local` is unavailable, Comonad falls back to the old direct path (`modelHost=auto`) and
-a loopback provider points at the remote machine. You can either install the local host, set
-`modelHost=direct` explicitly, or use an SSH forward in `~/.ssh/config`:
-
-```text
-Host devbox
-  HostName devbox.example.com
-  RemoteForward 11434 127.0.0.1:11434
-```
-
-Then use `http://127.0.0.1:11434/v1` in the remote window. This old fallback remains for users who
-cannot install a local UI extension.
+When a provider is configured locally, `http://127.0.0.1:3425/v1` from the local host points at
+your computer. No `RemoteForward` is required. Remote providers still use the remote network
+directly. If you cannot install a local extension, configure the provider as a **remote** provider
+or use an SSH forward for the remote machine itself.
 
 ## Sandboxing
 
@@ -58,4 +54,4 @@ directory; bind another folder with `comonad.workingDirectory` if needed.
 ## Next
 
 - [Safety](/guide/safety) — sandbox and approval details
-- [Settings](/reference/settings) — `workingDirectory`, `sandboxMode`, `providers`
+- [Settings](/reference/settings) — `workingDirectory`, `sandboxMode`, provider settings

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Service, type Context } from 'cordis';
 import {
 	definitionIdOf,
+	HttpTransport,
 	ModelError,
 	ModelRuntime,
 	anthropicProvider,
@@ -22,7 +23,6 @@ import {
 	openrouterProvider,
 	qwenProvider,
 	parseModelRef,
-	keyEnvNames,
 	providerSecretKey,
 	workspaceProviderSecretKey,
 	type ProviderDefinition,
@@ -39,7 +39,8 @@ import {
 } from '@comonad/model';
 import { limitEffort, type EffortTop } from '../lib/effort';
 import type { SettingsScope } from '../lib/settings-file';
-import { CredentialService, type ProviderKeyInfo } from './credentials';
+import type { ModelProfileWire } from '@comonad/protocol';
+import { LocalModelClient } from './local-model-client';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */
@@ -57,6 +58,7 @@ export interface ModelChoice {
 	definitionId: string;
 	/** Display name for `definitionId`, shipped from the host so webviews carry no label map. */
 	providerLabel: string;
+	scope?: 'local' | 'remote';
 }
 
 /** A provider not configured yet, offered as a setup row rather than a resolvable ref. */
@@ -68,12 +70,14 @@ export interface ModelSetupChoice {
 	/** The model id, or '' for a whole-provider setup row. */
 	label: string;
 	description: string;
+	scope?: 'local' | 'remote';
 }
 
 /** Choices of one definition, in menu order, for grouped pickers. Auto is excluded. */
 export interface ModelGroup {
 	definitionId: string;
 	providerLabel: string;
+	scope?: 'local' | 'remote';
 	choices: ModelChoice[];
 }
 
@@ -85,10 +89,16 @@ export function groupModelChoices(choices: readonly ModelChoice[]): ModelGroup[]
 		if (choice.id === 'auto' || !choice.definitionId) {
 			continue;
 		}
-		let group = byDefinition.get(choice.definitionId);
+		const key = `${choice.scope ?? 'remote'}:${choice.definitionId}`;
+		let group = byDefinition.get(key);
 		if (!group) {
-			group = { definitionId: choice.definitionId, providerLabel: choice.providerLabel, choices: [] };
-			byDefinition.set(choice.definitionId, group);
+			group = {
+				definitionId: choice.definitionId,
+				providerLabel: choice.providerLabel,
+				...(choice.scope ? { scope: choice.scope } : {}),
+				choices: [],
+			};
+			byDefinition.set(key, group);
 			groups.push(group);
 		}
 		group.choices.push(choice);
@@ -123,6 +133,16 @@ export function providerLabelFor(id: string): string {
 	return humanized.charAt(0).toUpperCase() + humanized.slice(1);
 }
 
+export interface ProviderKeyInfo {
+	source: 'stored' | 'env' | 'none';
+	envName?: string;
+	stored: boolean;
+	storedScope: 'user' | 'workspace' | 'none';
+	env: boolean;
+	preferred: 'keychain' | 'env';
+	error?: string;
+}
+
 export interface CompleteCall {
 	model: string;
 	system: string;
@@ -152,28 +172,22 @@ declare module 'cordis' {
 }
 
 export class Model extends Service {
-	static inject = ['settings', 'host', 'log', 'localBridge'];
+	static inject = ['settings', 'host', 'log', 'localModelClient'];
 
 	private readonly runtime: ModelRuntime;
-	private readonly credentials: CredentialService;
 	private readonly keyLogged = new Set<string>();
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	/** Display labels seen in the last listing, keyed by `provider:model`; `describe` is sync. */
 	private readonly labels = new Map<string, string>();
 	/** Endpoints that answered a `none` completion with reasoning only, keyed by ref and declaration. */
 	private readonly quietThinking = new Set<string>();
+	private localChoices: ModelChoice[] = [];
+	private localProfiles: Record<string, ModelProfileWire> = {};
 
 	constructor(ctx: Context) {
 		super(ctx, 'model');
-		this.credentials = new CredentialService(ctx.host, ctx.localBridge);
 		const keys: KeyProvider = {
-			get delegated() {
-				return ctx.localBridge.active;
-			},
 			keyFor: async (baseURL, _providerId, origin) => {
-				if (ctx.localBridge.active) {
-					return undefined;
-				}
 				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
 				const workspace = this.ctx.host.workspace();
 				if (origin === 'workspace' && workspace) {
@@ -184,28 +198,10 @@ export class Model extends Service {
 				}
 				return user || undefined;
 			},
-			env: (name) => (ctx.localBridge.active ? undefined : this.ctx.host.env(name) || undefined),
-			hasStored: async (baseURL, providerId, origin) => {
-				const entry = this.provider(providerId);
-				const definition = entry ? this.definitionMap.get(definitionIdOf(entry)) : undefined;
-				const info = await this.credentials.status(baseURL, origin === 'workspace' ? 'workspace' : 'user', {
-					providerId,
-					keyEnv: keyEnvNames(entry?.keyEnv ?? definition?.keyEnv),
-					preferred: entry?.keySource ?? 'keychain',
-				});
-				return info.stored;
-			},
-			hasEnv: async (names) => {
-				const dummy = await this.credentials.status('', 'user', {
-					providerId: '',
-					keyEnv: [...names],
-					preferred: 'keychain',
-				});
-				return dummy.env;
-			},
+			env: (name) => this.ctx.host.env(name) || undefined,
 		};
 		this.runtime = new ModelRuntime({
-			transport: ctx.localBridge.modelTransport(),
+			transport: new HttpTransport(),
 			keys,
 			entries: () => providersOf(this.ctx.settings.get()),
 		});
@@ -228,6 +224,9 @@ export class Model extends Service {
 			this.runtime.registerDefinition(definition);
 			this.definitionMap.set(definition.id, definition);
 		}
+		void this.ctx.localModelClient.ensureReady()
+			.then((ready) => (ready ? this.refreshLocalCatalog() : undefined))
+			.catch(() => undefined);
 	}
 
 	/** The test seam: a protocol definition (often a fake) the runtime will run. */
@@ -251,20 +250,55 @@ export class Model extends Service {
 		}
 	}
 
+	private isLocal(model: string): boolean {
+		return parseModelRef(model).scope === 'local';
+	}
+
+	private effectiveModel(model: string): string {
+		if (model.trim() !== 'auto') {
+			return model;
+		}
+		return this.localChoices.find((choice) => !choice.needsKey)?.id
+			?? this.localChoices[0]?.id
+			?? 'auto';
+	}
+
 	/** One attempt over one provider: the conformance primitive. */
 	stream(request: ChatRequest): Promise<ChatResult> {
+		const model = this.effectiveModel(request.model);
+		const routed = model === request.model ? request : { ...request, model };
+		if (this.isLocal(model)) {
+			return this.ctx.localModelClient.chat(routed);
+		}
 		this.ensureProvider();
-		return this.runtime.stream(request);
+		return this.runtime.stream(this.remoteRequest(routed));
 	}
 
 	/** The full pipeline: resolve → retry → fallback → usage. */
 	chat(request: ChatRequest): Promise<ChatResult> {
+		const model = this.effectiveModel(request.model);
+		const routed = model === request.model ? request : { ...request, model };
+		if (this.isLocal(model)) {
+			return this.ctx.localModelClient.chat(routed);
+		}
 		this.ensureProvider();
-		return this.runtime.chat(request);
+		return this.runtime.chat(this.remoteRequest(routed));
 	}
 
 	/** One-shot text: a stopped or timed-out call throws instead of returning a partial. */
 	complete(call: CompleteCall): Promise<string> {
+		const model = this.effectiveModel(call.model);
+		const routed = model === call.model ? call : { ...call, model };
+		if (this.isLocal(model)) {
+			return this.ctx.localModelClient.complete({
+				model: routed.model,
+				system: call.system,
+				prompt: call.prompt,
+				options: call.options,
+				timeoutMs: call.timeoutMs,
+				rejectReasoningOnly: call.rejectReasoningOnly,
+			});
+		}
 		this.ensureProvider();
 		return this.runtime.complete({
 			model: call.model,
@@ -278,6 +312,13 @@ export class Model extends Service {
 		});
 	}
 
+	private remoteRequest(request: ChatRequest): ChatRequest {
+		if (!request.model.includes('/')) {
+			return request;
+		}
+		return { ...request, model: request.model.replace(/^remote\//, '') };
+	}
+
 	/**
 	 * A one-shot that must answer instead of thinking — a summary, not a reply. Some endpoints
 	 * cannot turn thinking off at all (a custom gateway in front of an always-thinking model, e.g.
@@ -287,8 +328,21 @@ export class Model extends Service {
 	 * remembered so later quiet calls start there instead of paying that probe again.
 	 */
 	async completeQuiet(call: QuietCall): Promise<string> {
+		const effective = this.effectiveModel(call.model);
+		const routed = effective === call.model ? call : { ...call, model: effective };
+		if (this.isLocal(effective)) {
+			return this.ctx.localModelClient.completeQuiet({
+				model: routed.model,
+				system: call.system,
+				prompt: call.prompt,
+				options: call.options,
+				timeoutMs: call.timeoutMs,
+				maxTokens: call.maxTokens,
+				thinkingMaxTokens: call.thinkingMaxTokens,
+			});
+		}
 		this.ensureProvider();
-		const { wire, model, entry } = this.preview(call.model);
+		const { wire, model, entry } = this.preview(routed.model);
 		const ref = formatModelId(entry.id, model);
 		// The declaration and the endpoint are part of the key: adding `thinkingOff` or re-pointing
 		// the provider later re-arms the cheap probe instead of inheriting an old verdict.
@@ -299,7 +353,7 @@ export class Model extends Service {
 		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
 		const attempt = (effort: string, maxTokens: number): Promise<string> =>
 			this.complete({
-				model: call.model,
+				model: routed.model,
 				system: call.system,
 				prompt: call.prompt,
 				ctx: call.ctx,
@@ -431,6 +485,7 @@ export class Model extends Service {
 						needsKey: resolved.provider.keySource === 'none',
 						definitionId: definitionIdOf(instance),
 						providerLabel: providerLabelFor(definitionIdOf(instance)),
+						scope: 'remote',
 					},
 					position: position++,
 					declared: instance.model === info.id,
@@ -462,15 +517,24 @@ export class Model extends Service {
 		const choices = [...byKey.values()]
 			.sort((a, b) => a.position - b.position)
 			.map((candidate) => candidate.choice);
-		if (first) {
-			const resolved = await this.resolveCall(first.id).catch(() => undefined);
+		await this.refreshLocalCatalog(options.refresh);
+		choices.push(...this.localChoices);
+		const firstChoice = choices.find((choice) => choice.id !== 'auto');
+		const autoChoice = this.localChoices.find((choice) => !choice.needsKey)
+			?? this.localChoices[0]
+			?? firstChoice;
+		if (autoChoice) {
+			const description = autoChoice.scope === 'local'
+				? `${autoChoice.id} — local first, then remote`
+				: `${autoChoice.id.split(':')[0]} — the first provider, model ${autoChoice.modelId ?? ''}`;
 			choices.push({
 				id: 'auto',
 				label: 'Auto',
-				description: `${first.id} — the first provider, model ${first.model ?? ''}`,
-				needsKey: !resolved?.provider.key,
+				description,
+				needsKey: autoChoice.needsKey,
 				definitionId: '',
 				providerLabel: '',
+				scope: autoChoice.scope,
 			});
 		}
 		return choices;
@@ -520,6 +584,29 @@ export class Model extends Service {
 		return rows;
 	}
 
+	private async refreshLocalCatalog(refresh = false): Promise<void> {
+		if (!this.ctx.localModelClient.active) {
+			this.localChoices = [];
+			this.localProfiles = {};
+			return;
+		}
+		try {
+			const catalog = await this.ctx.localModelClient.catalog({ refresh });
+			this.localChoices = catalog.choices.map((choice) => ({
+				...choice,
+				id: `local/${choice.id}`,
+				scope: 'local',
+			}));
+			this.localProfiles = Object.fromEntries(
+				Object.entries(catalog.profiles).map(([ref, profile]) => [`local/${ref}`, profile]),
+			);
+		} catch (error) {
+			this.localChoices = [];
+			this.localProfiles = {};
+			this.ctx.log.message(`local model catalog failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
 	/**
 	 * The same read, with the failure kept: the wizard says why a list is missing instead of silently
 	 * offering the one model the instance declares.
@@ -550,17 +637,6 @@ export class Model extends Service {
 		}
 	}
 
-	/** Ask the local host to prompt for and store a key before an instance is saved. */
-	async promptStoreSecret(providerId: string, base: string, scope: SettingsScope = 'user'): Promise<ProviderKeyInfo> {
-		const entry = this.provider(providerId);
-		const definition = entry ? this.definitionMap.get(definitionIdOf(entry)) : undefined;
-		return this.credentials.promptStore(base, scope, {
-			providerId,
-			keyEnv: keyEnvNames(entry?.keyEnv ?? definition?.keyEnv),
-			preferred: entry?.keySource ?? 'keychain',
-		});
-	}
-
 	/** The user-level key for an endpoint, or ''. */
 	private async userSecretFor(base: string): Promise<string> {
 		return (await this.ctx.host.secret(providerSecretKey(base))) ?? '';
@@ -574,14 +650,6 @@ export class Model extends Service {
 
 	/** The effective stored key for an endpoint in a scope; workspace falls back to user. */
 	async storedKeyFor(base: string, scope: SettingsScope = 'user'): Promise<string> {
-		if (this.ctx.localBridge.active) {
-			const entry = providersOf(this.ctx.settings.get()).find((candidate) => normalizeEndpoint(candidate.base) === normalizeEndpoint(base));
-			if (!entry) {
-				return '';
-			}
-			const info = await this.keyInfo(entry.id);
-			return info.stored ? 'stored-in-comonad-local' : '';
-		}
 		const user = await this.userSecretFor(base);
 		if (scope !== 'workspace') {
 			return user;
@@ -596,16 +664,6 @@ export class Model extends Service {
 	 */
 	async setSecret(providerId: string, key: string, base?: string, scope: SettingsScope = 'user'): Promise<void> {
 		const entry = this.provider(providerId);
-		if (this.ctx.localBridge.active) {
-			if (!entry) {
-				return;
-			}
-			await this.credentials.promptStore(base ?? entry.base, scope, this.credentialOptions(entry));
-			this.runtime.invalidateCatalog();
-			this.keyLogged.clear();
-			this.ctx.emit('llm/keys-changed');
-			return;
-		}
 		const endpoint = base ?? entry?.base;
 		const workspaceId = scope === 'workspace' && this.ctx.host.workspace()
 			? workspaceProviderSecretKey(this.ctx.host.workspace(), endpoint)
@@ -623,21 +681,11 @@ export class Model extends Service {
 
 	/** Forget the key in a scope, then report the source that remains (workspace → user). */
 	async forgetSecret(providerId: string, scope: SettingsScope): Promise<void> {
-		const entry = this.provider(providerId);
-		if (this.ctx.localBridge.active && entry) {
-			await this.credentials.forget(entry.base, scope, this.credentialOptions(entry));
-			this.runtime.invalidateCatalog();
-			this.ctx.emit('llm/keys-changed');
-			return;
-		}
 		await this.setSecret(providerId, '', undefined, scope);
 	}
 
 	/** The key of an instance and where it came from, for the menu and the once-per-instance log. */
 	async resolveKey(policyModel: string): Promise<string> {
-		if (this.ctx.localBridge.active) {
-			return '';
-		}
 		const resolved = await this.resolveCallFor(policyModel);
 		this.noteKey(resolved.provider.providerId, resolved.provider.keySource, resolved.provider.key);
 		return resolved.provider.key ?? '';
@@ -645,8 +693,13 @@ export class Model extends Service {
 
 	/** Whether the model the policy names has a key; the UI asks before switching to a dead row. */
 	async keyReady(policyModel: string): Promise<boolean> {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			return this.localChoices.some((choice) => choice.id === effective && !choice.needsKey);
+		}
 		try {
-			const entry = this.providerFor(policyModel);
+			const entry = this.providerFor(effective);
 			if (!entry) {
 				return false;
 			}
@@ -666,22 +719,6 @@ export class Model extends Service {
 		if (!entry) {
 			return { source: 'none', stored: false, storedScope: 'none', env: false, preferred: 'keychain' };
 		}
-		if (this.ctx.localBridge.active) {
-			try {
-				return await this.credentials.status(entry.base, entry.origin ?? 'user', this.credentialOptions(entry));
-			} catch (error) {
-				return {
-					source: 'none',
-					stored: false,
-					storedScope: 'none',
-					env: false,
-					preferred: entry.keySource ?? 'keychain',
-					error: error instanceof Error ? error.message : String(error),
-				};
-			}
-		}
-		// A resolve failure is reported rather than swallowed: `source: 'none'` alone reads as "no
-		// key", which sends the user to add one for an entry whose model or definition is what broke.
 		let error: string | undefined;
 		const resolved = await this.resolveCall(providerId).catch((reason: unknown) => {
 			error = reason instanceof Error ? reason.message : String(reason);
@@ -693,22 +730,13 @@ export class Model extends Service {
 		const userStored = Boolean((await this.userSecretFor(entry.base)).trim());
 		const envName = resolved?.provider.keyEnvNames.find((name) => this.ctx.host.env(name)?.trim());
 		return {
-			source: resolved?.provider.keySource === 'delegated' ? 'none' : resolved?.provider.keySource ?? 'none',
+			source: resolved?.provider.keySource ?? 'none',
 			envName,
 			stored: workspaceStored || userStored,
 			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
 			preferred: entry.keySource === 'env' ? 'env' : 'keychain',
 			error,
-		};
-	}
-
-	private credentialOptions(entry: ProviderEntry): { providerId: string; keyEnv: string[]; preferred: 'keychain' | 'env' } {
-		const definition = this.definitionMap.get(definitionIdOf(entry));
-		return {
-			providerId: entry.id,
-			keyEnv: keyEnvNames(entry.keyEnv ?? definition?.keyEnv),
-			preferred: entry.keySource ?? 'keychain',
 		};
 	}
 
@@ -720,15 +748,24 @@ export class Model extends Service {
 	known(policyModel: string): boolean {
 		const wanted = policyModel.trim();
 		if (!wanted || wanted === 'auto') {
-			return providersOf(this.ctx.settings.get()).length > 0;
+			return providersOf(this.ctx.settings.get()).length > 0 || this.localChoices.length > 0;
 		}
-		return Boolean(this.provider(parseModelRef(wanted).providerId ?? ''));
+		const ref = parseModelRef(wanted);
+		if (ref.scope === 'local') {
+			return this.localChoices.some((choice) => choice.id === wanted || choice.id.startsWith(`local/${ref.providerId}:`));
+		}
+		return Boolean(this.provider(ref.providerId ?? ''));
 	}
 
 	/** The concrete model a chat's model id resolves to; the tokenizer keys off this. */
 	modelName(policyModel: string): string {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			return this.localProfiles[effective]?.model ?? ref.model ?? '';
+		}
 		try {
-			return this.preview(policyModel).model;
+			return this.preview(effective).model;
 		} catch {
 			return '';
 		}
@@ -736,8 +773,13 @@ export class Model extends Service {
 
 	/** The merged facts (window, prices) behind a chat's model id. */
 	modelInfo(policyModel: string): ModelInfo | undefined {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			return this.localProfiles[effective]?.info;
+		}
 		try {
-			const { wire, model } = this.preview(policyModel);
+			const { wire, model } = this.preview(effective);
 			return wire.models.get(model);
 		} catch {
 			return undefined;
@@ -760,10 +802,28 @@ export class Model extends Service {
 		return providersOf(this.ctx.settings.get())[0];
 	}
 
+	providerIdFor(policyModel: string): string {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			return ref.providerId ?? '';
+		}
+		return this.providerFor(effective)?.id ?? '';
+	}
+
+	route(kind: 'compaction' | 'softRoute' | 'hook' | 'dangerReview'): string | undefined {
+		return this.ctx.settings.get().modelRoutes[kind];
+	}
+
 	/** The reply-share sampler a request runs with, from the merged options. */
 	maxTokensFor(policyModel: string): number | undefined {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			return this.localProfiles[effective]?.maxTokens;
+		}
 		try {
-			const value = this.preview(policyModel).wire.options.maxTokens;
+			const value = this.preview(effective).wire.options.maxTokens;
 			return typeof value === 'number' ? value : undefined;
 		} catch {
 			return undefined;
@@ -772,9 +832,15 @@ export class Model extends Service {
 
 	/** The level the endpoint will actually run: the pick, capped at the instance's ceiling. */
 	effortFor(policyModel: string, effort: string): string {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			const top = this.localProfiles[effective]?.effortTop as EffortTop | undefined;
+			return limitEffort(effort, top);
+		}
 		let top: EffortTop | undefined;
 		try {
-			const value = this.preview(policyModel).wire.options.topEffort;
+			const value = this.preview(effective).wire.options.topEffort;
 			top = typeof value === 'string' ? (value as EffortTop) : undefined;
 		} catch {
 			top = undefined;
@@ -789,8 +855,15 @@ export class Model extends Service {
 
 	/** What to call a selection: the endpoint's display name when we have seen it, else its id. */
 	describe(policyModel: string): string {
+		const effective = this.effectiveModel(policyModel);
+		const ref = parseModelRef(effective);
+		if (ref.scope === 'local') {
+			const profile = this.localProfiles[effective];
+			const choice = this.localChoices.find((row) => row.id === effective);
+			return `Local · ${choice?.label ?? profile?.model ?? ref.providerId ?? effective}`;
+		}
 		try {
-			const { wire, model, entry } = this.preview(policyModel);
+			const { wire, model, entry } = this.preview(effective);
 			if (!model) {
 				return 'no model — add a provider';
 			}
@@ -806,6 +879,9 @@ export class Model extends Service {
 
 	invalidateCatalog(providerId?: string): void {
 		this.runtime.invalidateCatalog(providerId);
+		this.localChoices = [];
+		this.localProfiles = {};
+		void this.refreshLocalCatalog(true);
 	}
 
 	private preview(policyModel: string) {

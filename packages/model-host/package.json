@@ -1,0 +1,19 @@
+{
+	"name": "@comonad/model-host",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Host-agnostic model gateway shared by the Comonad workspace and local extensions.",
+	"license": "AGPL-3.0-only",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"files": ["dist", "src"],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src"
+	},
+	"dependencies": {
+		"@comonad/model": "workspace:*",
+		"@comonad/protocol": "workspace:*"
+	}
+}

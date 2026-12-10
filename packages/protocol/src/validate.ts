@@ -6,13 +6,14 @@ const METHODS: readonly RpcMethod[] = [
 	'bridge.hello',
 	'bridge.ping',
 	'bridge.close',
-	'http.start',
-	'http.next',
-	'http.cancel',
-	'http.release',
-	'credentials.status',
-	'credentials.prompt',
-	'credentials.forget',
+	'model.catalog',
+	'model.open',
+	'model.chunk',
+	'model.start',
+	'model.next',
+	'model.cancel',
+	'model.complete',
+	'model.completeQuiet',
 ];
 
 export function isRpcMethod(value: unknown): value is RpcMethod {
@@ -40,26 +41,11 @@ export function bodyBytes(body: string | undefined): number {
 
 export function validateBodySize(body: string | undefined): RpcFailure['error'] | undefined {
 	if (bodyBytes(body) > PROTOCOL_LIMITS.maxBodyBytes) {
-		return {
-			code: 'request_limit',
-			message: `request body exceeds ${PROTOCOL_LIMITS.maxBodyBytes} bytes`,
-		};
+		return { code: 'request_limit', message: `request body exceeds ${PROTOCOL_LIMITS.maxBodyBytes} bytes` };
 	}
 	return undefined;
 }
 
-export function isHttpUrl(value: string): boolean {
-	try {
-		const url = new URL(value);
-		return url.protocol === 'http:' || url.protocol === 'https:';
-	} catch {
-		return false;
-	}
-}
-
 export function protocolMismatch(): RpcFailure['error'] {
-	return {
-		code: 'protocol_mismatch',
-		message: `protocol ${PROTOCOL_VERSION} required`,
-	};
+	return { code: 'protocol_mismatch', message: `protocol ${PROTOCOL_VERSION} required` };
 }

@@ -388,6 +388,11 @@
         "command": "comonad.openChatWindow",
         "title": "Comonad: Open Chat in a New Window",
         "category": "Comonad"
+      },
+      {
+        "command": "comonad.openLocalModelSettings",
+        "title": "Comonad: Open Local Model Settings",
+        "category": "Comonad"
       }
     ],
     "viewsContainers": {

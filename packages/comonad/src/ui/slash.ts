@@ -270,7 +270,7 @@ export function slashCommands(ctx: Context): void {
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'localBridge'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'localModelClient'];
 
 /** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
 function skillListText(ctx: Context): string {
@@ -353,14 +353,11 @@ export function auditText(ctx: Context, callId: string): string {
 }
 
 function bridgeLabel(ctx: Context): string {
-	const status = ctx.localBridge.status();
+	const status = ctx.localModelClient.status();
 	if (status.state === 'ready') {
-		return `connected${status.localVersion ? ` (${status.localVersion})` : ''}`;
+		return `local + remote${status.localVersion ? ` (local ${status.localVersion})` : ''}`;
 	}
-	if (status.state === 'idle') {
-		return 'direct (not in a remote window)';
-	}
-	return `${status.state}${status.error ? ` — ${status.error}` : ''}`;
+	return `remote only${status.error ? ` — ${status.error}` : ''}`;
 }
 
 async function statusText(ctx: Context): Promise<string> {

@@ -4,19 +4,7 @@
  * never touch `fetch` directly — everything HTTP-shaped (auth, headers, SSE parsing,
  * abort, origin security) happens below this seam.
  */
-import type { AuthScheme } from './auth';
 import type { InvocationContext } from '../types';
-
-/** Credential metadata sent when a transport delegates auth to a local host. */
-export interface DelegatedAuth {
-	providerId: string;
-	baseURL: string;
-	origin: 'user' | 'workspace';
-	workspace?: string;
-	keyEnv: string[];
-	keySource: 'keychain' | 'env';
-	auth: AuthScheme;
-}
 
 export interface TransportRequest {
 	/** Absolute URL; the transport refuses anything outside the provider's origin. */
@@ -27,10 +15,6 @@ export interface TransportRequest {
 	/** The call's only cancellation channel. */
 	signal: AbortSignal;
 	ctx: InvocationContext;
-	/** When set, the transport must inject credentials locally instead of using headers. */
-	delegatedAuth?: DelegatedAuth;
-	/** True for chat/SSE traffic; false for JSON model-list requests. */
-	stream?: boolean;
 }
 
 /** One server-sent event, before any protocol interpretation. */

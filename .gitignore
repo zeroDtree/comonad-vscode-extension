@@ -6,6 +6,9 @@ packages/comonad/resources/*.js
 packages/comonad/resources/*.js.map
 packages/*/dist/
 packages/*/out/
+packages/comonad-model/src/**/*.js
+packages/comonad-model/src/**/*.d.ts
+packages/comonad-model/src/**/*.js.map
 .vscode-test/
 docs/.vitepress/dist
 docs/.vitepress/cache

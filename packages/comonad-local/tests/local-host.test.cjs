@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const { mkdtempSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { CredentialStore, EndpointPolicy, HttpHost } = require('../dist/index.js');
+const { LocalKeys, LocalModelHost, LocalModelSettings, RpcServer } = require('../dist/index.js');
 
 function secrets() {
 	const values = new Map();
@@ -16,83 +16,110 @@ function secrets() {
 	};
 }
 
-test('credential status never returns the secret and honours workspace scope', async () => {
-	const store = new CredentialStore(secrets(), () => undefined);
-	await store.promptStore(
-		{ base: 'http://127.0.0.1:3425/v1', scope: 'workspace', workspace: 'vscode-remote://ssh-remote+host/work', providerId: 'local' },
+test('local provider settings survive a round trip', async () => {
+	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const settings = new LocalModelSettings(path);
+	await settings.load();
+	await settings.save({
+		custom: { id: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
+	});
+	assert.equal(settings.entries().length, 1);
+	assert.equal(settings.entries()[0].base, 'http://127.0.0.1:3425/v1');
+});
+
+test('local keys keep secrets out of status results', async () => {
+	const keys = new LocalKeys(secrets(), () => undefined);
+	await keys.promptStore(
+		{ base: 'http://127.0.0.1:3425/v1', providerId: 'custom', label: 'custom', keyEnv: [], preferred: 'keychain' },
 		async () => 'sk-secret',
 	);
-	const status = await store.status({
-		base: 'http://127.0.0.1:3425/v1',
-		scope: 'workspace',
-		workspace: 'vscode-remote://ssh-remote+host/work',
-		providerId: 'local',
-		keyEnv: [],
-		preferred: 'keychain',
-	});
+	const status = await keys.status('http://127.0.0.1:3425/v1', [], 'keychain');
 	assert.equal(status.stored, true);
-	assert.equal(status.storedScope, 'workspace');
 	assert.equal('key' in status, false);
 });
 
-test('endpoint policy asks once and rejects non-http schemes', async () => {
-	let asked = 0;
-	const policy = new EndpointPolicy(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'endpoints.json'), async () => {
-		asked += 1;
-		return true;
+test('local model host catalogs and streams a configured provider', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	await settings.save({
+		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
 	});
-	assert.equal(await policy.allow('http://127.0.0.1:3425/v1'), true);
-	assert.equal(await policy.allow('http://127.0.0.1:3425/other'), true);
-	assert.equal(asked, 1);
-	assert.equal(await policy.allow('file:///etc/passwd'), false);
-});
-
-test('http host injects local auth and batches SSE events', async () => {
-	const store = new CredentialStore(secrets(), () => undefined);
-	await store.promptStore(
-		{ base: 'http://127.0.0.1:3425/v1', scope: 'user', providerId: 'local' },
+	const keys = new LocalKeys(secrets(), () => undefined);
+	await keys.promptStore(
+		{ base: 'http://127.0.0.1:3425/v1', providerId: 'custom', label: 'custom', keyEnv: [], preferred: 'keychain' },
 		async () => 'sk-local',
 	);
-	let seen;
 	const transport = {
 		async send(request) {
-			seen = request;
+			if (request.url.endsWith('/models')) {
+				return {
+					status: 200,
+					headers: {},
+					text: async () => '{"data":[{"id":"qwen3"}]}',
+					json: async () => ({ data: [{ id: 'qwen3' }] }),
+					sse: async function* () {},
+				};
+			}
 			return {
 				status: 200,
-				headers: { 'content-type': 'text/event-stream' },
+				headers: {},
 				text: async () => '',
 				json: async () => ({}),
 				sse: async function* () {
-					yield { data: 'one' };
-					yield { data: 'two' };
+					yield { data: '{"id":"x","choices":[{"delta":{"content":"hi"},"finish_reason":null}]}' };
+					yield { data: '[DONE]' };
 				},
 			};
 		},
 	};
-	const host = new HttpHost(store, transport);
-	const started = await host.start(
-		{
-			url: 'http://127.0.0.1:3425/v1/chat',
-			method: 'POST',
-			headers: {},
-			body: '{}',
-			stream: true,
-			delegatedAuth: {
-				providerId: 'local',
-				baseURL: 'http://127.0.0.1:3425/v1',
-				origin: 'user',
-				keyEnv: [],
-				keySource: 'keychain',
-				auth: { kind: 'bearer' },
-			},
-		},
-		'connection',
-	);
-	assert.equal(started.status, 200);
-	assert.equal(seen.headers.authorization, 'Bearer sk-local');
-	const batch = await host.next({ requestId: started.requestId, waitMs: 200 });
-	assert.deepEqual(batch.events.map((event) => event.data), ['one', 'two']);
-	const end = await host.next({ requestId: started.requestId, waitMs: 200 });
-	assert.equal(end.done, true);
-	await host.release(started.requestId);
+	const host = new LocalModelHost(settings, keys, transport);
+	const catalog = await host.catalog({ refresh: true });
+	assert.ok(catalog.choices.some((choice) => choice.id === 'custom:qwen3'));
+	const stream = await host.start({
+		model: 'custom:qwen3',
+		messages: [{ role: 'user', content: 'hello' }],
+		tools: [],
+		context: { conversationId: 'c1', turnId: 'c1:0', requestId: 'r1' },
+	});
+	let done = false;
+	let text = '';
+	for (let i = 0; i < 20 && !done; i += 1) {
+		const batch = await host.next(stream.streamId, 200);
+		for (const event of batch.events) {
+			if (event.type === 'text') {
+				text += event.text;
+			}
+		}
+		done = batch.done;
+	}
+	assert.equal(done, true);
+	assert.equal(text, 'hi');
+	host.dispose();
+});
+
+test('rpc handshake advertises model v2 and refuses unconfigured catalogs', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	const keys = new LocalKeys(secrets(), () => undefined);
+	const host = new LocalModelHost(settings, keys);
+	const server = new RpcServer({ host, localVersion: '0.1.0' });
+	const hello = await server.handle({
+		protocol: 2,
+		connectionId: 'c1',
+		requestId: 'r1',
+		method: 'bridge.hello',
+		params: { clientVersion: 'test' },
+	});
+	assert.equal(hello.ok, true);
+	assert.equal(hello.result.protocol, 2);
+	assert.ok(hello.result.capabilities.includes('model.v1'));
+	const catalog = await server.handle({
+		protocol: 2,
+		connectionId: 'c1',
+		requestId: 'r2',
+		method: 'model.catalog',
+	});
+	assert.equal(catalog.ok, false);
+	assert.equal(catalog.error.code, 'invalid_request');
+	server.dispose();
 });

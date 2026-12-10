@@ -707,6 +707,9 @@ export function settingsPanel(ctx: Context): void {
 						panelScope(message.scope),
 					);
 					break;
+				case 'openLocalModels':
+					await vscode.commands.executeCommand('comonad.openLocalModelSettings');
+					break;
 				case 'configureModel':
 					await vscode.commands.executeCommand('comonad.configureModel', { scope: panelScope(message.scope) });
 					// A newly added provider shows without another click on List models. The probe goes
@@ -991,6 +994,13 @@ export function settingsPanel(ctx: Context): void {
 	lastProviderSignature = providerSignature();
 
 	registerCommand(ctx, 'comonad.openSettings', () => open());
+	registerCommand(ctx, 'comonad.openLocalModelSettings', async () => {
+		try {
+			await vscode.commands.executeCommand('comonad.local.openModelSettings');
+		} catch {
+			void vscode.window.showWarningMessage('Comonad Local is not installed. Install the local model host extension first.');
+		}
+	});
 	registerCommand(ctx, 'comonad.reloadMcp', async () => {
 		await ctx.mcp.reload();
 		void vscode.window.showInformationMessage('Comonad: MCP servers reloaded.');
@@ -1000,7 +1010,7 @@ export function settingsPanel(ctx: Context): void {
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
-settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog', 'localBridge'];
+settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
 
 export async function pickModel(
 	ctx: Context,
@@ -1306,32 +1316,24 @@ export async function configureModel(
 		keyEnv = answer.split(',').map((name) => name.trim()).filter(Boolean);
 	}
 
-	// --- key: in a remote window the local host owns SecretStorage and prompts locally ---
-	const bridgeActive = ctx.localBridge.active;
-	let stored = false;
-	let storedKey = '';
-	let key = '';
-	if (bridgeActive) {
-		stored = (await ctx.model.promptStoreSecret(entryId, base, scope)).stored;
-	} else {
-		storedKey = await ctx.model.storedKeyFor(base, scope);
-		stored = Boolean(storedKey);
-		const answer = await vscode.window.showInputBox({
-			prompt: stored
-				? 'API key — this provider already has a saved key; leave empty to reuse it'
-				: keyEnv.length
-					? `API key — stored by VS Code; leave empty to read ${keyEnv.join(' or ')} from the ${remote ? 'remote ' : ''}environment`
-					: def.keyEnv
-						? `API key — stored by VS Code; leave empty to read ${def.keyEnv} from the ${remote ? 'remote ' : ''}environment`
-						: 'API key — stored by VS Code for this provider',
-			password: true,
-			ignoreFocusOut: true,
-		});
-		if (answer === undefined) {
-			return;
-		}
-		key = answer;
+	// --- key: remote providers use this machine's SecretStorage ---
+	let storedKey = await ctx.model.storedKeyFor(base, scope);
+	const stored = Boolean(storedKey);
+	const answer = await vscode.window.showInputBox({
+		prompt: stored
+			? 'API key — this provider already has a saved key; leave empty to reuse it'
+			: keyEnv.length
+				? `API key — stored by VS Code; leave empty to read ${keyEnv.join(' or ')} from the ${remote ? 'remote ' : ''}environment`
+				: def.keyEnv
+					? `API key — stored by VS Code; leave empty to read ${def.keyEnv} from the ${remote ? 'remote ' : ''}environment`
+					: 'API key — stored by VS Code for this provider',
+		password: true,
+		ignoreFocusOut: true,
+	});
+	if (answer === undefined) {
+		return;
 	}
+	const key = answer;
 
 	// --- probe, then pick the model ---
 	const probeEntry: ProviderEntry = {
@@ -1342,7 +1344,7 @@ export async function configureModel(
 		base,
 		model: preset?.model || effectiveExisting?.model || 'placeholder',
 	};
-	const probe = await ctx.model.probeProvider(probeEntry, bridgeActive ? undefined : key || storedKey || undefined);
+	const probe = await ctx.model.probeProvider(probeEntry, key || storedKey || undefined);
 	if (probe.error) {
 		void vscode.window.showWarningMessage(`Comonad: could not list models from ${base}: ${probe.error}`);
 	}
@@ -1387,7 +1389,7 @@ export async function configureModel(
 	if (!def.keyEnv) {
 		entry.keyEnv = keyEnv.length ? (keyEnv.length === 1 ? keyEnv[0] : keyEnv) : null;
 	}
-	await saveProvider(ctx, entry, scope, bridgeActive ? undefined : key || storedKey || undefined);
+	await saveProvider(ctx, entry, scope, key || storedKey || undefined);
 	const file = settingsDisplayPath(ctx.host.settingsPath(scope), homedir());
 	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model})${file ? ` in ${file}` : ''}.`);
 }
@@ -1573,7 +1575,9 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <div id="provider-list" class="provider-list"></div>
         <div class="row">
           <button class="secondary" id="providers-add" type="button">Add provider…</button>
+          <button class="secondary" id="open-local-models" type="button">Open Local Model Settings</button>
         </div>
+        <p class="hint">Local providers live on the computer running the VS Code UI; configure them with Comonad Local.</p>
       </div>
     </div>
     <h2 class="group-title">Models</h2>

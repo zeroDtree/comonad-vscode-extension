@@ -32,10 +32,11 @@ file it writes, and asks before anything leaves the sandbox.
 code --install-extension zeroDtree.comonad
 ```
 
-**Remote windows.** Install **Comonad Local Model Host** (`zeroDtree.comonad-local`) on the
-machine that shows the VS Code window, or install the **Comonad Extension Pack**
-(`zeroDtree.comonad-extension-pack`) to get both halves. The local host owns API keys and model HTTP
-traffic; the remote half keeps the workspace, terminal and tools.
+**Remote windows.** The remote `comonad` can use providers configured in the remote window directly.
+For local models, keys and network traffic on your own computer, install **Comonad Local Model
+Host** (`zeroDtree.comonad-local`) on the client, or install the **Comonad Extension Pack**
+(`zeroDtree.comonad-extension-pack`) to get both halves. The model menu groups `local/...` and
+`remote/...` refs; `auto` prefers a key-ready local provider.
 
 **From a VSIX.** Download `comonad.vsix` from the [latest
 release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest), then:

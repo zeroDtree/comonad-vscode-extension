@@ -29,14 +29,25 @@
         "category": "Comonad"
       },
       {
-        "command": "comonad.local.resetEndpoints",
-        "title": "Comonad Local: Reset Endpoint Permissions",
+        "command": "comonad.local.openModelSettings",
+        "title": "Comonad Local: Open Model Settings",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.local.setModelKey",
+        "title": "Comonad Local: Set Model API Key",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.local.forgetModelKey",
+        "title": "Comonad Local: Forget Model API Key",
         "category": "Comonad"
       }
     ]
   },
   "dependencies": {
     "@comonad/model": "workspace:*",
+    "@comonad/model-host": "workspace:*",
     "@comonad/protocol": "workspace:*"
   },
   "scripts": {

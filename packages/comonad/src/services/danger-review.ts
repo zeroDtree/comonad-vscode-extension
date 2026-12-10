@@ -48,7 +48,7 @@ export class DangerReview extends Service {
 		if (!commandsWithinReviewLimit(request.commands)) {
 			return { kind: 'unavailable', reason: 'the command is too long to review in full' };
 		}
-		const model = this.ctx.settings.get().modelRoutes.dangerReview ?? request.defaultModel;
+		const model = this.ctx.model.route('dangerReview') ?? request.defaultModel;
 		const { system, prompt } = dangerReviewPrompt(request);
 		try {
 			const text = await this.ctx.model.complete({

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-export { CredentialStore } from './credential-store';
-export { EndpointPolicy } from './endpoint-policy';
-export { HttpHost } from './http-host';
+export { LocalKeys } from './model/keys';
+export type { LocalKeyPrompt, LocalKeyStatus, SecretStorageLike } from './model/keys';
+export { LocalModelHost } from './model/local-host';
+export { LocalModelSettings } from './model/settings';
 export { RpcServer } from './rpc-server';
-export type { SecretPrompt, SecretStorageLike } from './credential-store';
-export type { EndpointPrompt } from './endpoint-policy';

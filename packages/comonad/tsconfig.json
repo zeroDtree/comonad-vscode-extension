@@ -4,6 +4,8 @@
     "paths": {
       "@comonad/model": ["../comonad-model/src/index.ts"],
       "@comonad/model/*": ["../comonad-model/src/*"],
+      "@comonad/model-host": ["../model-host/src/index.ts"],
+      "@comonad/model-host/*": ["../model-host/src/*"],
       "@comonad/protocol": ["../protocol/src/index.ts"],
       "@comonad/protocol/*": ["../protocol/src/*"],
       "@comonad/*": ["./src/*"],

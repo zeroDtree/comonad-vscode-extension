@@ -1,30 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { ModelError } from '@comonad/model';
+import { ModelError, type InvocationContext } from '@comonad/model';
 import {
 	CAPABILITIES,
 	PROTOCOL_LIMITS,
 	PROTOCOL_VERSION,
-	type CredentialForgetParams,
-	type CredentialPromptParams,
-	type CredentialStatusParams,
 	type HelloParams,
 	type HelloResult,
-	type HttpCancelParams,
-	type HttpNextParams,
-	type HttpReleaseParams,
-	type HttpStartParams,
+	type ModelCancelParams,
+	type ModelChunkParams,
+	type ModelCompleteParams,
+	type ModelCompleteQuietParams,
+	type ModelNextParams,
+	type ModelOpenResult,
+	type ModelStartParams,
 	type RpcFailure,
 	type RpcRequest,
 	type RpcResponse,
 	type RpcSuccess,
-	isHttpUrl,
 	isRpcRequest,
-	validateBodySize,
 } from '@comonad/protocol';
-import { CredentialStore, type SecretPrompt } from './credential-store';
-import { EndpointPolicy } from './endpoint-policy';
-import { HttpHost } from './http-host';
+import { LocalModelHost } from './model/local-host';
 
 interface Connection {
 	id: string;
@@ -32,23 +28,24 @@ interface Connection {
 	lastSeen: number;
 }
 
+interface Buffer {
+	chunks: Map<number, string>;
+	size: number;
+}
+
 export interface RpcServerOptions {
-	credentials: CredentialStore;
-	http: HttpHost;
-	endpoints: EndpointPolicy;
-	promptSecret: SecretPrompt;
+	host: LocalModelHost;
 	localVersion: string;
-	/** Tests can shorten the stale-connection timeout. */
 	connectionTtlMs?: number;
 }
 
 /**
- * The single local RPC endpoint. Every method is explicitly allowlisted and
- * every payload is validated here; `executeCommand` is not a security boundary
- * between extensions, so this class is.
+ * The single local RPC endpoint. It accepts model refs and model messages only;
+ * provider URLs, headers and credentials never cross this boundary.
  */
 export class RpcServer {
 	private readonly connections = new Map<string, Connection>();
+	private readonly buffers = new Map<string, Buffer>();
 	private readonly cleanupTimer: NodeJS.Timeout;
 
 	constructor(private readonly options: RpcServerOptions) {
@@ -75,24 +72,51 @@ export class RpcServer {
 					return this.success(request, { ok: true as const, protocol: PROTOCOL_VERSION });
 				case 'bridge.close':
 					this.connections.delete(request.connectionId);
-					this.options.http.cancelConnection(request.connectionId);
 					return this.success(request, { ok: true as const, protocol: PROTOCOL_VERSION });
-				case 'http.start':
-					return this.success(request, await this.startHttp(request, connection));
-				case 'http.next':
-					return this.success(request, await this.options.http.next(request.params as HttpNextParams));
-				case 'http.cancel':
-					await this.options.http.cancel((request.params as HttpCancelParams).requestId);
+				case 'model.catalog':
+					return this.success(request, await this.options.host.catalog((request.params ?? {}) as { refresh?: boolean }));
+				case 'model.open':
+					return this.success(request, this.openBuffer());
+				case 'model.chunk': {
+					this.chunk((request.params ?? {}) as ModelChunkParams);
 					return this.success(request, { ok: true as const });
-				case 'http.release':
-					await this.options.http.release((request.params as HttpReleaseParams).requestId);
+				}
+				case 'model.start':
+					return this.success(request, await this.start(request));
+				case 'model.next':
+					return this.success(request, await this.options.host.next((request.params as ModelNextParams).streamId, (request.params as ModelNextParams).waitMs));
+				case 'model.cancel':
+					await this.options.host.cancel((request.params as ModelCancelParams).streamId);
 					return this.success(request, { ok: true as const });
-				case 'credentials.status':
-					return this.success(request, await this.options.credentials.status(request.params as CredentialStatusParams));
-				case 'credentials.prompt':
-					return this.success(request, await this.options.credentials.promptStore(request.params as CredentialPromptParams, this.options.promptSecret));
-				case 'credentials.forget':
-					return this.success(request, await this.options.credentials.forget(request.params as CredentialForgetParams));
+				case 'model.complete': {
+					const params = request.params as ModelCompleteParams;
+					return this.success(request, {
+						text: await this.options.host.complete({
+							model: params.model,
+							system: params.system,
+							prompt: params.prompt,
+							options: params.options,
+							timeoutMs: params.timeoutMs,
+							rejectReasoningOnly: params.rejectReasoningOnly,
+							ctx: this.context('complete'),
+						}),
+					});
+				}
+				case 'model.completeQuiet': {
+					const params = request.params as ModelCompleteQuietParams;
+					return this.success(request, {
+						text: await this.options.host.completeQuiet({
+							model: params.model,
+							system: params.system,
+							prompt: params.prompt,
+							options: params.options,
+							timeoutMs: params.timeoutMs,
+							maxTokens: params.maxTokens,
+							thinkingMaxTokens: params.thinkingMaxTokens,
+							ctx: this.context('quiet'),
+						}),
+					});
+				}
 				default:
 					return this.failure(request.requestId, 'method_not_found', `unknown method: ${String(request.method)}`);
 			}
@@ -103,11 +127,9 @@ export class RpcServer {
 
 	dispose(): void {
 		clearInterval(this.cleanupTimer);
-		for (const connection of this.connections.keys()) {
-			this.options.http.cancelConnection(connection);
-		}
 		this.connections.clear();
-		this.options.http.dispose();
+		this.buffers.clear();
+		this.options.host.dispose();
 	}
 
 	private hello(request: RpcRequest): HelloResult {
@@ -132,41 +154,54 @@ export class RpcServer {
 		};
 	}
 
-	private async startHttp(request: RpcRequest, connection: Connection): Promise<unknown> {
-		const params = (request.params ?? {}) as HttpStartParams;
-		if (typeof params.url !== 'string' || !isHttpUrl(params.url)) {
-			throw new Error('url must be an http(s) URL');
+	private openBuffer(): ModelOpenResult {
+		const bufferId = randomUUID();
+		this.buffers.set(bufferId, { chunks: new Map(), size: 0 });
+		return { bufferId };
+	}
+
+	private chunk(params: ModelChunkParams): void {
+		const buffer = this.buffers.get(params.bufferId);
+		if (!buffer) {
+			throw new Error(`unknown model buffer ${params.bufferId}`);
 		}
-		if (params.method !== 'GET' && params.method !== 'POST') {
-			throw new Error('method must be GET or POST');
+		const size = Buffer.byteLength(params.data, 'utf8');
+		if (size > PROTOCOL_LIMITS.maxChunkBytes) {
+			throw new Error(`chunk exceeds ${PROTOCOL_LIMITS.maxChunkBytes} bytes`);
 		}
-		const bodyError = validateBodySize(params.body);
-		if (bodyError) {
-			throw new Error(bodyError.message);
+		if (buffer.size + size > PROTOCOL_LIMITS.maxBodyBytes) {
+			throw new Error('model request exceeds the payload limit');
 		}
-		if (params.delegatedAuth && typeof params.delegatedAuth.baseURL !== 'string') {
-			throw new Error('delegatedAuth.baseURL is required');
-		}
-		if (params.delegatedAuth) {
-			try {
-				if (new URL(params.url).origin !== new URL(params.delegatedAuth.baseURL).origin) {
-					throw new Error('url origin must match delegatedAuth.baseURL');
-				}
-			} catch (error) {
-				if (error instanceof Error && error.message.includes('origin must match')) {
-					throw error;
-				}
-				throw new Error('invalid delegatedAuth.baseURL');
+		buffer.chunks.set(params.index, params.data);
+		buffer.size += size;
+	}
+
+	private async start(request: RpcRequest): Promise<{ streamId: string }> {
+		const params = { ...(request.params as ModelStartParams) };
+		if (params.bufferId) {
+			const buffer = this.buffers.get(params.bufferId);
+			if (!buffer) {
+				throw new Error(`unknown model buffer ${params.bufferId}`);
 			}
+			const text = [...buffer.chunks.entries()]
+				.sort(([a], [b]) => a - b)
+				.map(([, chunk]) => chunk)
+				.join('');
+			this.buffers.delete(params.bufferId);
+			const parsed = JSON.parse(text) as ModelStartParams;
+			return this.options.host.start(parsed);
 		}
-		const allowed = await this.options.endpoints.allow(params.url, params.delegatedAuth?.providerId);
-		if (!allowed) {
-			throw new Error('origin_not_allowed');
-		}
-		if (params.stream === true && params.method !== 'POST') {
-			throw new Error('streaming is only supported for POST requests');
-		}
-		return this.options.http.start({ ...params, ...(connection.workspace && params.delegatedAuth?.origin === 'workspace' ? { delegatedAuth: { ...params.delegatedAuth, workspace: connection.workspace } } : {}) }, connection.id);
+		return this.options.host.start(params);
+	}
+
+	private context(requestId: string): InvocationContext {
+		const controller = new AbortController();
+		return {
+			conversationId: 'comonad-local',
+			turnId: 'comonad-local:0',
+			requestId,
+			signal: controller.signal,
+		};
 	}
 
 	private cleanup(): void {
@@ -174,7 +209,6 @@ export class RpcServer {
 		for (const [id, connection] of this.connections) {
 			if (now - connection.lastSeen > (this.options.connectionTtlMs ?? 45_000)) {
 				this.connections.delete(id);
-				this.options.http.cancelConnection(id);
 			}
 		}
 	}
@@ -196,16 +230,15 @@ export class RpcServer {
 					return 'timeout';
 				case 'transport':
 					return 'transport';
+				case 'invalid_request':
+					return 'invalid_request';
 				default:
 					return 'transport';
 			}
 		}
 		const message = error instanceof Error ? error.message : String(error);
-		if (message === 'origin_not_allowed') {
-			return 'origin_not_allowed';
-		}
-		if (message === 'missing_key') {
-			return 'missing_key';
+		if (message.startsWith('No provider') || message === 'missing_key') {
+			return message === 'missing_key' ? 'missing_key' : 'invalid_request';
 		}
 		if (message.includes('exceeds')) {
 			return 'stream_limit_exceeded';
