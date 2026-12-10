@@ -462,6 +462,7 @@ export function chatPanel(ctx: Context): void {
 			remote: ctx.host.remoteName() ?? null,
 			display: config.displayForm,
 			toolCard: config.toolCard,
+			promptFoldLines: config.promptFoldLines,
 			reasoningEffort: effort,
 			// What the endpoint will actually run, when its ceiling is below the pick: the menu reads
 			// `Max → high` rather than claiming a level the provider does not have.

@@ -29,6 +29,11 @@ import type { Host, SettingsScope } from './host';
 export type ToolCardMode = 'collapsed' | 'preview' | 'open';
 export const TOOL_CARD_MODES: readonly ToolCardMode[] = ['collapsed', 'preview', 'open'];
 
+/** The folded height of a long user prompt, in rows; also how many rows count as long. */
+export const DEFAULT_PROMPT_FOLD_LINES = 10;
+export const MIN_PROMPT_FOLD_LINES = 3;
+export const MAX_PROMPT_FOLD_LINES = 40;
+
 /** The root agent is unlimited unless the user sets a budget; a child gets a focused default. */
 export const DEFAULT_ROOT_BUDGET: BudgetLimits = { turns: 0, tools: 0, tokens: 0, milliseconds: 0 };
 export const DEFAULT_SUBAGENT_BUDGET: BudgetLimits = { turns: 24, tools: 100, tokens: 0, milliseconds: 0 };
@@ -568,6 +573,8 @@ export interface Config {
 	displayForm: ContextForm;
 	/** How a tool call is drawn when it first appears: preview, header only, or open. */
 	toolCard: ToolCardMode;
+	/** Lines a folded prompt keeps, and the row budget that decides what folds. */
+	promptFoldLines: number;
 	reasoningEffort: ReasoningEffort;
 	/** Window override in tokens for new chats; `0` resolves from the model profile. */
 	contextWindow: number;
@@ -628,6 +635,7 @@ export const CONFIG_KEYS = [
 	'contextForm',
 	'displayForm',
 	'toolCard',
+	'promptFoldLines',
 	'reasoningEffort',
 	'contextWindow',
 	'compactionHeadroom',
@@ -649,6 +657,7 @@ export const AGENT_KEYS = [
 	'approvalResponse',
 	'displayForm',
 	'toolCard',
+	'promptFoldLines',
 	'contextForm',
 	'compactionHeadroom',
 	'compactionRetainPercent',
@@ -742,6 +751,12 @@ export function normalizeAgentPatch(
 			typeof value === 'string' && (TOOL_CARD_MODES as readonly string[]).includes(value)
 				? (value as ToolCardMode)
 				: current.toolCard;
+	}
+	if (has('promptFoldLines')) {
+		const value = Number(patch.promptFoldLines);
+		next.promptFoldLines = Number.isFinite(value)
+			? Math.min(MAX_PROMPT_FOLD_LINES, Math.max(MIN_PROMPT_FOLD_LINES, Math.round(value)))
+			: current.promptFoldLines;
 	}
 	if (has('questionNotification')) {
 		next.questionNotification = Boolean(patch.questionNotification);
@@ -930,6 +945,7 @@ export class Settings extends Service {
 			contextForm: oneOf('contextForm', CONTEXT_FORMS, 'rendered'),
 			displayForm: oneOf('displayForm', CONTEXT_FORMS, 'rendered'),
 			toolCard: oneOf('toolCard', TOOL_CARD_MODES, 'collapsed'),
+			promptFoldLines: range('promptFoldLines', DEFAULT_PROMPT_FOLD_LINES, MIN_PROMPT_FOLD_LINES, MAX_PROMPT_FOLD_LINES),
 			reasoningEffort: oneOf('reasoningEffort', REASONING_EFFORTS, 'auto'),
 			contextWindow: count('contextWindow', 0, 0),
 			compactionHeadroom: range('compactionHeadroom', DEFAULT_COMPACTION_HEADROOM, 0, MAX_COMPACTION_HEADROOM),

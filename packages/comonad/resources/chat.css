@@ -1075,11 +1075,12 @@ button.chat.is-active {
 	word-break: break-word;
 }
 
-/* A long prompt (a Build turn inlines the plan) folds to a readable height; the action row holds
-   the toggle. Only the text is clamped, so reference chips and thumbnails stay visible. */
+/* A long prompt (a Build turn inlines the plan) folds to the reader's height, set in
+   Settings → UI (`promptFoldLines`, in rows). The action row holds the toggle; only the text is
+   clamped, so reference chips and thumbnails stay visible. */
 .msg.user .bubble.collapsed .prompt-body {
-	max-height: 360px;
-	max-height: 18lh;
+	max-height: 200px;
+	max-height: calc(var(--prompt-fold-lines, 10) * 1lh);
 	overflow: hidden;
 	-webkit-mask-image: linear-gradient(to bottom, #000 76%, transparent);
 	mask-image: linear-gradient(to bottom, #000 76%, transparent);
@@ -3702,10 +3703,6 @@ footer {
 
 	.msg.user .bubble {
 		max-width: 92%;
-	}
-
-	.msg.user .bubble.collapsed .prompt-body {
-		max-height: 14lh;
 	}
 
 	#controls .pill {

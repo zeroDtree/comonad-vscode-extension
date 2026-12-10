@@ -122,9 +122,11 @@ its shape.
 
 ### Editing and regenerating
 
-A user prompt carries a **pencil**. It turns the bubble into the composer itself; sending replaces
-that prompt and every later turn. The prompt comes back with its pills where you wrote them. A
-pill you keep reuses the stored snapshot — the file is not read again — while a pill you delete
+A long prompt folds to the **Long prompt height** set in Settings → UI (10 lines by default);
+**Show more** opens the rest. A user prompt carries a **pencil**. It turns the bubble into the
+composer itself; sending replaces that prompt and every later turn. The prompt comes back with its
+pills where you wrote them. A pill you keep reuses the stored snapshot — the file is not read
+again — while a pill you delete
 drops that reference from the resent message, and the text around the pills stays yours to change.
 Picks cannot be added from the editor: the notation is not parsed, so `@src/auth.ts` typed there
 is just text — use the composer's `@` picker for a new message. A prompt stored before pills

@@ -85,6 +85,10 @@ skill system
 - **Running state belongs to each chat.** Starting or switching chats no longer inherits another
   chat's Stop button or send lock. A panel may run several chat sessions at once; each chat still
   allows only one active turn, and Stop targets the card that sent it.
+- **A long prompt's folded height is a UI setting.** **Long prompt height** (Settings → UI, default 10
+  lines, 3–40) sets how much of a long prompt a bubble shows before **Show more**; a Build turn, which
+  inlines the plan, folds to that height instead of a fixed 18. The setting also decides when the
+  toggle appears, and an open prompt stays open when it changes. The bubble's width is unchanged.
 
 ### Added
 

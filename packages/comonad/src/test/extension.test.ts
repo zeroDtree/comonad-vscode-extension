@@ -120,6 +120,7 @@ import { makeCtx } from '../lib/invocation';
 import {
 	AGENT_KEYS,
 	DEFAULT_CONTEXT_WINDOW,
+	DEFAULT_PROMPT_FOLD_LINES,
 	DEFAULT_SUBAGENT_GRANTS,
 	normalizeAgentPatch,
 	providersOf,
@@ -1147,6 +1148,7 @@ suite('Comonad domain', () => {
 			approvalResponse: 'ask' as const,
 			displayForm: 'rendered' as const,
 			toolCard: 'collapsed' as const,
+			promptFoldLines: DEFAULT_PROMPT_FOLD_LINES,
 			contextForm: 'rendered' as const,
 			compactionHeadroom: 20_000,
 			compactionRetainPercent: 20,
@@ -1173,6 +1175,13 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(normalizeAgentPatch({ commandTimeoutOverride: false }, current), { commandTimeoutOverride: false });
 		assert.deepStrictEqual(normalizeAgentPatch({ toolCard: 'open' }, current), { toolCard: 'open' });
 		assert.deepStrictEqual(normalizeAgentPatch({ toolCard: 'nonsense' }, current), { toolCard: 'collapsed' });
+		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 4 }, current), { promptFoldLines: 4 });
+		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: '12' }, current), { promptFoldLines: 12 });
+		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 0 }, current), { promptFoldLines: 3 });
+		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 999 }, current), { promptFoldLines: 40 });
+		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 'nonsense' }, current), {
+			promptFoldLines: DEFAULT_PROMPT_FOLD_LINES,
+		});
 		assert.deepStrictEqual(normalizeAgentPatch({ questionNotification: false }, current), { questionNotification: false });
 		assert.deepStrictEqual(normalizeAgentPatch({ questionNotification: true }, current), { questionNotification: true });
 		assert.deepStrictEqual(normalizeAgentPatch({ excludeComonadFromReview: false }, current), {
@@ -1224,6 +1233,7 @@ suite('Comonad domain', () => {
 				'approvalResponse',
 				'displayForm',
 				'toolCard',
+				'promptFoldLines',
 				'contextForm',
 				'compactionHeadroom',
 				'compactionRetainPercent',
@@ -2936,6 +2946,19 @@ suite('Comonad domain', () => {
 		);
 		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
 		assert.match(guest, /checked\('question-notification', config\.questionNotification\)/, 'the guest renders it');
+	});
+
+	test('the UI tab carries the folded prompt height', () => {
+		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		assert.match(
+			panel,
+			/id="prompt-fold-lines"[^>]*min="3"[^>]*max="40"[^>]*data-key="promptFoldLines"/,
+			'the height is a live UI-tab control',
+		);
+		assert.match(panel, /promptFoldLines: config\.promptFoldLines/, 'its state is pushed with the rest of the config');
+		assert.match(panel, /How many lines a long prompt keeps before it folds/, 'the hint explains the number');
+		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
+		assert.match(guest, /put\(\$\('prompt-fold-lines'\), String\(config\.promptFoldLines\)\)/, 'the guest renders it');
 	});
 
 	test('the UI tab carries the .comonad review exclusion switch', () => {
@@ -5098,6 +5121,22 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(kernel.ctx.settings.get().questionNotification, true);
 			await kernel.ctx.settings.update('questionNotification', false);
 			assert.strictEqual(kernel.ctx.settings.get().questionNotification, false);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('the folded prompt height defaults to ten lines and reads back clamped', async () => {
+		const kernel = await createTestKernel();
+		try {
+			assert.strictEqual(kernel.ctx.settings.get().promptFoldLines, DEFAULT_PROMPT_FOLD_LINES);
+			await kernel.ctx.settings.update('promptFoldLines', 6);
+			assert.strictEqual(kernel.ctx.settings.get().promptFoldLines, 6);
+			// A hand-edited file is untrusted input: the reader clamps what it finds.
+			await kernel.ctx.settings.update('promptFoldLines', 999);
+			assert.strictEqual(kernel.ctx.settings.get().promptFoldLines, 40);
+			await kernel.ctx.settings.update('promptFoldLines', 'nonsense');
+			assert.strictEqual(kernel.ctx.settings.get().promptFoldLines, DEFAULT_PROMPT_FOLD_LINES);
 		} finally {
 			await kernel.dispose();
 		}
@@ -10659,6 +10698,19 @@ suite('Explicit references', () => {
 		assert.ok(js.includes("classList.toggle('collapsed'"), 'the bubble carries the folded state');
 		assert.ok(js.includes('prompt-body'), 'only the prompt text is clamped');
 		assert.ok(css.includes('.msg.user .bubble.collapsed .prompt-body') && css.includes('.msg-actions .act.text'));
+		// The folded height is a reader setting, not a constant: the guest reads it for the CSS height
+		// and for the row budget that decides which prompts fold.
+		assert.ok(js.includes('function promptFoldLines(') && js.includes('state.promptFoldLines'));
+		assert.ok(js.includes("setProperty('--prompt-fold-lines'"), 'the setting reaches the stylesheet');
+		assert.ok(js.includes('shownFoldLines'), 'a new height re-decides what folds');
+		assert.ok(
+			js.includes(`const DEFAULT_PROMPT_FOLD_LINES = ${DEFAULT_PROMPT_FOLD_LINES}`),
+			'the guest default mirrors the setting default',
+		);
+		assert.ok(
+			css.includes(`calc(var(--prompt-fold-lines, ${DEFAULT_PROMPT_FOLD_LINES}) * 1lh)`),
+			'the folded height follows the setting',
+		);
 		// The prompt body is the stored text with its pills painted: an `@` the reader typed is prose,
 		// a pick is a pill — the renderer is handed the spans, not a token grammar.
 		const render = promptRenderer(js);

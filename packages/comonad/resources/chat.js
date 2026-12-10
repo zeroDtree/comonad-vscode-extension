@@ -1066,8 +1066,16 @@
 	let noticeSeq = 0;
 	/** The statuses a notice can carry; anything else is drawn as a plain settled task. */
 	const NOTICE_KINDS = new Set(['accepted', 'rejected', 'paused', 'blocked', 'cancelled', 'interrupted', 'running']);
-	const PROMPT_CLAMP_CHARS = 1_200;
-	const PROMPT_CLAMP_LINES = 18;
+	/** Mirrors DEFAULT_PROMPT_FOLD_LINES in services/settings.ts; the state carries the reader's pick. */
+	const DEFAULT_PROMPT_FOLD_LINES = 10;
+	/** A wrapped row holds roughly this many characters, so one long paragraph folds too. */
+	const CHARS_PER_FOLD_ROW = 90;
+
+	/** The reader's folded height in rows, from Settings → UI; a missing or bad value reads as the default. */
+	function promptFoldLines() {
+		const lines = Math.round(Number(state && state.promptFoldLines));
+		return Number.isFinite(lines) && lines > 0 ? lines : DEFAULT_PROMPT_FOLD_LINES;
+	}
 
 	/** `sessionId:index` is stable across renderTurns, prependTurns and resyncs that replace turn objects. */
 	function promptStateKey(turn) {
@@ -1126,9 +1134,10 @@
 
 	function promptIsLong(turn) {
 		const text = String(turn.prompt || '');
+		const lines = promptFoldLines();
 		// A chip is a row of the bubble too: enough of them fill the folded height without any text.
 		const rows = (text ? text.split('\n').length : 0) + promptChipCount(turn);
-		return text.length > PROMPT_CLAMP_CHARS || rows > PROMPT_CLAMP_LINES;
+		return text.length > lines * CHARS_PER_FOLD_ROW || rows > lines;
 	}
 
 	/** Whether a bubble carries a prompt at all: text, pills, attachments, or the picks behind them. */
@@ -5480,6 +5489,8 @@
 	let shownView = '';
 	// The tool card mode the transcript was drawn with; changing it also redraws every turn.
 	let shownToolCard = '';
+	// The prompt fold height the transcript was drawn with; a new setting re-decides what folds.
+	let shownFoldLines = 0;
 	let chatsAll = false;
 	let searchQuery = '';
 	let searchTimer = 0;
@@ -5618,6 +5629,9 @@
 		if (!state) {
 			return;
 		}
+		// The folded height is a reader setting: the stylesheet reads this variable, so bubbles already
+		// on screen follow a new value without being rebuilt.
+		document.documentElement.style.setProperty('--prompt-fold-lines', String(promptFoldLines()));
 		if (state.sessionId !== shownSession) {
 			if (deleteMode) {
 				exitDeleteMode();
@@ -5638,13 +5652,15 @@
 		fillPill(approvalPill, state.approvals, state.approval, 'Tool approval policy — what happens to a call no rule matched');
 		fillPill(sandboxPill, state.sandboxes, state.sandboxMode, 'Sandbox mode — how far reads and writes may reach');
 		fillGenerations();
-		// Switching the display form or the tool card mode redraws what is on screen — never during a
-		// turn, where the transcript is being written to. A mode change also drops per-card toggles so
-		// every card follows the new default.
+		// Switching the display form, the tool card mode or the prompt fold height redraws what is on
+		// screen — never during a turn, where the transcript is being written to. A mode change also
+		// drops per-card toggles so every card follows the new default.
 		const cardMode = toolCardMode();
+		const foldLines = promptFoldLines();
 		const viewChanged = shownView && shownView !== currentView();
 		const cardsChanged = shownToolCard && shownToolCard !== cardMode;
-		if ((viewChanged || cardsChanged) && !running && !live) {
+		const foldChanged = shownFoldLines > 0 && shownFoldLines !== foldLines;
+		if ((viewChanged || cardsChanged || foldChanged) && !running && !live) {
 			if (cardsChanged) {
 				for (const turn of turns) {
 					for (const step of turn.steps || []) {
@@ -5657,6 +5673,7 @@
 		shownView = currentView();
 		if (!running && !live) {
 			shownToolCard = cardMode;
+			shownFoldLines = foldLines;
 		}
 		// The model list arrives on its own `models` message; the state only names the current pick.
 		modelState.model = state.model;

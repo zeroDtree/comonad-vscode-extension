@@ -804,6 +804,7 @@
 		fillSelect($('sandbox-mode'), state.labels.sandboxes, config.sandboxMode);
 		fillSelect($('display'), state.labels.displays, config.displayForm);
 		fillSelect($('toolCard'), state.labels.toolCards, config.toolCard);
+		put($('prompt-fold-lines'), String(config.promptFoldLines));
 		fillSelect($('context'), state.labels.contexts, config.contextForm);
 		put($('compaction-headroom'), String(config.compactionHeadroom));
 		put($('compaction-retain'), String(config.compactionRetainPercent));

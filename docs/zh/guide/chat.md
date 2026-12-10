@@ -99,6 +99,7 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
 
 ### 编辑与重新生成
 
+长提示词按 Settings → UI → **Long prompt height**（默认 10 行）折叠，**Show more** 展开其余部分。
 用户提示词带有 **铅笔**。点击后气泡变成编辑器；发送会替换该提示词及其之后的所有回合。如果 agent 在该回合
 或之后写过文件，编辑器会提供 **Restore files too**。最新回合的 **Regenerate** 对回复做同样的询问。
 

@@ -411,6 +411,7 @@ export function settingsPanel(ctx: Context): void {
 				backgroundNotifications: config.backgroundNotifications,
 				displayForm: config.displayForm,
 				toolCard: config.toolCard,
+				promptFoldLines: config.promptFoldLines,
 				contextForm: config.contextForm,
 				compactionHeadroom: config.compactionHeadroom,
 				compactionRetainPercent: config.compactionRetainPercent,
@@ -1745,6 +1746,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="toolCard">Tool cards</label>
         <p class="hint">How a tool call starts out: folded to the header alone (the default), folded with a preview of its output, or open with the command and output.</p>
         <select id="toolCard" class="control" data-key="toolCard"></select>
+      </div>
+      <div class="field">
+        <label for="prompt-fold-lines">Long prompt height</label>
+        <p class="hint">How many lines a long prompt keeps before it folds; <strong>Show more</strong> opens the rest. The Build plan prompt inlines the plan, so this caps that message. 3–40 lines.</p>
+        <input id="prompt-fold-lines" class="control" type="number" min="3" max="40" step="1" data-key="promptFoldLines" />
       </div>
     </div>
     <h2 class="group-title">Context search</h2>

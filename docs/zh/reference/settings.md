@@ -67,6 +67,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `displayForm` | `rendered` | 整个转录的 `rendered`、`token` 或 `raw` |
 | `contextForm` | `rendered` | 聊天回传给模型的内容 |
 | `toolCard` | `collapsed` | 工具卡初始为 `collapsed`、`preview` 或 `open` |
+| `promptFoldLines` | `10` | 长提示词折叠后保留的行数；**Show more** 展开其余部分。范围 3–40 |
 | `chatWindow` | `false` | 在独立浮动窗口中打开聊天 |
 
 ## 通知
