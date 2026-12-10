@@ -4,6 +4,17 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.0] — 2026-12-10
+
+- feat: separate release preparation and publishing processes with new scripts
+- doc
+- feat: enhance local model provider settings and UI
+- feat: add model settings UI and functionality
+- feat: introduce model host package and update protocol version
+- chore: initialize pnpm workspace and update scripts for monorepo structure
+- feat: enhance file review and checkpoint functionality with new error handling and path restrictions
+- feat: add navigation and auto jump functionality in file review
+
 ## [0.6.3] — 2026-12-06
 
 - feat: implement chat message deletion functionality
