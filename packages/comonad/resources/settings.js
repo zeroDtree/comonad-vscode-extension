@@ -1851,9 +1851,48 @@
 		}
 	}
 
+	/** Read-only local provider rows: they live on the VS Code UI machine. */
+	function renderLocalProviders() {
+		const node = $('local-provider-list');
+		const empty = $('local-provider-empty');
+		if (!node) {
+			return;
+		}
+		node.innerHTML = '';
+		const rows = (state && state.localProviders) || [];
+		if (empty) {
+			empty.hidden = rows.length > 0;
+			const hostState = state && state.localModelHost && state.localModelHost.state;
+			empty.textContent = !rows.length && hostState === 'missing'
+				? 'Comonad Local is not installed. Install the local model host extension to use local providers.'
+				: !rows.length && hostState === 'incompatible'
+					? 'Comonad Local has an incompatible version. Update both extensions.'
+					: 'No local providers configured.';
+		}
+		for (const row of rows) {
+			const item = document.createElement('div');
+			item.className = 'provider-list-row';
+			const dot = document.createElement('span');
+			dot.className = 'provider-dot ' + (row.needsKey ? 'is-warn' : 'is-ok');
+			dot.title = row.needsKey ? 'no local key' : 'local provider';
+			const text = document.createElement('span');
+			text.className = 'provider-list-text';
+			text.textContent = [row.id, row.base, row.model].filter(Boolean).join(' · ');
+			const badge = document.createElement('span');
+			badge.className = 'provider-origin';
+			badge.textContent = 'local';
+			const key = document.createElement('span');
+			key.className = 'provider-key';
+			key.textContent = row.needsKey ? 'missing key' : 'key ready';
+			item.append(dot, text, badge, key);
+			node.append(item);
+		}
+	}
+
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */
 	function renderModels() {
 		renderProviderList();
+		renderLocalProviders();
 		const providers = $('providers');
 		if (providers && document.activeElement !== providers) {
 			const layer = (state && state.providerLayers && state.providerLayers[activeScope]) || {};

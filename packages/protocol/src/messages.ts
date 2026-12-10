@@ -20,6 +20,7 @@ export interface ModelChoiceWire {
 	definitionId: string;
 	providerLabel: string;
 	scope?: 'local' | 'remote';
+	default?: boolean;
 }
 
 export interface ModelSetupChoiceWire {

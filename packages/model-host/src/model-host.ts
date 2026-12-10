@@ -169,6 +169,7 @@ export class ModelHost {
 					needsKey: !hasKey,
 					definitionId: definitionIdOf(entry),
 					providerLabel: providerLabel(definitionIdOf(entry)),
+					default: entry.model === info.id,
 				});
 			}
 		}

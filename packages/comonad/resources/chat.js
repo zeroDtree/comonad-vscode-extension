@@ -352,7 +352,7 @@
 		if (!query) {
 			return true;
 		}
-		const haystack = [item.label, item.modelId, item.providerLabel, item.description, item.id]
+		const haystack = [item.label, item.modelId, item.providerLabel, item.description, item.id, item.scope, item.default ? 'default' : '']
 			.filter(Boolean)
 			.join(' ')
 			.toLowerCase();
@@ -465,16 +465,23 @@
 			if (item.id === 'auto' || !item.definitionId || !modelMatches(item, query)) {
 				continue;
 			}
-			const list = groups.get(item.definitionId) || { label: item.providerLabel || item.definitionId, items: [] };
+			const groupKey = `${item.scope || 'remote'}:${item.definitionId}`;
+			const list = groups.get(groupKey) || {
+				label: [item.scope === 'local' ? 'Local' : item.scope === 'remote' ? 'Remote' : '', item.providerLabel || item.definitionId]
+					.filter(Boolean)
+					.join(' · '),
+				items: [],
+			};
 			list.items.push(item);
-			groups.set(item.definitionId, list);
+			groups.set(groupKey, list);
 		}
 		const emit = (item) => modelList.append(choiceRow(item, pageCurrent('model'), (id) => pagePick('model', id), modelPill));
-		for (const [definitionId, group] of groups) {
+		for (const [groupKey, group] of groups) {
 			modelList.append(flyoutGroup(group.label));
 			for (const item of group.items) {
 				emit(item);
 			}
+			const definitionId = groupKey.slice(groupKey.indexOf(':') + 1);
 			for (const row of setupByDefinition.get(definitionId) || []) {
 				emit(row);
 			}
@@ -608,6 +615,8 @@
 			'<span class="pill-choice-label">' +
 			esc((item.id === current ? '✓ ' : '') + (item.label || item.id)) +
 			'</span>' +
+			(item.scope ? '<span class="pill-choice-note">' + esc(item.scope) + '</span>' : '') +
+			(item.default ? '<span class="pill-choice-note">default</span>' : '') +
 			(item.needsKey ? '<span class="pill-choice-note">no key</span>' : '');
 		row.classList.toggle('is-on', item.id === current);
 		row.addEventListener('click', () => {

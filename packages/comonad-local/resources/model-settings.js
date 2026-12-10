@@ -11,6 +11,9 @@
 		protocols: [],
 		key: undefined,
 		dirty: false,
+		isNew: true,
+		probedModels: [],
+		activeModelIndex: 0,
 	};
 
 	const json = (value) => (value === undefined ? '' : JSON.stringify(value, null, 2));
@@ -34,6 +37,7 @@
 	function setDirty(value) {
 		state.dirty = value;
 		$('dirty').hidden = !value;
+		$('save').disabled = !value;
 	}
 
 	let toastTimer;
@@ -146,20 +150,27 @@
 	}
 
 	function renderForm(message) {
+		if (state.draft?.id !== message.entry?.id) {
+			state.probedModels = [];
+		}
 		state.draft = message.entry;
 		state.definitions = message.definitions || state.definitions;
 		state.protocols = message.protocols || state.protocols;
 		state.key = message.key;
+		state.isNew = Boolean(message.isNew);
 		const entry = message.entry;
 		$('editor').hidden = !entry;
 		if (!entry) {
 			setDirty(false);
 			return;
 		}
-		$('editor-title').textContent = entry.id ? `Edit ${entry.id}` : 'New provider';
+		$('editor-title').textContent = state.isNew ? 'New provider' : `Edit ${entry.id}`;
+		$('delete').disabled = state.isNew || !entry.id;
 		$('id').value = entry.id || '';
 		$('base').value = entry.base || '';
 		$('model').value = entry.model || '';
+		updateModelCount();
+		closeModelMenu();
 		$('key-env').value = Array.isArray(entry.keyEnv) ? entry.keyEnv.join(', ') : (entry.keyEnv || '');
 		$('key-source').value = entry.keySource === 'env' ? 'env' : 'keychain';
 		$('chat-path').value = entry.chatPath || '';
@@ -174,15 +185,13 @@
 		fillSelect('preset', state.definitions, entry.provider || entry.id);
 		const protocols = state.protocols.map((id) => ({ id, label: id }));
 		fillSelect('protocol', [{ id: '', label: 'Default' }, ...protocols], entry.protocol || '');
-		$('model-pick').innerHTML = '';
-		$('model-pick').append(option('', 'Probed models…'));
 		setChip(message.key);
 		const errors = message.errors || [];
 		$('form-errors').hidden = errors.length === 0;
 		$('form-errors').innerHTML = errors.length
 			? '<strong>Fix these fields</strong><ul>' + errors.map((error) => `<li>${escapeHtml(String(error))}</li>`).join('') + '</ul>'
 			: '';
-		setDirty(false);
+		setDirty(state.isNew);
 	}
 
 	function escapeHtml(text) {
@@ -201,8 +210,39 @@
 		}
 	}
 
+	$('model').addEventListener('focus', openModelMenu);
+	$('model').addEventListener('input', openModelMenu);
+	$('model').addEventListener('keydown', (event) => {
+		const models = filteredModels();
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			if (!models.length) {
+				return;
+			}
+			const delta = event.key === 'ArrowDown' ? 1 : -1;
+			state.activeModelIndex = (state.activeModelIndex + delta + models.length) % models.length;
+			renderModelMenu();
+		} else if (event.key === 'Enter' && !$('model-menu').hidden && models.length) {
+			event.preventDefault();
+			chooseModel(models[state.activeModelIndex] ?? models[0]);
+		} else if (event.key === 'Escape') {
+			closeModelMenu();
+		}
+	});
+	document.addEventListener('mousedown', (event) => {
+		if (!document.getElementById('model-combo')?.contains(event.target)) {
+			closeModelMenu();
+		}
+	});
+
 	$('add').addEventListener('click', () => post({ type: 'add' }));
-	$('reload').addEventListener('click', () => post({ type: 'reload' }));
+	$('empty-add').addEventListener('click', () => post({ type: 'add' }));
+	$('reload').addEventListener('click', () => {
+		if (state.dirty && !window.confirm('Discard unsaved provider changes?')) {
+			return;
+		}
+		post({ type: 'reload' });
+	});
 	$('probe').addEventListener('click', probe);
 	$('set-key').addEventListener('click', () => {
 		if (!state.draft) {
@@ -245,9 +285,6 @@
 	});
 	for (const node of $('form').querySelectorAll('input, select, textarea')) {
 		node.addEventListener('input', () => {
-			if (node.id === 'model-pick') {
-				$('model').value = node.value;
-			}
 			try {
 				updateDraftFromForm();
 			} catch {
@@ -270,12 +307,70 @@
 		}
 		updateDraftFromForm();
 	});
-	$('model-pick').addEventListener('change', () => {
-		if ($('model-pick').value) {
-			$('model').value = $('model-pick').value;
-			updateDraftFromForm();
+	function updateModelCount() {
+		$('model-count').textContent = state.probedModels.length ? `${state.probedModels.length} models` : 'No probe yet';
+	}
+
+	function filteredModels() {
+		const query = $('model').value.trim().toLowerCase();
+		return query
+			? state.probedModels.filter((model) => model.toLowerCase().includes(query))
+			: state.probedModels;
+	}
+
+	function closeModelMenu() {
+		const menu = $('model-menu');
+		if (!menu) {
+			return;
 		}
-	});
+		menu.hidden = true;
+		$('model').setAttribute('aria-expanded', 'false');
+	}
+
+	function renderModelMenu() {
+		const menu = $('model-menu');
+		if (!menu) {
+			return;
+		}
+		const models = filteredModels();
+		state.activeModelIndex = Math.max(0, Math.min(state.activeModelIndex || 0, models.length - 1));
+		menu.innerHTML = '';
+		if (!models.length) {
+			const empty = document.createElement('div');
+			empty.className = 'combo-empty';
+			empty.textContent = state.probedModels.length ? 'No models match' : 'No models — use List models';
+			menu.append(empty);
+			return;
+		}
+		models.forEach((model, index) => {
+			const row = document.createElement('div');
+			row.className = 'combo-option' + (index === state.activeModelIndex ? ' active' : '');
+			row.setAttribute('role', 'option');
+			row.setAttribute('aria-selected', index === state.activeModelIndex ? 'true' : 'false');
+			row.title = model;
+			row.textContent = model;
+			row.addEventListener('mousedown', (event) => {
+				event.preventDefault();
+				chooseModel(model);
+			});
+			menu.append(row);
+		});
+	}
+
+	function openModelMenu() {
+		if (!state.draft) {
+			return;
+		}
+		renderModelMenu();
+		$('model-menu').hidden = false;
+		$('model').setAttribute('aria-expanded', 'true');
+	}
+
+	function chooseModel(model) {
+		$('model').value = model;
+		closeModelMenu();
+		updateDraftFromForm();
+	}
 
 	window.addEventListener('message', (event) => {
 		const message = event.data;
@@ -291,11 +386,15 @@
 			renderForm(message);
 			renderList();
 		} else if (message.type === 'probe') {
-			const pick = $('model-pick');
-			pick.innerHTML = '';
-			pick.append(option('', message.error ? 'Probe failed' : 'Choose a probed model…'));
-			for (const model of message.models || []) {
-				pick.append(option(model, model, model === $('model').value));
+			state.probedModels = Array.isArray(message.models) ? message.models : [];
+			state.activeModelIndex = 0;
+			updateModelCount();
+			if (!$('model').value.trim() && state.probedModels.length) {
+				$('model').value = state.probedModels[0];
+				updateDraftFromForm();
+			}
+			if (!$('model-menu').hidden) {
+				renderModelMenu();
 			}
 			if (message.error) {
 				showToast(message.error);

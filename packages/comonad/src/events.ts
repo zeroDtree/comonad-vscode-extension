@@ -54,6 +54,8 @@ declare module 'cordis' {
 		'settings/file-changed'(): void;
 		/** A provider key was stored or cleared: model lists and no-key markers may have changed. */
 		'llm/keys-changed'(): void;
+		/** The merged local/remote model catalog was refreshed or invalidated. */
+		'model/catalog-changed'(): void;
 		'tasks/changed'(): void;
 		'catalog/changed'(): void;
 		/** A slash command was registered or withdrawn: the composer's command menu may have changed. */

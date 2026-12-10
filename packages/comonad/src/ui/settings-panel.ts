@@ -499,6 +499,8 @@ export function settingsPanel(ctx: Context): void {
 			folderOpen: scope.folderOpen,
 			trusted: scope.trusted,
 			environment: { remote: ctx.host.remoteName() ?? '', sandbox: ctx.host.sandboxKind() },
+			localProviders: ctx.model.localProviders(),
+			localModelHost: ctx.localModelClient.status(),
 		});
 		void refreshModels();
 	};
@@ -991,6 +993,10 @@ export function settingsPanel(ctx: Context): void {
 		void refreshModels(true);
 		scheduleProviderStatus(true);
 	});
+	ctx.on('model/catalog-changed', () => {
+		schedulePush();
+		void refreshModels(true);
+	});
 	lastProviderSignature = providerSignature();
 
 	registerCommand(ctx, 'comonad.openSettings', () => open());
@@ -1010,7 +1016,7 @@ export function settingsPanel(ctx: Context): void {
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
-settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
+settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog', 'localModelClient'];
 
 export async function pickModel(
 	ctx: Context,
@@ -1575,9 +1581,19 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <div id="provider-list" class="provider-list"></div>
         <div class="row">
           <button class="secondary" id="providers-add" type="button">Add provider…</button>
+        </div>
+      </div>
+    </div>
+    <h2 class="group-title">Local providers</h2>
+    <div class="group">
+      <div class="field">
+        <label>Local providers (this computer)</label>
+        <p class="hint">Read-only here. Local providers and their keys are managed by the UI-side Comonad Local extension.</p>
+        <div id="local-provider-list" class="provider-list"></div>
+        <p class="hint" id="local-provider-empty" hidden>No local providers configured.</p>
+        <div class="row">
           <button class="secondary" id="open-local-models" type="button">Open Local Model Settings</button>
         </div>
-        <p class="hint">Local providers live on the computer running the VS Code UI; configure them with Comonad Local.</p>
       </div>
     </div>
     <h2 class="group-title">Models</h2>

@@ -1359,6 +1359,9 @@ export function chatPanel(ctx: Context): void {
 	});
 	// Storing or clearing a key changes which rows the model menu can actually run.
 	ctx.on('llm/keys-changed', refreshSoon);
+	// The local catalog is loaded asynchronously (and changes when local providers
+	// are edited), so the merged model menu must re-read it without reopening the panel.
+	ctx.on('model/catalog-changed', refreshModels);
 	ctx.on('checkpoints/changed', changesSoon);
 	// The `/` menu is state, not a query: a new command (a plugin mounting, a file written) repaints it.
 	ctx.on('commands/changed', refreshSoon);

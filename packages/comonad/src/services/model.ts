@@ -59,6 +59,8 @@ export interface ModelChoice {
 	/** Display name for `definitionId`, shipped from the host so webviews carry no label map. */
 	providerLabel: string;
 	scope?: 'local' | 'remote';
+	/** The provider's configured default model. */
+	default?: boolean;
 }
 
 /** A provider not configured yet, offered as a setup row rather than a resolvable ref. */
@@ -79,6 +81,16 @@ export interface ModelGroup {
 	providerLabel: string;
 	scope?: 'local' | 'remote';
 	choices: ModelChoice[];
+}
+
+export interface LocalProviderRow {
+	id: string;
+	definitionId: string;
+	providerLabel: string;
+	base: string;
+	model: string;
+	needsKey: boolean;
+	scope: 'local';
 }
 
 /** Group rows by definition, first-appearance order; the Auto row (`id === 'auto'`) is not grouped. */
@@ -225,7 +237,7 @@ export class Model extends Service {
 			this.definitionMap.set(definition.id, definition);
 		}
 		void this.ctx.localModelClient.ensureReady()
-			.then((ready) => (ready ? this.refreshLocalCatalog() : undefined))
+			.then((ready) => (ready ? this.refreshLocalCatalog(false, true) : undefined))
 			.catch(() => undefined);
 	}
 
@@ -486,6 +498,7 @@ export class Model extends Service {
 						definitionId: definitionIdOf(instance),
 						providerLabel: providerLabelFor(definitionIdOf(instance)),
 						scope: 'remote',
+						default: instance.model === info.id,
 					},
 					position: position++,
 					declared: instance.model === info.id,
@@ -584,8 +597,9 @@ export class Model extends Service {
 		return rows;
 	}
 
-	private async refreshLocalCatalog(refresh = false): Promise<void> {
-		if (!this.ctx.localModelClient.active) {
+	private async refreshLocalCatalog(refresh = false, notify = false): Promise<void> {
+		const hadChoices = this.localChoices.length > 0;
+		if (!this.ctx.localModelClient.active && !(await this.ctx.localModelClient.ensureReady())) {
 			this.localChoices = [];
 			this.localProfiles = {};
 			return;
@@ -600,11 +614,40 @@ export class Model extends Service {
 			this.localProfiles = Object.fromEntries(
 				Object.entries(catalog.profiles).map(([ref, profile]) => [`local/${ref}`, profile]),
 			);
+			if (notify || (!hadChoices && this.localChoices.length > 0)) {
+				this.ctx.emit('model/catalog-changed');
+			}
 		} catch (error) {
 			this.localChoices = [];
 			this.localProfiles = {};
+			if (notify || hadChoices) {
+				this.ctx.emit('model/catalog-changed');
+			}
 			this.ctx.log.message(`local model catalog failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
+	}
+
+	/** Read-only local provider summary for the remote Settings page. */
+	localProviders(): LocalProviderRow[] {
+		const rows = new Map<string, LocalProviderRow>();
+		for (const choice of this.localChoices) {
+			const ref = parseModelRef(choice.id);
+			const providerId = ref.providerId ?? choice.id;
+			if (rows.has(providerId)) {
+				continue;
+			}
+			const profile = this.localProfiles[choice.id];
+			rows.set(providerId, {
+				id: providerId,
+				definitionId: choice.definitionId,
+				providerLabel: choice.providerLabel,
+				base: profile?.base ?? '',
+				model: profile?.model ?? choice.modelId ?? '',
+				needsKey: choice.needsKey,
+				scope: 'local',
+			});
+		}
+		return [...rows.values()];
 	}
 
 	/**
@@ -881,7 +924,8 @@ export class Model extends Service {
 		this.runtime.invalidateCatalog(providerId);
 		this.localChoices = [];
 		this.localProfiles = {};
-		void this.refreshLocalCatalog(true);
+		this.ctx.emit('model/catalog-changed');
+		void this.refreshLocalCatalog(true, true);
 	}
 
 	private preview(policyModel: string) {

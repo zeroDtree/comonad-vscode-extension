@@ -66,7 +66,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 				providerLabel: providerLabel(entry.provider ?? entry.id),
 				base: entry.base,
 				model: entry.model ?? '',
-				key: key?.source === 'stored' ? `keychain (${key.preferred === 'env' ? 'env fallback' : 'user'})` : key?.source === 'env' ? `env ${key.envName ?? ''}`.trim() : 'missing',
+				key: key?.source === 'stored' ? 'keychain' : key?.source === 'env' ? `env ${key.envName ?? ''}`.trim() : 'missing',
 				keySource: key?.source ?? 'none',
 				...(key?.source === 'none' ? { error: 'No API key configured' } : {}),
 			};
@@ -79,6 +79,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 		void panel.webview.postMessage({
 			type: 'draft',
 			entry: entry ?? null,
+			isNew: !entry?.id || selected !== entry.id,
 			definitions: DEFINITIONS,
 			protocols: PROTOCOLS,
 			key,
@@ -123,6 +124,10 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 					const validation = settings.validate(message.draft);
 					if (!validation.entry) {
 						await postDraft(message.draft as ProviderEntry, validation.errors);
+						return;
+					}
+					if (selected !== validation.entry.id && settings.provider(validation.entry.id)) {
+						await postDraft(message.draft as ProviderEntry, [`provider id "${validation.entry.id}" already exists`]);
 						return;
 					}
 					await settings.saveOne(validation.entry);

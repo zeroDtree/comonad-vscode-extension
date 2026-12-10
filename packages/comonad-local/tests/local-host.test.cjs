@@ -101,7 +101,9 @@ test('local model host catalogs and streams a configured provider', async () => 
 	};
 	const host = new LocalModelHost(settings, keys, transport);
 	const catalog = await host.catalog({ refresh: true });
-	assert.ok(catalog.choices.some((choice) => choice.id === 'custom:qwen3'));
+	const qwen = catalog.choices.find((choice) => choice.id === 'custom:qwen3');
+	assert.ok(qwen);
+	assert.equal(qwen.default, true, 'the configured model is marked as the default');
 	const probe = await host.probeEntry({ id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' });
 	assert.deepEqual(probe.ids, ['qwen3']);
 	const key = await host.keyStatusFor('http://127.0.0.1:3425/v1', 'custom');
@@ -126,6 +128,21 @@ test('local model host catalogs and streams a configured provider', async () => 
 	assert.equal(done, true);
 	assert.equal(text, 'hi');
 	host.dispose();
+});
+
+test('provider form puts save, reload and delete in the sticky editor header', () => {
+	const html = require('node:fs').readFileSync(join(__dirname, '..', 'resources', 'model-settings.html'), 'utf8');
+	const header = html.slice(html.indexOf('class="editor-head"'), html.indexOf('id="form-errors"'));
+	assert.match(header, /id="save"/);
+	assert.match(header, /id="reload"/);
+	assert.match(header, /id="delete"/);
+	assert.ok(!html.includes('class="actions"'), 'the old bottom action row is gone');
+	assert.match(html, /id="empty-add"/);
+	assert.match(html, /Default model/);
+	assert.match(html, /id="model-combo"/);
+	assert.match(html, /id="model-menu"/);
+	assert.ok(!html.includes('datalist'), 'the native datalist is gone');
+	assert.ok(!html.includes('id="model-pick"'), 'the duplicate model select is gone');
 });
 
 test('rpc handshake advertises model v2 and refuses unconfigured catalogs', async () => {
