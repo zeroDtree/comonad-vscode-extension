@@ -1,7 +1,9 @@
 # 架构与开发
 
-Comonad 是一棵 [Cordis](https://github.com/cordiverse/cordis) 插件树。`src/app.ts` 负责组装，
-`src/main.ts` 创建根上下文并挂载应用。停用时会 dispose 根 fiber，所有注册随所属插件撤销。
+Comonad 是一个 pnpm monorepo，包含两个 VS Code 扩展。workspace 扩展是一棵
+[Cordis](https://github.com/cordiverse/cordis) 插件树：`packages/comonad/src/app.ts` 负责组装，
+`packages/comonad/src/main.ts` 创建根上下文并挂载应用。停用时会 dispose 根 fiber，所有注册随所属
+插件撤销。`comonad-local` 在本地 UI 扩展宿主运行，通过 `model.*` RPC 为 workspace 扩展提供本地模型。
 
 ```mermaid
 flowchart TB
@@ -9,11 +11,13 @@ flowchart TB
   App --> Host["host · log · settings<br/>内置"]
   App --> Agent["agent<br/>图 · 策略 · hooks · usage"]
   App --> Tools["tools<br/>fs · shell · plan · web · vscode"]
-  App --> LLM["llm<br/>OpenAI 兼容 SSE"]
+  App --> Local["本地 ModelHost<br/>comonad-local"]
+  App --> Remote["远程 ModelHost<br/>ModelRuntime + providers"]
   App --> UI["ui<br/>chat · participant · settings · views"]
   App --> Checkpoints["checkpoints<br/>journal · review"]
   Agent --> Tools
-  Agent --> LLM
+  Agent --> Local
+  Agent --> Remote
   UI --> Agent
 ```
 
@@ -33,32 +37,41 @@ flowchart TB
 ## 源码布局
 
 ```text
-src/
-  main.ts       activate/deactivate
-  app.ts        插件树
-  host.ts       VS Code Host 契约
-  lib/          纯领域：policy、subagent、trace、graph、sandbox、prompt、diff、references
-  services/     Cordis 服务：agent、tools、decisions、llm、sessions、checkpoints、mcp、hooks…
-  llm/          OpenAI 兼容适配器
-  tools/        工具插件
-  ui/           聊天面板、participant、设置、视图、命令
-  plugins/      配置/信任变化时重载目录与 MCP 的 watcher
+packages/
+  comonad/          workspace 扩展：agent、工具、UI、session
+    src/
+      main.ts       activate/deactivate
+      app.ts        插件树
+      host.ts       VS Code Host 契约
+      lib/          纯领域：policy、subagent、trace、graph、sandbox、prompt、diff、references
+      services/     Cordis 服务：agent、tools、decisions、model、sessions、checkpoints、mcp、hooks…
+      tools/        工具插件
+      ui/           聊天面板、participant、设置、视图、命令
+      plugins/      配置/信任变化时重载目录与 MCP 的 watcher
+  comonad-local/    UI 扩展：本地 provider 设置、SecretStorage、本地 ModelHost、model.* RPC
+  protocol/         @comonad/protocol：版本化 model.* RPC 契约
+  model-host/       @comonad/model-host：共享 catalog/runtime 适配层
+  comonad-model/    @comonad/model：provider/protocol/runtime/transport
+  comonad-plugin-*  随 workspace 扩展发布的插件包
 ```
 
 ## 构建与测试
 
 ```sh
-npm install
-npm run watch        # 类型检查 + watch 打包
-npm run check-types
-npm run lint
-npm run compile-tests && npx mocha --ui tdd out/test/extension.test.js   # 快速套件
-npm test             # 完整 VS Code 测试宿主
-npm run package      # 生产打包
+pnpm install
+pnpm --filter comonad watch        # 类型检查 + watch 打包
+pnpm -r check-types
+pnpm -r lint
+pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
+pnpm --filter comonad test         # 完整 VS Code 测试宿主
+pnpm --filter comonad-local test
+pnpm --filter protocol test
+pnpm --filter comonad test:pair
+pnpm build                         # 全部 package
 ```
 
 esbuild 把扩展打成单个 CJS 文件；测试包用同样方式构建，所以快速套件在无头 Cordis 上下文和假 Host
-（`src/test/harness.ts`）上运行真实服务。测试覆盖策略门控、规则语法、图解析/编译/挂起、frontmatter、
+（`packages/comonad/src/test/harness.ts`）上运行真实服务。测试覆盖策略门控、规则语法、图解析/编译/挂起、frontmatter、
 路径防护、diff、会话持久化、日志以及 Cordis 内核本身。
 
 ## 插件包
@@ -68,8 +81,8 @@ esbuild 把扩展打成单个 CJS 文件；测试包用同样方式构建，所�
 - `packages/comonad-plugin-math` —— KaTeX、样式与字体。
 - `packages/comonad-plugin-pdf` —— PDF 文本提取。
 
-每个都通过 `npm run build:plugins`（包含在 `npm run compile` 中）构建为独立 bundle。插件按名字引用
-宿主共享词汇（`@comonad/*`），并以一个文件夹发布。
+每个都通过 `pnpm --filter comonad build:plugins`（包含在 workspace 扩展构建中）构建为独立 bundle。
+插件按名字引用宿主共享词汇（`@comonad/*`），并以一个文件夹发布。
 
 ## 文档
 

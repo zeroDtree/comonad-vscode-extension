@@ -25,8 +25,9 @@ auto                            # 本地有 key-ready provider 时优先本地�
 - key 不会经过 `model.*` RPC 边界。远程只发送 model ref、messages、tools 和 options；本地宿主
   自己解析 provider、endpoint 和 key。
 
-本地 provider 配置通过 **Comonad Local: Open Model Settings** 打开；远程 Settings 页面也可以
-调用这个本地命令。
+本地 provider 配置通过 **Comonad Local: Open Model Settings** 打开；远程 Settings → Models 页面会
+只读显示已配置的本地 provider 和 key 状态，也可以调用同一个本地命令。Provider 的
+**Default model** 只在该 provider 没有显式模型时使用，不限制它的其他模型。
 
 ## 不需要隧道
 

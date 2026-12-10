@@ -29,7 +29,9 @@ network traffic to stay on your machine. The `comonad-extension-pack` installs b
   tools and options; the local host resolves its own provider, endpoint and key.
 
 Local provider configuration is opened with **Comonad Local: Open Model Settings**. The remote
-Settings page can invoke the same local command.
+Settings → Models page shows the configured local providers read-only, reports whether a key is
+present, and can invoke the same local command. A provider's **Default model** is used when that
+provider is selected without an explicit model; it does not restrict the provider's other models.
 
 ## No tunnel required
 

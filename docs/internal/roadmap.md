@@ -19,7 +19,8 @@
 
 ## 当前状态
 
-已交付的能力见文档站 `docs/` 与 [CHANGELOG](../../CHANGELOG.md)。下面只列后续工作。
+已交付的能力见文档站 `docs/` 与 [CHANGELOG](../../CHANGELOG.md)。其中 Hybrid ModelHosts（远程
+provider + 本地模型宿主、scoped refs）已交付；下面只列后续工作。
 
 ## 后续路线
 

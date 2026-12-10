@@ -6,7 +6,8 @@
 ```mermaid
 flowchart LR
   UI["VS Code 聊天<br/>面板 · participant"] --> Agent["Agent<br/>图 + 策略"]
-  Agent --> LLM["模型<br/>OpenAI 兼容"]
+  Agent --> Local["本地 ModelHost<br/>comonad-local · 你的电脑"]
+  Agent --> Remote["远程 ModelHost<br/>comonad · 远程工作区"]
   Agent --> Tools["工具<br/>文件 · shell · web · VS Code"]
   Tools --> Sandbox["OS 沙箱<br/>sandbox-exec / bwrap"]
   Agent --> Journal["变更日志<br/>影子存储"]
@@ -33,20 +34,28 @@ code --install-extension zeroDtree.comonad
 ```sh
 ./scripts/reinstall.sh --build-only
 code --install-extension comonad-0.6.3.vsix
+code --install-extension comonad-local.vsix   # 本地 provider；可选
 ```
 
 **从源码运行**
 
 ```sh
-npm install
-npm run compile
+pnpm install
+pnpm build
 ```
 
 在 VS Code 中按 `F5` 启动 Extension Development Host。
 
-然后配置模型 key —— 默认的 DeepSeek 提供商只需要 `DEEPSEEK_API_KEY` —— 或用
-**Comonad: Configure Model Provider** 添加任意 OpenAI 兼容端点。用 **Comonad: Open Chat**
-（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
+然后配置模型：
+
+- **远程 provider** 位于远程窗口的 `~/.comonad/settings.json`，用
+  **Comonad: Configure Model Provider** 添加。
+- **本地 provider** 位于你电脑上的 `~/.comonad-local/settings.json`，用
+  **Comonad Local: Open Model Settings** 添加；key 和 HTTP 请求都留在本地。
+
+模型菜单按 `local/...` 和 `remote/...` 分组；`auto` 优先本地 key-ready provider。Provider 的
+**Default model** 只是默认模型，不是白名单。默认远程 DeepSeek 只需要 `DEEPSEEK_API_KEY`。
+用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
 
 ## 五分钟上手
 

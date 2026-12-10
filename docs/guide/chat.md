@@ -40,12 +40,18 @@ The model pill opens one menu with three controls:
 | --- | --- |
 | **Reasoning** | Thinking effort: Auto, Off, Low, Medium, High or Max |
 | **Context window** | Auto uses the provider; fixed sizes override it |
-| **Model** | The model for new turns; the list is read from each endpoint |
+| **Model** | The model for new turns; local and remote catalogues are merged |
 
-Model rows show the endpoint's display name; the model id remains the stored ref. The model list
-has a search field, and typing filters by display name or id. With no providers configured, the
-menu only offers setup rows — add one first. A setup row opened here writes its provider and model
-to the workspace file (when the folder is trusted), matching the rest of the composer.
+Model rows are grouped as **Local** and **Remote**; each row carries a `local`/`remote` badge and
+the provider's **Default model** carries a `default` badge. The model id remains the stored ref.
+The search field filters by display name, model id, provider and scope, so typing `local` finds the
+local models. With no providers configured, the menu only offers setup rows — add a remote provider
+with **Comonad: Configure Model Provider** or a local one with **Comonad Local: Open Model
+Settings**. A remote setup row opened here writes its provider and model to the workspace file (when
+the folder is trusted), matching the rest of the composer.
+
+A provider's local or remote **Default model** is used only when that provider is selected without
+an explicit model; it does not restrict the provider's other models.
 
 **Max** runs as deep as the endpoint goes. The provider's `topEffort` caps it — Gemini stops at
 **High** — and the menu then reads the pick as `Max → high`.

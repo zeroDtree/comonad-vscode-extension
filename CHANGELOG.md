@@ -29,6 +29,26 @@ skill system
 
 ## [Unreleased]
 
+### Architecture
+
+- **Comonad is now a pnpm monorepo with two VS Code extensions.** `packages/comonad` is the workspace
+  extension; `packages/comonad-local` is an optional UI-side local model host. `packages/protocol`
+  defines the versioned `model.*` RPC contract, `packages/model-host` shares catalog/runtime adapters,
+  and `packages/comonad-model` keeps the provider/protocol/runtime package.
+- **Hybrid ModelHosts replace the Transport Bridge.** Remote providers keep their settings and keys on
+  the remote host; local providers live in `~/.comonad-local/settings.json` with keys in the local
+  extension's `SecretStorage`. Model refs are scoped: `local/<provider>[:<model>]`,
+  `remote/<provider>[:<model>]`; `auto` prefers a key-ready local provider. `modelHost` and the
+  `http.*` / `credentials.*` RPC methods are removed.
+- **Protocol v2** exposes `model.catalog`, `model.open/chunk/start/next/cancel`,
+  `model.complete` and `model.completeQuiet`. The workspace extension no longer sends provider URLs,
+  headers or API keys to the local host.
+- **Local Provider Manager is a form.** It supports add/edit/delete, Set/Forget key, Probe, a
+  filterable Default model selector, advanced JSON fields, and local validation. The remote Settings
+  page shows local providers read-only and offers **Open Local Model Settings**.
+- **Model menus refresh automatically.** A local catalog ready/invalidated event refreshes the chat
+  model menu and remote Settings; `local`/`remote` and `default` badges are shown.
+
 ### Added
 
 - **The File Review tab can move through changes one at a time.** **Next Change** (also `F8`) jumps

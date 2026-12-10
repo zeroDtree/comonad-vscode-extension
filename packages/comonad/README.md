@@ -43,13 +43,14 @@ release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest),
 
 ```sh
 code --install-extension comonad.vsix
+code --install-extension comonad-local.vsix   # local providers; optional
 ```
 
-**From source.** Node.js 22 or newer and VS Code 1.137 or newer are required.
+**From source.** Node.js 22 or newer, pnpm, and VS Code 1.137 or newer are required.
 
 ```sh
-npm install
-npm run compile
+pnpm install
+pnpm build
 ```
 
 Press `F5` to launch the Extension Development Host. To build an installable VSIX locally:
@@ -77,10 +78,17 @@ Comonad ships with presets for the major API endpoints:
 | OpenCode Go | `https://opencode.ai` | `OPENCODE_API_KEY` |
 | Custom | any OpenAI-compatible base URL | saved in the setup flow |
 
-Run **Comonad: Configure Model Provider** to pick a preset, override its base URL, or point the
-custom preset at a local OpenAI-compatible server. Keys are stored in VS Code `SecretStorage`; the
-environment variables above are fallbacks when no stored key exists. `DEEPSEEK_API_KEY` alone is
-enough for the default provider.
+**Remote providers** are configured with **Comonad: Configure Model Provider** in the remote window;
+their keys live in that extension's `SecretStorage`, and `keyEnv` reads the remote environment.
+
+**Local providers** are configured with **Comonad Local: Open Model Settings** on your computer.
+They live in `~/.comonad-local/settings.json`, their keys live in the local extension's
+`SecretStorage`, and the model HTTP requests leave from your machine. The model menu groups both
+catalogues as `Local` and `Remote`; `auto` prefers a key-ready local provider. A provider's
+**Default model** is used when that provider is selected without an explicit model; it does not hide
+the provider's other models.
+
+`DEEPSEEK_API_KEY` alone is enough for the default remote provider.
 
 Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
 
@@ -113,22 +121,26 @@ The full guide is at **<https://blog.zerodtree.com/comonad-vscode-extension/>** 
 ## Development
 
 ```sh
-npm run watch        # typecheck + bundle in watch mode
-npm run check-types
-npm run lint
-npm test             # full VS Code test host
-npm run package      # production bundle (typecheck + lint + esbuild)
+pnpm install
+pnpm --filter comonad watch        # typecheck + bundle in watch mode
+pnpm -r check-types
+pnpm -r lint
+pnpm --filter comonad test         # full VS Code test host
+pnpm --filter comonad-local test
+pnpm --filter protocol test
+pnpm --filter comonad test:pair    # both extensions in one host
+pnpm build                         # all workspace packages
 ```
 
-`npm run package` builds the production bundle. To package and install the extension, use
+`pnpm build` builds the production bundles. To package and install the extensions, use
 `./scripts/reinstall.sh`:
 
 ```sh
-./scripts/reinstall.sh            # build, package and install
+./scripts/reinstall.sh            # build, package and install both
 ./scripts/reinstall.sh --build-only
 ```
 
-The docs site is VitePress:
+The docs site is VitePress and remains its own npm project:
 
 ```sh
 cd docs

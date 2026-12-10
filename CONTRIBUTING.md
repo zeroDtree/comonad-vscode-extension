@@ -6,11 +6,11 @@ the rules that keep the tree honest.
 ## Setup
 
 ```sh
-npm install
-npm run compile       # typecheck + lint + bundle
+pnpm install
+pnpm build            # typecheck + lint + bundle for every package
 ```
 
-Press `F5` to launch the Extension Development Host. Node 22 or newer is required.
+Press `F5` to launch the Extension Development Host. Node 22 or newer and pnpm are required.
 
 To rebuild and install a normal extension build into VS Code:
 
@@ -22,35 +22,43 @@ To rebuild and install a normal extension build into VS Code:
 ## Checks
 
 ```sh
-npm run check-types
-npm run lint
-npm run compile-tests && npx mocha --ui tdd out/test/extension.test.js   # fast suite
-npm test              # full VS Code test host
+pnpm -r check-types
+pnpm -r lint
+pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
+pnpm --filter comonad test         # full VS Code test host
+pnpm --filter comonad-local test
+pnpm --filter protocol test
+pnpm --filter comonad test:pair
 ```
 
-`npm test` activates the real extension in VS Code. The fast suite runs the real services on a
-headless Cordis context with a fake host (`src/test/harness.ts`). A change to a gate, a graph route, a
-tool schema or a settings key needs a test.
+`pnpm --filter comonad test` activates the real extension in VS Code. The fast suite runs the real
+services on a headless Cordis context with a fake host
+(`packages/comonad/src/test/harness.ts`). A change to a gate, a graph route, a tool schema or a
+settings key needs a test.
 
 ## Code
 
-- `src/lib/` is pure domain code: no `vscode`, no `cordis`.
-- `src/services/` are Cordis services; `src/tools/`, `src/llm/`, `src/ui/` and `src/plugins/` are
-  plugins.
+- `packages/comonad/src/lib/` is pure domain code: no `vscode`, no `cordis`.
+- `packages/comonad/src/services/` are Cordis services;
+  `packages/comonad/src/tools/`, `packages/comonad/src/ui/` and `packages/comonad/src/plugins/`
+  are plugins. The model runtime lives in `packages/comonad-model` and the host adapter in
+  `packages/model-host`.
 - Registrations are effects. If it is not registered through `ctx`, it does not disappear with its
   plugin, and that is a bug.
-- Cross-module signals go through typed events (`src/events.ts`), not callbacks.
-- Settings are declared in `package.json`, read in `src/services/settings.ts`, and tested against each
-  other; a key added on one side only fails the suite.
+- Cross-module signals go through typed events (`packages/comonad/src/events.ts`), not callbacks.
+- Comonad settings live in `~/.comonad/settings.json` and the trusted workspace's
+  `.comonad/settings.json`, not in VS Code configuration. Read them through
+  `packages/comonad/src/services/settings.ts`; provider entries are documented in
+  `docs/reference/settings.md`.
 
 ## Testing in a sandbox
 
 A test shell is itself sandboxed, so it cannot apply a second seatbelt. The extension host exposes a
 capability broker instead; `run_shell*` and `scripts/broker-vscode` use it. To run the VS Code suite
 inside a test shell, copy the repository into `$COMONAD_SCRATCH/repo`, keep `node_modules` a
-read-only link, and run `npm test` there. `.vscode-test.mjs` uses `COMONAD_WORKSPACE` to find the
-host install and puts `ud`/`ext` in the short scratch. See `docs/internal/test-runtime.md` for the
-protocol, capability rules and failure modes.
+read-only link, and run `pnpm --filter comonad test` there. `packages/comonad/.vscode-test.mjs` uses
+`COMONAD_WORKSPACE` to find the host install and puts `ud`/`ext` in the short scratch. See
+`docs/internal/test-runtime.md` for the protocol, capability rules and failure modes.
 
 ## Docs
 
@@ -81,7 +89,7 @@ landing page and should stay short.
 ## Pull requests
 
 - Keep one change per PR. Include the user-visible effect and the test that covers it.
-- Run `npm run check-types`, `npm run lint` and `npm test` before pushing.
+- Run `pnpm -r check-types`, `pnpm -r lint` and `pnpm --filter comonad test` before pushing.
 - Do not commit generated bundles or `docs/.vitepress/dist`.
 
 ## License

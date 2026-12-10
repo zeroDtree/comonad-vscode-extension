@@ -1,8 +1,10 @@
 # Architecture and development
 
-Comonad is one [Cordis](https://github.com/cordiverse/cordis) plugin tree. `src/app.ts` composes it;
-`src/main.ts` creates the root context and mounts the app. Deactivation disposes the root fiber, and
-every registration unwinds with its plugin.
+Comonad is a pnpm monorepo with two VS Code extensions. The workspace extension is one
+[Cordis](https://github.com/cordiverse/cordis) plugin tree: `packages/comonad/src/app.ts` composes
+it, and `packages/comonad/src/main.ts` creates the root context and mounts the app. Deactivation
+disposes the root fiber, and every registration unwinds with its plugin. `comonad-local` runs in
+the local UI extension host and serves `model.*` RPC to the workspace extension.
 
 ```mermaid
 flowchart TB
@@ -10,11 +12,13 @@ flowchart TB
   App --> Host["host · log · settings<br/>built in"]
   App --> Agent["agent<br/>graph · policy · hooks · usage"]
   App --> Tools["tools<br/>fs · shell · plan · web · vscode"]
-  App --> LLM["llm<br/>OpenAI-compatible SSE"]
+  App --> Local["local ModelHost<br/>comonad-local"]
+  App --> Remote["remote ModelHost<br/>ModelRuntime + providers"]
   App --> UI["ui<br/>chat · participant · settings · views"]
   App --> Checkpoints["checkpoints<br/>journal · review"]
   Agent --> Tools
-  Agent --> LLM
+  Agent --> Local
+  Agent --> Remote
   UI --> Agent
 ```
 
@@ -35,32 +39,42 @@ flowchart TB
 ## Source layout
 
 ```text
-src/
-  main.ts       activate/deactivate
-  app.ts        the plugin tree
-  host.ts       the VS Code Host contract
-  lib/          pure domain: policy, subagent, trace, graph, sandbox, prompt, diff, references
-  services/     Cordis services: agent, tools, decisions, llm, sessions, checkpoints, mcp, hooks, …
-  llm/          OpenAI-compatible adapter
-  tools/        tool plugins
-  ui/           chat panel, participant, settings, views, commands
-  plugins/      watchers that reload catalogs and MCP on config/trust changes
+packages/
+  comonad/          workspace extension: agent, tools, UI, sessions
+    src/
+      main.ts       activate/deactivate
+      app.ts        the plugin tree
+      host.ts       the VS Code Host contract
+      lib/          pure domain: policy, subagent, trace, graph, sandbox, prompt, diff, references
+      services/     Cordis services: agent, tools, decisions, model, sessions, checkpoints, mcp, hooks, …
+      tools/        tool plugins
+      ui/           chat panel, participant, settings, views, commands
+      plugins/      watchers that reload catalogs and MCP on config/trust changes
+  comonad-local/    UI extension: local provider settings, SecretStorage, local ModelHost, model.* RPC
+  protocol/         @comonad/protocol: versioned model.* RPC contract
+  model-host/       @comonad/model-host: shared catalog/runtime adapter
+  comonad-model/    @comonad/model: provider/protocol/runtime/transport
+  comonad-plugin-*  plugin bundles shipped beside the workspace extension
 ```
 
 ## Build and test
 
 ```sh
-npm install
-npm run watch        # typecheck + bundle in watch mode
-npm run check-types
-npm run lint
-npm run compile-tests && npx mocha --ui tdd out/test/extension.test.js   # fast suite
-npm test             # full VS Code test host
-npm run package      # production bundle
+pnpm install
+pnpm --filter comonad watch        # typecheck + bundle in watch mode
+pnpm -r check-types
+pnpm -r lint
+pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
+pnpm --filter comonad test         # full VS Code test host
+pnpm --filter comonad-local test
+pnpm --filter protocol test
+pnpm --filter comonad test:pair
+pnpm build                         # all packages
 ```
 
 esbuild bundles the extension into one CJS file; the test bundle is built the same way, so the fast
-suite runs the real services on a headless Cordis context with a fake host (`src/test/harness.ts`).
+suite runs the real services on a headless Cordis context with a fake host
+(`packages/comonad/src/test/harness.ts`).
 Tests cover the policy gate, rule syntax, graph parse/compile/suspend, frontmatter, path guards,
 diff parsing, session persistence, the journal and the Cordis kernel itself.
 
@@ -71,8 +85,9 @@ Two packages ship beside the bundle as plugins:
 - `packages/comonad-plugin-math` — KaTeX, its stylesheet and its fonts.
 - `packages/comonad-plugin-pdf` — PDF text extraction.
 
-Each is built as its own bundle by `npm run build:plugins` (part of `npm run compile`). A plugin
-imports the host's shared vocabulary by name (`@comonad/*`) and ships as one folder.
+Each is built as its own bundle by `pnpm --filter comonad build:plugins` (part of the workspace
+extension build). A plugin imports the host's shared vocabulary by name (`@comonad/*`) and ships as
+one folder.
 
 ## Documents
 

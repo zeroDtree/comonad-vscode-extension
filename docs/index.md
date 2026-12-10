@@ -7,7 +7,8 @@ every file it writes, and asks before anything leaves the sandbox.
 ```mermaid
 flowchart LR
   UI["VS Code chat<br/>panel · participant"] --> Agent["Agent<br/>graph + policy"]
-  Agent --> LLM["Model<br/>OpenAI-compatible"]
+  Agent --> Local["Local ModelHost<br/>comonad-local · this computer"]
+  Agent --> Remote["Remote ModelHost<br/>comonad · workspace host"]
   Agent --> Tools["Tools<br/>files · shell · web · VS Code"]
   Tools --> Sandbox["OS sandbox<br/>sandbox-exec / bwrap"]
   Agent --> Journal["Change journal<br/>shadow store"]
@@ -37,20 +38,29 @@ code --install-extension zeroDtree.comonad
 ```sh
 ./scripts/reinstall.sh --build-only
 code --install-extension comonad-0.6.3.vsix
+code --install-extension comonad-local.vsix   # local providers; optional
 ```
 
 **From source**
 
 ```sh
-npm install
-npm run compile
+pnpm install
+pnpm build
 ```
 
 Press `F5` in VS Code to launch the Extension Development Host.
 
-Then set a model key — `DEEPSEEK_API_KEY` is enough for the default DeepSeek Flash profile — or add
-any OpenAI-compatible endpoint with **Comonad: Configure Model Provider**. Open the chat with
-**Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+Then configure a model:
+
+- **Remote providers** live in the remote window's `~/.comonad/settings.json` and are added with
+  **Comonad: Configure Model Provider**.
+- **Local providers** live on your computer in `~/.comonad-local/settings.json` and are added with
+  **Comonad Local: Open Model Settings**; their keys and HTTP traffic stay local.
+
+The model menu groups `local/...` and `remote/...` refs. `auto` prefers a key-ready local provider.
+A provider's **Default model** is only its default, not a whitelist. `DEEPSEEK_API_KEY` is enough for
+the default remote DeepSeek profile. Open the chat with **Comonad: Open Chat**
+(`Cmd+Alt+C` / `Ctrl+Alt+C`).
 
 ## First five minutes
 

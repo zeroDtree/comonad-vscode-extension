@@ -29,11 +29,16 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 | --- | --- |
 | **Reasoning** | 思考强度：Auto、Off、Low、Medium、High、Max |
 | **Context window** | Auto 使用提供商；固定档位覆盖它 |
-| **Model** | 新一轮使用的模型；列表从各端点读取 |
+| **Model** | 新一轮使用的模型；本地与远程目录合并展示 |
 
-模型行显示端点给出的展示名，保存和运行的仍是模型 ID。模型列表带有搜索框，输入展示名或 ID
-即可过滤。没有配置 provider 时，菜单只显示 setup 行——先添加一个。从这里打开 setup 行会把
-provider 和 model 写入工作区文件（受信任时），与输入区其他选择一致。
+模型行按 **Local** / **Remote** 分组，每行带 `local`/`remote` badge；provider 的
+**Default model** 带 `default` badge。保存和运行的仍是模型 ID。搜索框按展示名、模型 ID、
+provider 和 scope 过滤，所以输入 `local` 能找到本地模型。没有配置 provider 时，菜单只显示
+setup 行——远程 provider 用 **Comonad: Configure Model Provider**，本地 provider 用
+**Comonad Local: Open Model Settings**。从这里打开远程 setup 行会把 provider 和 model 写入
+工作区文件（受信任时），与输入区其他选择一致。
+
+provider 的本地/远程 **Default model** 只在该 provider 没有显式模型时使用，不会限制它的其他模型。
 
 **Max** 会用到端点支持的最深层级；提供商的 `topEffort` 会封顶——Gemini 最高只到 **High**，
 此时菜单会显示成 `Max → high`。
