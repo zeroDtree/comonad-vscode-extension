@@ -4,6 +4,16 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.3] — 2026-12-10
+
+- feat(versioning): synchronize versioning across extensions and update related scripts
+- feat(chat): adjust vertical alignment for active chat button and add related tests
+- feat(provider): enhance local provider key display and styling
+- feat(settings): add configurable prompt fold height for long prompts
+- feat(chat): manage running state per chat session, enhancing chat functionality
+- feat(todos): implement new list functionality and improve todo management
+- feat(chat): ensure streaming events are scoped to the active chat session
+
 ## [0.7.2] — 2026-12-10
 
 Build comonad-local before packaging the VSIX
