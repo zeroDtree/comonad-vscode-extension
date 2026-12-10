@@ -22,13 +22,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y xvfb
-      - run: xvfb-run -a npm test
+      - run: xvfb-run -a pnpm test
 
   publish:
     name: Package and publish
@@ -42,44 +45,58 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
 
       - name: Check tag matches package.json
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          version="$(node -p "require('./package.json').version")"
+          version="$(node -p "require('./packages/comonad/package.json').version")"
           if [ "$tag" != "$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            echo "::error::tag $GITHUB_REF_NAME does not match packages/comonad/package.json version $version"
             exit 1
           fi
 
       - name: Check versioned install snippets
         run: node scripts/sync-vsix-version.mjs --check
 
-      - name: Package VSIX
-        # 触发 vscode:prepublish -> npm run package（check-types + lint + esbuild --production）
-        run: npx --yes @vscode/vsce@4.1.1 package --out comonad.vsix
+      - name: Package VSIXs
+        run: |
+          (cd packages/comonad && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad.vsix)
+          (cd packages/comonad-local && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix)
+          (cd packaging/comonad-extension-pack && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix)
 
-      - name: Upload VSIX artifact
+      - name: Upload VSIX artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: comonad-vsix
-          path: comonad.vsix
+          name: comonad-vsixs
+          path: |
+            comonad.vsix
+            comonad-local.vsix
+            comonad-extension-pack.vsix
           if-no-files-found: error
 
       - name: Publish to Visual Studio Marketplace
         if: startsWith(github.ref, 'refs/tags/v')
-        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad.vsix
+        run: |
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad.vsix
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad-local.vsix
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad-extension-pack.vsix
 
-      - name: Attach VSIX to GitHub Release
+      - name: Attach VSIXs to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: comonad.vsix
+          files: |
+            comonad.vsix
+            comonad-local.vsix
+            comonad-extension-pack.vsix
           generate_release_notes: true
           fail_on_unmatched_files: true

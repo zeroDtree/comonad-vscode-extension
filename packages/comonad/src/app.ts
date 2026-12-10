@@ -16,6 +16,7 @@ import { decisionsPlugin } from './services/decisions';
 import { graphPlugin } from './services/graph';
 import { hooksPlugin } from './services/hooks';
 import { modelPlugin } from './services/model';
+import { localBridgePlugin } from './services/local-bridge';
 import { logPlugin } from './services/log';
 import { mailboxPlugin } from './services/mailbox';
 import { mcpPlugin } from './services/mcp';
@@ -124,6 +125,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	'ui-chat': chatPanel,
 	'ui-participant': participant,
 	reactions,
+	localBridge: localBridgePlugin,
 };
 
 /**
@@ -155,6 +157,7 @@ export const ROWS: PluginRow[] = [
 	{ id: 'tools', group: 'kernel' },
 	{ id: 'catalog', group: 'kernel' },
 	{ id: 'tokenizers', group: 'kernel' },
+	{ id: 'localBridge', group: 'kernel' },
 	{ id: 'model', group: 'kernel' },
 	{ id: 'hooks', group: 'kernel' },
 	{ id: 'mcp', group: 'kernel' },

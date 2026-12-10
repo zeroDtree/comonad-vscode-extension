@@ -192,8 +192,13 @@ export interface ResolvedProvider extends ResolvedWire {
 	chatURL: string;
 	modelsURL: string;
 	key?: string;
-	keySource: 'stored' | 'env' | 'none';
+	/** `delegated` means a local transport will inject the credential. */
+	keySource: 'stored' | 'env' | 'delegated' | 'none';
 	keyEnvNames: string[];
+	/** The settings layer that supplied this provider. */
+	origin?: ProviderOrigin;
+	/** The entry's requested source preference when both keychain/env exist. */
+	keyPreference?: 'keychain' | 'env';
 }
 
 /** The credential seam: the package never touches SecretStorage or process.env itself. */
@@ -202,4 +207,9 @@ export interface KeyProvider {
 	keyFor(baseURL: string, providerId: string, origin?: ProviderOrigin): Promise<string | undefined>;
 	/** An environment variable's value, or undefined when unset. */
 	env(name: string): string | undefined;
+	/** True when the transport, not the runtime, injects the credential. */
+	delegated?: boolean;
+	/** Presence-only checks for a delegated transport; never returns the secret. */
+	hasStored?(baseURL: string, providerId: string, origin?: ProviderOrigin): Promise<boolean>;
+	hasEnv?(names: readonly string[]): Promise<boolean>;
 }

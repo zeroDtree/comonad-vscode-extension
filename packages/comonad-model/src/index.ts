@@ -113,12 +113,13 @@ export type { FixtureEnvelope } from './replay/replay-transport';
 export { FAKE_OPTIONS_SCHEMA, makeFakeProvider, makeFakeEntry, makeFakeProtocol } from './testing';
 export type { FakeCall, FakeOutcome, FakeProtocol, FakeProtocolOptions } from './testing';
 export { BEARER, applyAuth, maskSecret, redactSecrets } from './transport/auth';
+export { providerSecretKey, workspaceProviderSecretKey } from './credentials';
 export type { AuthScheme } from './transport/auth';
 export { HttpTransport } from './transport/http';
 export { parseSse } from './transport/sse';
 export { DEFAULT_SSE_LIMITS, normalizeEndpoint, originOf, resolveSameOrigin } from './transport/security';
 export type { SseLimits } from './transport/security';
-export type { SseEvent, Transport, TransportRequest, TransportResponse } from './transport/transport';
+export type { DelegatedAuth, SseEvent, Transport, TransportRequest, TransportResponse } from './transport/transport';
 export type {
 	AttachmentPart,
 	AttachmentSource,

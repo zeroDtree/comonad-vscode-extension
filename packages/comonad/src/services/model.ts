@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { Service, type Context } from 'cordis';
 import {
 	definitionIdOf,
-	HttpTransport,
 	ModelError,
 	ModelRuntime,
 	anthropicProvider,
@@ -23,6 +22,9 @@ import {
 	openrouterProvider,
 	qwenProvider,
 	parseModelRef,
+	keyEnvNames,
+	providerSecretKey,
+	workspaceProviderSecretKey,
 	type ProviderDefinition,
 	type ChatOptions,
 	type ChatRequest,
@@ -37,6 +39,7 @@ import {
 } from '@comonad/model';
 import { limitEffort, type EffortTop } from '../lib/effort';
 import type { SettingsScope } from '../lib/settings-file';
+import { CredentialService, type ProviderKeyInfo } from './credentials';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */
@@ -142,26 +145,6 @@ export interface QuietCall extends CompleteCall {
 	thinkingMaxTokens: number;
 }
 
-/**
- * The user-scoped secret id for one provider endpoint. Two instances on the same endpoint share
- * one key. Hashed so a URL with a query does not become a huge keychain label.
- */
-export function providerSecretKey(base: string | undefined): string {
-	const identity = normalizeEndpoint(base ?? '');
-	return identity ? `comonad.key.provider.${createHash('sha256').update(identity).digest('hex')}` : '';
-}
-
-/** The workspace-scoped secret id for one endpoint; a workspace key wins over the user key. */
-export function workspaceProviderSecretKey(workspace: string, base: string | undefined): string {
-	const identity = normalizeEndpoint(base ?? '');
-	if (!identity || !workspace.trim()) {
-		return '';
-	}
-	const scope = createHash('sha256').update(workspace).digest('hex');
-	const endpoint = createHash('sha256').update(identity).digest('hex');
-	return `comonad.key.workspace.${scope}.${endpoint}`;
-}
-
 declare module 'cordis' {
 	interface Context {
 		model: Model;
@@ -169,9 +152,10 @@ declare module 'cordis' {
 }
 
 export class Model extends Service {
-	static inject = ['settings', 'host', 'log'];
+	static inject = ['settings', 'host', 'log', 'localBridge'];
 
 	private readonly runtime: ModelRuntime;
+	private readonly credentials: CredentialService;
 	private readonly keyLogged = new Set<string>();
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	/** Display labels seen in the last listing, keyed by `provider:model`; `describe` is sync. */
@@ -181,8 +165,15 @@ export class Model extends Service {
 
 	constructor(ctx: Context) {
 		super(ctx, 'model');
+		this.credentials = new CredentialService(ctx.host, ctx.localBridge);
 		const keys: KeyProvider = {
+			get delegated() {
+				return ctx.localBridge.active;
+			},
 			keyFor: async (baseURL, _providerId, origin) => {
+				if (ctx.localBridge.active) {
+					return undefined;
+				}
 				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
 				const workspace = this.ctx.host.workspace();
 				if (origin === 'workspace' && workspace) {
@@ -193,10 +184,28 @@ export class Model extends Service {
 				}
 				return user || undefined;
 			},
-			env: (name) => this.ctx.host.env(name) || undefined,
+			env: (name) => (ctx.localBridge.active ? undefined : this.ctx.host.env(name) || undefined),
+			hasStored: async (baseURL, providerId, origin) => {
+				const entry = this.provider(providerId);
+				const definition = entry ? this.definitionMap.get(definitionIdOf(entry)) : undefined;
+				const info = await this.credentials.status(baseURL, origin === 'workspace' ? 'workspace' : 'user', {
+					providerId,
+					keyEnv: keyEnvNames(entry?.keyEnv ?? definition?.keyEnv),
+					preferred: entry?.keySource ?? 'keychain',
+				});
+				return info.stored;
+			},
+			hasEnv: async (names) => {
+				const dummy = await this.credentials.status('', 'user', {
+					providerId: '',
+					keyEnv: [...names],
+					preferred: 'keychain',
+				});
+				return dummy.env;
+			},
 		};
 		this.runtime = new ModelRuntime({
-			transport: new HttpTransport(),
+			transport: ctx.localBridge.modelTransport(),
 			keys,
 			entries: () => providersOf(this.ctx.settings.get()),
 		});
@@ -390,7 +399,8 @@ export class Model extends Service {
 		let position = 0;
 		for (const instance of instances) {
 			const resolved = await this.resolveCall(instance.id);
-			const where = resolved.provider.key
+			const hasKey = resolved.provider.keySource !== 'none';
+			const where = hasKey
 				? ''
 				: resolved.provider.keyEnvNames.length
 					? ` · no key — set ${resolved.provider.keyEnvNames.join(' or ')}`
@@ -418,7 +428,7 @@ export class Model extends Service {
 						label,
 						modelId: info.id,
 						description: `${hint}${info.id} · ${instance.base}${failed ? ' · models not listed' : ''}${where}`,
-						needsKey: !resolved.provider.key,
+						needsKey: resolved.provider.keySource === 'none',
 						definitionId: definitionIdOf(instance),
 						providerLabel: providerLabelFor(definitionIdOf(instance)),
 					},
@@ -540,6 +550,17 @@ export class Model extends Service {
 		}
 	}
 
+	/** Ask the local host to prompt for and store a key before an instance is saved. */
+	async promptStoreSecret(providerId: string, base: string, scope: SettingsScope = 'user'): Promise<ProviderKeyInfo> {
+		const entry = this.provider(providerId);
+		const definition = entry ? this.definitionMap.get(definitionIdOf(entry)) : undefined;
+		return this.credentials.promptStore(base, scope, {
+			providerId,
+			keyEnv: keyEnvNames(entry?.keyEnv ?? definition?.keyEnv),
+			preferred: entry?.keySource ?? 'keychain',
+		});
+	}
+
 	/** The user-level key for an endpoint, or ''. */
 	private async userSecretFor(base: string): Promise<string> {
 		return (await this.ctx.host.secret(providerSecretKey(base))) ?? '';
@@ -553,6 +574,14 @@ export class Model extends Service {
 
 	/** The effective stored key for an endpoint in a scope; workspace falls back to user. */
 	async storedKeyFor(base: string, scope: SettingsScope = 'user'): Promise<string> {
+		if (this.ctx.localBridge.active) {
+			const entry = providersOf(this.ctx.settings.get()).find((candidate) => normalizeEndpoint(candidate.base) === normalizeEndpoint(base));
+			if (!entry) {
+				return '';
+			}
+			const info = await this.keyInfo(entry.id);
+			return info.stored ? 'stored-in-comonad-local' : '';
+		}
 		const user = await this.userSecretFor(base);
 		if (scope !== 'workspace') {
 			return user;
@@ -561,11 +590,22 @@ export class Model extends Service {
 	}
 
 	/**
-	 * Store a key for an endpoint in a scope. A workspace key is tried before the user key for
-	 * workspace-defined providers; an empty key clears that scope's entry.
+	 * Store a key for an endpoint in a scope. In bridge mode the local extension owns the
+	 * SecretStorage and prompts locally; the `key` argument is deliberately ignored so a
+	 * remote extension cannot accidentally persist a secret remotely.
 	 */
 	async setSecret(providerId: string, key: string, base?: string, scope: SettingsScope = 'user'): Promise<void> {
 		const entry = this.provider(providerId);
+		if (this.ctx.localBridge.active) {
+			if (!entry) {
+				return;
+			}
+			await this.credentials.promptStore(base ?? entry.base, scope, this.credentialOptions(entry));
+			this.runtime.invalidateCatalog();
+			this.keyLogged.clear();
+			this.ctx.emit('llm/keys-changed');
+			return;
+		}
 		const endpoint = base ?? entry?.base;
 		const workspaceId = scope === 'workspace' && this.ctx.host.workspace()
 			? workspaceProviderSecretKey(this.ctx.host.workspace(), endpoint)
@@ -583,11 +623,21 @@ export class Model extends Service {
 
 	/** Forget the key in a scope, then report the source that remains (workspace → user). */
 	async forgetSecret(providerId: string, scope: SettingsScope): Promise<void> {
+		const entry = this.provider(providerId);
+		if (this.ctx.localBridge.active && entry) {
+			await this.credentials.forget(entry.base, scope, this.credentialOptions(entry));
+			this.runtime.invalidateCatalog();
+			this.ctx.emit('llm/keys-changed');
+			return;
+		}
 		await this.setSecret(providerId, '', undefined, scope);
 	}
 
 	/** The key of an instance and where it came from, for the menu and the once-per-instance log. */
 	async resolveKey(policyModel: string): Promise<string> {
+		if (this.ctx.localBridge.active) {
+			return '';
+		}
 		const resolved = await this.resolveCallFor(policyModel);
 		this.noteKey(resolved.provider.providerId, resolved.provider.keySource, resolved.provider.key);
 		return resolved.provider.key ?? '';
@@ -596,7 +646,11 @@ export class Model extends Service {
 	/** Whether the model the policy names has a key; the UI asks before switching to a dead row. */
 	async keyReady(policyModel: string): Promise<boolean> {
 		try {
-			return Boolean(await this.resolveKey(policyModel));
+			const entry = this.providerFor(policyModel);
+			if (!entry) {
+				return false;
+			}
+			return (await this.keyInfo(entry.id)).source !== 'none';
 		} catch {
 			return false;
 		}
@@ -607,16 +661,25 @@ export class Model extends Service {
 	 * one (what a turn will use, honoring the endpoint's `keySource` preference); `stored`/`env`
 	 * say which sources are available so the UI can offer the choice when both are.
 	 */
-	async keyInfo(providerId: string): Promise<{
-		source: 'stored' | 'env' | 'none';
-		envName?: string;
-		stored: boolean;
-		storedScope: 'user' | 'workspace' | 'none';
-		env: boolean;
-		preferred: 'keychain' | 'env';
-		error?: string;
-	}> {
+	async keyInfo(providerId: string): Promise<ProviderKeyInfo> {
 		const entry = this.provider(providerId);
+		if (!entry) {
+			return { source: 'none', stored: false, storedScope: 'none', env: false, preferred: 'keychain' };
+		}
+		if (this.ctx.localBridge.active) {
+			try {
+				return await this.credentials.status(entry.base, entry.origin ?? 'user', this.credentialOptions(entry));
+			} catch (error) {
+				return {
+					source: 'none',
+					stored: false,
+					storedScope: 'none',
+					env: false,
+					preferred: entry.keySource ?? 'keychain',
+					error: error instanceof Error ? error.message : String(error),
+				};
+			}
+		}
 		// A resolve failure is reported rather than swallowed: `source: 'none'` alone reads as "no
 		// key", which sends the user to add one for an entry whose model or definition is what broke.
 		let error: string | undefined;
@@ -624,19 +687,28 @@ export class Model extends Service {
 			error = reason instanceof Error ? reason.message : String(reason);
 			return undefined;
 		});
-		const workspaceStored = entry && entry.origin === 'workspace'
+		const workspaceStored = entry.origin === 'workspace'
 			? Boolean((await this.workspaceSecretFor(entry.base)).trim())
 			: false;
-		const userStored = entry ? Boolean((await this.userSecretFor(entry.base)).trim()) : false;
+		const userStored = Boolean((await this.userSecretFor(entry.base)).trim());
 		const envName = resolved?.provider.keyEnvNames.find((name) => this.ctx.host.env(name)?.trim());
 		return {
-			source: resolved?.provider.keySource ?? 'none',
+			source: resolved?.provider.keySource === 'delegated' ? 'none' : resolved?.provider.keySource ?? 'none',
 			envName,
 			stored: workspaceStored || userStored,
 			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
-			preferred: entry?.keySource === 'env' ? 'env' : 'keychain',
+			preferred: entry.keySource === 'env' ? 'env' : 'keychain',
 			error,
+		};
+	}
+
+	private credentialOptions(entry: ProviderEntry): { providerId: string; keyEnv: string[]; preferred: 'keychain' | 'env' } {
+		const definition = this.definitionMap.get(definitionIdOf(entry));
+		return {
+			providerId: entry.id,
+			keyEnv: keyEnvNames(entry.keyEnv ?? definition?.keyEnv),
+			preferred: entry.keySource ?? 'keychain',
 		};
 	}
 

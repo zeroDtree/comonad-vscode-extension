@@ -21,7 +21,7 @@ function fail(message) {
 
 if (UNKNOWN.length > 0) fail(`unknown argument: ${UNKNOWN[0]}`);
 
-const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+const version = JSON.parse(readFileSync(join(ROOT, "packages", "comonad", "package.json"), "utf8")).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`package.json has an invalid version: ${version}`);
 
 const files = TARGETS.map(({ file, count }) => {

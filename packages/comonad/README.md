@@ -1,0 +1,149 @@
+# Comonad Agent for VS Code
+
+[![Marketplace version](https://img.shields.io/visual-studio-marketplace/v/zeroDtree.comonad?label=marketplace)](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.137-007ACC)](https://code.visualstudio.com/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE)
+[![Docs](https://img.shields.io/badge/docs-blog.zerodtree.com-4B32C3)](https://blog.zerodtree.com/comonad-vscode-extension/)
+
+**A local-first, auditable coding agent inside VS Code.** It runs a graph-orchestrated tool loop
+against the model you choose — DeepSeek by default, or any OpenAI-compatible endpoint — journals every
+file it writes, and asks before anything leaves the sandbox.
+
+## Why Comonad
+
+- **Local-first.** Keys live in `SecretStorage`; sessions, checkpoints and logs stay on the machine
+  that runs the agent.
+- **Auditable by construction.** Typed graph events, a capability gate and an audit log; every tool
+  call carries a reconstructable decision trace (`/audit <call_id>`), and file writes are journaled
+  per file, so nothing is silently overwritten.
+- **Extensible as a plugin tree.** The kernel, tools, model adapters and UI are plugins on one
+  [Cordis](https://github.com/cordiverse/cordis) context. Turn a row off, configure it, or mount your
+  own.
+- **The agent loop is a graph.** The turn's own loop, the tools it calls and the routes between them
+  are a named Mermaid graph. Set `comonad.graph` to replace the shipped `agent` loop; plugins can
+  register nodes and routes beside it.
+
+## Install
+
+**From the Marketplace (recommended).** Search for **Comonad Agent** in the Extensions view
+(`Cmd+Shift+X` / `Ctrl+Shift+X`), or run:
+
+```sh
+code --install-extension zeroDtree.comonad
+```
+
+**Remote windows.** Install **Comonad Local Model Host** (`zeroDtree.comonad-local`) on the
+machine that shows the VS Code window, or install the **Comonad Extension Pack**
+(`zeroDtree.comonad-extension-pack`) to get both halves. The local host owns API keys and model HTTP
+traffic; the remote half keeps the workspace, terminal and tools.
+
+**From a VSIX.** Download `comonad.vsix` from the [latest
+release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest), then:
+
+```sh
+code --install-extension comonad.vsix
+```
+
+**From source.** Node.js 22 or newer and VS Code 1.137 or newer are required.
+
+```sh
+npm install
+npm run compile
+```
+
+Press `F5` to launch the Extension Development Host. To build an installable VSIX locally:
+
+```sh
+./scripts/reinstall.sh --build-only   # writes comonad-0.6.3.vsix
+code --install-extension comonad-0.6.3.vsix
+```
+
+## Set up a model
+
+Comonad ships with presets for the major API endpoints:
+
+| Preset | Default base URL | Key |
+| --- | --- | --- |
+| **DeepSeek** (default) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+| OpenAI | `https://api.openai.com/v1` | saved in the setup flow |
+| Anthropic | `https://api.anthropic.com` | saved in the setup flow |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| GLM (Zhipu) | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY` / `ZHIPUAI_API_KEY` / `GLM_API_KEY` |
+| Kimi (Moonshot) | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` / `KIMI_API_KEY` |
+| MiMo (Xiaomi) | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` |
+| Qwen (DashScope) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
+| OpenCode Go | `https://opencode.ai` | `OPENCODE_API_KEY` |
+| Custom | any OpenAI-compatible base URL | saved in the setup flow |
+
+Run **Comonad: Configure Model Provider** to pick a preset, override its base URL, or point the
+custom preset at a local OpenAI-compatible server. Keys are stored in VS Code `SecretStorage`; the
+environment variables above are fallbacks when no stored key exists. `DEEPSEEK_API_KEY` alone is
+enough for the default provider.
+
+Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+
+## First five minutes
+
+1. Open the chat from the Secondary Side Bar.
+2. Ask a question, or describe a change.
+3. Approvals appear inline: **Allow once**, **Always allow**, or **Deny**.
+4. Shell and file changes are tool cards; click one to see the command and output.
+5. Review pending files above the composer with **Keep**, **Undo**, or **Review**.
+
+## Documentation
+
+The full guide is at **<https://blog.zerodtree.com/comonad-vscode-extension/>** (also available in
+中文 at `/zh/`). The source lives in
+[`docs/`](https://github.com/zeroDtree/comonad-vscode-extension/tree/main/docs).
+
+| Start | What it covers |
+| --- | --- |
+| [Chat](https://blog.zerodtree.com/comonad-vscode-extension/guide/chat.html) | Sessions, composer, transcript, tool cards, `@` references |
+| [Safety](https://blog.zerodtree.com/comonad-vscode-extension/guide/safety.html) | Modes, approval policies, rules, sandboxing, secrets |
+| [Decision trace](https://blog.zerodtree.com/comonad-vscode-extension/guide/audit.html) | `/audit <call_id>` and the record behind each tool call |
+| [Context](https://blog.zerodtree.com/comonad-vscode-extension/guide/context.html) | Window budget and proactive compaction |
+| [Graphs and orchestration](https://blog.zerodtree.com/comonad-vscode-extension/guide/orchestration.html) | Graph routes, the Orchestrator, 14 roles, task DAG, acceptance |
+| [Checkpoints and review](https://blog.zerodtree.com/comonad-vscode-extension/guide/checkpoints.html) | Journal, Keep/Undo, restore points |
+| [Extending](https://blog.zerodtree.com/comonad-vscode-extension/guide/extend.html) | Plugins, hooks, skills, subagent roles, MCP |
+| [Remote and containers](https://blog.zerodtree.com/comonad-vscode-extension/guide/remote.html) | Remote SSH, WSL and Dev Containers |
+| [Reference](https://blog.zerodtree.com/comonad-vscode-extension/reference/commands.html) | Commands, tools and settings |
+
+## Development
+
+```sh
+npm run watch        # typecheck + bundle in watch mode
+npm run check-types
+npm run lint
+npm test             # full VS Code test host
+npm run package      # production bundle (typecheck + lint + esbuild)
+```
+
+`npm run package` builds the production bundle. To package and install the extension, use
+`./scripts/reinstall.sh`:
+
+```sh
+./scripts/reinstall.sh            # build, package and install
+./scripts/reinstall.sh --build-only
+```
+
+The docs site is VitePress:
+
+```sh
+cd docs
+npm install
+npm run dev
+```
+
+See [CONTRIBUTING.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/CONTRIBUTING.md)
+for the development setup, checks and documentation style.
+
+## License
+
+Comonad Agent for VS Code is licensed under **AGPL-3.0-only**. See
+[LICENSE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE).
+
+Third-party components and their licenses are listed in
+[THIRD_PARTY_NOTICES.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/THIRD_PARTY_NOTICES.md);
+provenance notes are in
+[NOTICE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/NOTICE).

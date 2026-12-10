@@ -30,6 +30,7 @@ import { tasksPlugin } from '../services/tasks';
 import { toolsPlugin } from '../services/tools';
 import { catalogPlugin } from '../services/catalog';
 import { commandsPlugin } from '../services/commands';
+import { localBridgePlugin } from '../services/local-bridge';
 import { modelPlugin } from '../services/model';
 import { hooksPlugin } from '../services/hooks';
 import { approvalPlugin } from '../services/approval';
@@ -321,6 +322,7 @@ export async function createTestKernel(
 		child.plugin(catalogPlugin);
 		child.plugin(commandsPlugin);
 		child.plugin(tokenizersPlugin);
+		child.plugin(localBridgePlugin);
 		child.plugin(modelPlugin);
 		child.plugin(hooksPlugin);
 		child.plugin(approvalPlugin);

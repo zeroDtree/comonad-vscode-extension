@@ -31,6 +31,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
 | `model` | `auto` | `auto` 取第一个生效提供商；提供商 id 取其默认模型；或 `provider:model` 指定该提供商列出的模型。没有 provider 时 `auto` 不可运行 |
+| `modelHost` | `auto` | `auto` 在远程窗口优先使用 `comonad-local`，不可用时回退旧的直连路径；`direct` 强制远程直连；`local` 强制要求本地 helper |
 | `providers` | `{}` | 每个 provider 一条完整 entry：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。见[聊天](/zh/guide/chat) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 `provider[:model]` id）。缺省使用聊天自己的模型 |
 | `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off）、`low`、`medium`、`high`、`max`；受提供商的 `topEffort` 封顶 |

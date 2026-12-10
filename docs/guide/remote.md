@@ -1,22 +1,37 @@
 # Remote and containers
 
-Comonad is a **workspace extension**. In a remote window VS Code installs it on the remote host, and
-the agent runs there — beside the files, shell, git, MCP servers and hooks it drives. The window only
-renders the result. This is the same split Cursor and Copilot use.
+Comonad is split into two extensions:
+
+- **comonad** (`extensionKind: ["workspace"]`) runs the agent, tools, terminal and sessions where the workspace lives.
+- **comonad-local** (`extensionKind: ["ui"]`) runs on your computer and owns model credentials and model HTTP traffic.
+
+In a Remote-SSH window both extension hosts are active at once. The agent stays on the remote host,
+but model requests are sent to `comonad-local` over VS Code's cross-host command channel. The local
+extension reads API keys from its own `SecretStorage` and performs the HTTP/SSE request from your
+computer.
 
 ## Credentials
 
-API keys are stored with VS Code `SecretStorage`, which is client-side even for a remote extension:
-the key is encrypted by your local OS keychain and is not written to the remote workspace or
-`~/.vscode-server`. It is read into the remote extension host's memory when a request is made.
+API keys live only in `comonad-local`'s VS Code `SecretStorage`; they are never sent to the remote
+workspace or `~/.vscode-server`. Provider entries still live in Comonad's settings because they are
+not secret. A provider whose base URL is `http://127.0.0.1:3425/v1` therefore keeps working in a
+remote window when `comonad-local` is installed locally.
 
-A stored key belongs to the **endpoint** (its normalized base URL), so every provider pointing at that
-endpoint shares it. `keyEnv` is the exception — it reads the **remote** environment.
+The first request to a new endpoint shows a local confirmation prompt; approve it once in
+**comonad-local**. The local extension stores the allowed origin in its own storage.
 
-## Model calls from a remote host
+## Installing both halves
 
-A provider whose base URL is `localhost` points at the remote machine. To reach a model server on your
-own computer, forward it in `~/.ssh/config`:
+Install `comonad` in the remote window and `comonad-local` on your computer. The
+`comonad-extension-pack` extension pack installs both in one action; VS Code uses each extension's
+`extensionKind` to place it on the correct side. If you install from VSIX, install
+`comonad-local-<version>.vsix` locally and `comonad-<version>.vsix` in the remote window.
+
+## Fallback without the local host
+
+If `comonad-local` is unavailable, Comonad falls back to the old direct path (`modelHost=auto`) and
+a loopback provider points at the remote machine. You can either install the local host, set
+`modelHost=direct` explicitly, or use an SSH forward in `~/.ssh/config`:
 
 ```text
 Host devbox
@@ -24,8 +39,8 @@ Host devbox
   RemoteForward 11434 127.0.0.1:11434
 ```
 
-Then use `http://127.0.0.1:11434/v1` in the remote window. **Comonad: Configure Model** warns when a
-loopback base is saved remotely.
+Then use `http://127.0.0.1:11434/v1` in the remote window. This old fallback remains for users who
+cannot install a local UI extension.
 
 ## Sandboxing
 

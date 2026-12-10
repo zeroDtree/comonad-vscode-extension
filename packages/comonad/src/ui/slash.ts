@@ -270,7 +270,7 @@ export function slashCommands(ctx: Context): void {
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'localBridge'];
 
 /** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
 function skillListText(ctx: Context): string {
@@ -352,6 +352,17 @@ export function auditText(ctx: Context, callId: string): string {
 	return lines.join('\n');
 }
 
+function bridgeLabel(ctx: Context): string {
+	const status = ctx.localBridge.status();
+	if (status.state === 'ready') {
+		return `connected${status.localVersion ? ` (${status.localVersion})` : ''}`;
+	}
+	if (status.state === 'idle') {
+		return 'direct (not in a remote window)';
+	}
+	return `${status.state}${status.error ? ` — ${status.error}` : ''}`;
+}
+
 async function statusText(ctx: Context): Promise<string> {
 	const config = ctx.settings.get();
 	const session = ctx.sessions.active();
@@ -364,6 +375,7 @@ async function statusText(ctx: Context): Promise<string> {
 		`- Model: ${ctx.model.describe(config.model)}`,
 		`- Mode: ${config.mode} · tool approval: ${config.approval} · dangerous commands: ${config.dangerousCommands} · approval response: ${config.approvalResponse} · network: ${config.network ? 'on' : 'off'}`,
 		`- Host: ${remote ? `remote (${remote})` : 'local'} · ${sandboxStatus(config.sandboxMode, sandbox)}`,
+		`- Local model host: ${bridgeLabel(ctx)}`,
 		`- Workspace: ${config.workingDirectory || '(none)'}`,
 		`- Tools available now: ${visible.length}`,
 		`- Today: ${formatUsage(ctx.usage.today())}`,

@@ -42,6 +42,11 @@ export const MAX_SUBAGENT_CONCURRENCY = 32;
 export const ORCHESTRATION_MODES = ['model', 'auto'] as const;
 export type OrchestrationMode = (typeof ORCHESTRATION_MODES)[number];
 export const DEFAULT_ORCHESTRATION_MODE: OrchestrationMode = 'model';
+
+/** Where model HTTP traffic runs when a local companion is available. */
+export const MODEL_HOST_MODES = ['auto', 'direct', 'local'] as const;
+export type ModelHostMode = (typeof MODEL_HOST_MODES)[number];
+export const DEFAULT_MODEL_HOST_MODE: ModelHostMode = 'auto';
 export const DEFAULT_BACKGROUND_NOTIFICATIONS = true;
 
 /**
@@ -541,6 +546,8 @@ export interface Config {
 	/** Whether a settled background task may wake a new root turn. */
 	backgroundNotifications: boolean;
 	model: string;
+	/** `auto` uses the local model host in remote windows when available; `direct` preserves the old path. */
+	modelHost: ModelHostMode;
 	/** The effective providers after the user and workspace layers are folded. */
 	providers: ProviderMap;
 	/** Per-purpose model overrides; absent falls back to the chat's own model. */
@@ -902,6 +909,7 @@ export class Settings extends Service {
 			orchestrationMode: oneOf('orchestrationMode', ORCHESTRATION_MODES, DEFAULT_ORCHESTRATION_MODE),
 			backgroundNotifications: flag('backgroundNotifications', DEFAULT_BACKGROUND_NOTIFICATIONS),
 			model: typeof raw.model === 'string' ? raw.model : 'auto',
+			modelHost: oneOf('modelHost', MODEL_HOST_MODES, DEFAULT_MODEL_HOST_MODE),
 			// A settings file is untrusted input; bad entries drop out. No provider is implicit:
 			// two empty layers mean there is nothing to run until the user adds one.
 			providers: effectiveProviders,

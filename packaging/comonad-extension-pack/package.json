@@ -1,0 +1,20 @@
+{
+	"name": "comonad-extension-pack",
+	"displayName": "Comonad Extension Pack",
+	"description": "Install the Comonad workspace extension and its local model host together.",
+	"version": "0.6.3",
+	"publisher": "zeroDtree",
+	"license": "AGPL-3.0-only",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/zeroDtree/comonad-vscode-extension.git"
+	},
+	"engines": {
+		"vscode": "^1.137.0"
+	},
+	"categories": ["AI", "Other"],
+	"extensionPack": [
+		"zeroDtree.comonad",
+		"zeroDtree.comonad-local"
+	]
+}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const esbuild = require("esbuild");
-const { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } = require("node:fs");
+const { dirname, join, resolve } = require("node:path");
+const repoRoot = resolve(__dirname, '..', '..');
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -16,11 +17,12 @@ const plugin = process.argv.includes('--plugin');
  */
 function pluginPackages() {
 	const found = [];
-	for (const entry of readdirSync('packages', { withFileTypes: true })) {
+	const packagesDir = join(repoRoot, 'packages');
+	for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
 		if (!entry.isDirectory()) {
 			continue;
 		}
-		const dir = join('packages', entry.name);
+		const dir = join(packagesDir, entry.name);
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 			if (manifest.comonad && manifest.comonad.plugin) {
@@ -40,6 +42,114 @@ function pluginPackages() {
 }
 
 /** A browser bundle a plugin declares (its webview half), and the files it copies from the repo. */
+/**
+ * A VSIX is an isolated folder, so the plugin packages that ship beside the extension must be
+ * copied below its own `packages/` directory. Runtime installation reads from
+ * `extensionUri/packages`.
+ */
+function syncBundledPlugins() {
+	const targetRoot = join(__dirname, 'packages');
+	rmSync(targetRoot, { recursive: true, force: true });
+	mkdirSync(targetRoot, { recursive: true });
+	for (const target of pluginPackages()) {
+		const destination = join(targetRoot, target.name);
+		mkdirSync(destination, { recursive: true });
+		copyFileSync(join(target.dir, 'package.json'), join(destination, 'package.json'));
+		if (existsSync(join(target.dir, 'dist'))) {
+			cpSync(join(target.dir, 'dist'), join(destination, 'dist'), { recursive: true });
+		}
+		if (existsSync(join(target.dir, 'resources'))) {
+			cpSync(join(target.dir, 'resources'), join(destination, 'resources'), { recursive: true });
+		}
+		if (existsSync(join(target.dir, 'src'))) {
+			cpSync(join(target.dir, 'src'), join(destination, 'src'), { recursive: true });
+		}
+	}
+	// The boundary tests inspect the publishable model package from the extension folder,
+	// exactly as they did before the monorepo move. It is not loaded from there at runtime.
+	const modelSource = join(repoRoot, 'packages', 'comonad-model');
+	const modelDestination = join(targetRoot, 'comonad-model');
+	mkdirSync(modelDestination, { recursive: true });
+	copyFileSync(join(modelSource, 'package.json'), join(modelDestination, 'package.json'));
+	if (existsSync(join(modelSource, 'src'))) {
+		cpSync(join(modelSource, 'src'), join(modelDestination, 'src'), { recursive: true });
+	}
+}
+
+/**
+ * The packages above are left `external` in the bundle (see `common.external`), so `dist/extension.js`
+ * `require`s them from `node_modules` at run time instead of folding them in — the tokenizers carry
+ * megabytes of rank tables and an inlined wasm blob that would otherwise be parsed at every activation.
+ *
+ * The catch: a VSIX is an isolated folder, so those packages must ship *inside it*, and vsce refuses
+ * to include anything under a package-root `node_modules/**` (that is where pnpm hoists the repo's
+ * dependencies). The copy target is therefore `dist/node_modules`: Node resolves `require()` from
+ * `dist/extension.js` by looking there first, and vsce's root-anchored `node_modules/**` ignore does
+ * not match a nested `dist/node_modules`. (The previous layout copied into the extension's own
+ * `node_modules`, which vsce silently dropped — so the first `require('@agnai/web-tokenizers')` at load
+ * threw and the extension never activated, chat included.)
+ */
+const RUNTIME_DEPS = ['@agnai/web-tokenizers', 'gpt-tokenizer'];
+
+/** The directory a package resolved from the extension (or the repo root) actually lives in. */
+function resolvePackageDir(name) {
+	// The repo root first: under the monorepo the extension's real package lives there (hoisted by
+	// pnpm, or a plain install). The `dist/node_modules` copy target is never a resolution source
+	// (the root and extension dirs are), so a re-run cannot resolve to its own output.
+	const searchPaths = [repoRoot, __dirname];
+	// Prefer the exported `./package.json`: it points straight at the package root. Walking up from
+	// the entry instead would land on a nested manifest — gpt-tokenizer repeats `"name"` in both
+	// `cjs/package.json` and `esm/package.json`, so the first `package.json` above `cjs/main.js` is
+	// `cjs/`, not the package root.
+	try {
+		return dirname(require.resolve(`${name}/package.json`, { paths: searchPaths }));
+	} catch {
+		// Not exported (e.g. @agnai/web-tokenizers): walk up from the main entry to the nearest
+		// package.json whose `name` is the package we want.
+		const entry = require.resolve(name, { paths: searchPaths });
+		let dir = dirname(entry);
+		while (dir !== dirname(dir)) {
+			const manifest = join(dir, 'package.json');
+			if (existsSync(manifest)) {
+				try {
+					if (JSON.parse(readFileSync(manifest, 'utf8')).name === name) {
+						return dir;
+					}
+				} catch {
+					// Not a parseable manifest; keep walking up.
+				}
+			}
+			dir = dirname(dir);
+		}
+	}
+	throw new Error(`cannot locate the ${name} package to ship with the extension`);
+}
+
+/**
+ * Copies every external runtime dependency into `dist/node_modules`, beside the bundle that requires
+ * them. `dereference: true` because pnpm stores the real files behind a symlink into `.pnpm`, and a
+ * copied symlink would point outside the VSIX.
+ */
+function syncRuntimeDeps() {
+	const targetRoot = join(__dirname, 'dist', 'node_modules');
+	for (const name of RUNTIME_DEPS) {
+		const source = resolvePackageDir(name);
+		const destination = join(targetRoot, name);
+		// Guard against a source that resolves to the copy target itself (never expected, but a
+		// directory copied into itself throws).
+		try {
+			if (realpathSync(source) === realpathSync(destination)) {
+				continue;
+			}
+		} catch {
+			// Destination does not exist yet: fall through and copy.
+		}
+		rmSync(destination, { recursive: true, force: true });
+		mkdirSync(dirname(destination), { recursive: true });
+		cpSync(source, destination, { recursive: true, force: true, dereference: true });
+	}
+}
+
 async function buildPluginAssets(target) {
 	const webview = target.manifest.comonad?.webview;
 	if (webview) {
@@ -64,7 +174,7 @@ async function buildPluginAssets(target) {
 		}
 	}
 	for (const item of target.manifest.comonad?.copy ?? []) {
-		const from = existsSync(join(__dirname, item.from)) ? join(__dirname, item.from) : join(target.dir, item.from);
+		const from = existsSync(join(repoRoot, item.from)) ? join(repoRoot, item.from) : join(target.dir, item.from);
 		const to = join(target.dir, item.to);
 		if (!existsSync(from)) {
 			throw new Error(`[${target.name}] missing asset ${item.from} — run npm install first`);
@@ -158,6 +268,7 @@ async function main() {
 			}
 			await buildPluginAssets(target);
 		}
+		syncBundledPlugins();
 		return;
 	}
 
@@ -186,6 +297,8 @@ async function main() {
 						'extension.test': 'src/test/extension.test.ts',
 						'broker.test': 'src/test/broker.test.ts',
 						'activation.test': 'src/test/activation.test.ts',
+						'local-extension.test': 'src/test/local-extension.test.ts',
+						'local-bridge.test': 'src/test/local-bridge.test.ts',
 						'agent-output.test': 'src/test/agent-output.test.ts',
 						'authorization.test': 'src/test/authorization.test.ts',
 						'cancellation.test': 'src/test/cancellation.test.ts',
@@ -210,18 +323,18 @@ async function main() {
 						'skills.test': 'src/test/skills.test.ts',
 						'catalog-skills.test': 'src/test/catalog-skills.test.ts',
 						'skills-tool.test': 'src/test/skills-tool.test.ts',
-						'model-errors.test': 'packages/comonad-model/tests/errors.test.ts',
-						'model-sse.test': 'packages/comonad-model/tests/sse.test.ts',
-						'model-merge.test': 'packages/comonad-model/tests/merge.test.ts',
-						'model-pricing.test': 'packages/comonad-model/tests/pricing.test.ts',
-						'model-runtime.test': 'packages/comonad-model/tests/runtime.test.ts',
-						'model-replay.test': 'packages/comonad-model/tests/replay.test.ts',
-						'model-boundary.test': 'packages/comonad-model/tests/boundary.test.ts',
-						'model-conformance-openai-chat.test': 'packages/comonad-model/tests/conformance/openai-chat.test.ts',
-						'model-providers.test': 'packages/comonad-model/tests/providers.test.ts',
-						'model-conformance-anthropic.test': 'packages/comonad-model/tests/conformance/anthropic-messages.test.ts',
-						'model-conformance-gemini.test': 'packages/comonad-model/tests/conformance/gemini.test.ts',
-						'model-conformance-matrix.test': 'packages/comonad-model/tests/conformance/cross-protocol.test.ts',
+						'model-errors.test': '../comonad-model/tests/errors.test.ts',
+						'model-sse.test': '../comonad-model/tests/sse.test.ts',
+						'model-merge.test': '../comonad-model/tests/merge.test.ts',
+						'model-pricing.test': '../comonad-model/tests/pricing.test.ts',
+						'model-runtime.test': '../comonad-model/tests/runtime.test.ts',
+						'model-replay.test': '../comonad-model/tests/replay.test.ts',
+						'model-boundary.test': '../comonad-model/tests/boundary.test.ts',
+						'model-conformance-openai-chat.test': '../comonad-model/tests/conformance/openai-chat.test.ts',
+						'model-providers.test': '../comonad-model/tests/providers.test.ts',
+						'model-conformance-anthropic.test': '../comonad-model/tests/conformance/anthropic-messages.test.ts',
+						'model-conformance-gemini.test': '../comonad-model/tests/conformance/gemini.test.ts',
+						'model-conformance-matrix.test': '../comonad-model/tests/conformance/cross-protocol.test.ts',
 					},
 					outdir: 'out/test',
 					sourcemap: true,
@@ -241,6 +354,8 @@ async function main() {
 		await ctx.rebuild();
 		await ctx.dispose();
 	}
+	syncBundledPlugins();
+	syncRuntimeDeps();
 }
 
 main().catch(e => {

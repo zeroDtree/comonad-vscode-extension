@@ -23,6 +23,24 @@ export async function resolveProvider(
 	const wire = mergeWire(protocol, definition, entry);
 	// The entry's `keyEnv` replaces the definition's list wholesale when present.
 	const envNames = keyEnvNames(entry.keyEnv ?? definition.keyEnv);
+	const preferEnv = entry.keySource === 'env';
+	if (keys.delegated) {
+		const stored = Boolean(await keys.hasStored?.(wire.baseURL, entry.id, entry.origin));
+		const env = Boolean(await keys.hasEnv?.(envNames));
+		const present = preferEnv ? env || stored : stored || env;
+		return {
+			...wire,
+			providerId: entry.id,
+			definitionId: definition.id,
+			protocolId: protocol.id,
+			chatURL: resolveSameOrigin(wire.baseURL, wire.chatPath),
+			modelsURL: resolveSameOrigin(wire.baseURL, wire.modelsPath),
+			keySource: present ? 'delegated' : 'none',
+			keyEnvNames: envNames,
+			origin: entry.origin ?? 'user',
+			keyPreference: entry.keySource ?? 'keychain',
+		};
+	}
 	const stored = (await keys.keyFor(wire.baseURL, entry.id, entry.origin))?.trim() || undefined;
 	let env: string | undefined;
 	for (const name of envNames) {
@@ -34,7 +52,6 @@ export async function resolveProvider(
 	}
 	// The entry's `keySource` decides which credential wins when both exist; the other one
 	// stays as the fallback so a preference never leaves the provider without a key.
-	const preferEnv = entry.keySource === 'env';
 	const key = preferEnv ? env ?? stored : stored ?? env;
 	const keySource: ResolvedProvider['keySource'] = key ? (preferEnv ? (env ? 'env' : 'stored') : stored ? 'stored' : 'env') : 'none';
 	return {
@@ -47,5 +64,7 @@ export async function resolveProvider(
 		key,
 		keySource,
 		keyEnvNames: envNames,
+		origin: entry.origin ?? 'user',
+		keyPreference: entry.keySource ?? 'keychain',
 	};
 }

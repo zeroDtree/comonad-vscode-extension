@@ -1,0 +1,28 @@
+.vscode/**
+.vscode-test/**
+.comonad/**
+out/**
+# The runtime dependencies esbuild leaves external (see esbuild.js) are copied to `dist/node_modules`
+# by `syncRuntimeDeps()` — not this package's root `node_modules`, which is pnpm-hoisted and must never
+# leak into the VSIX. `node_modules/**` here is anchored at the package root, so it excludes this
+# folder but not `dist/node_modules`, which Node resolves for the packed `dist/extension.js`.
+node_modules/**
+src/**
+packages/*/src/**
+pkgs/**
+docs/**
+scripts/**
+.github/**
+.kilo/**
+.kilocode/**
+.codeartsdoer/**
+.security/**
+CONTRIBUTING.md
+.gitignore
+esbuild.js
+**/tsconfig.json
+**/eslint.config.mjs
+**/*.map
+**/*.ts
+**/.vscode-test.*
+vscode-test.pair.mjs

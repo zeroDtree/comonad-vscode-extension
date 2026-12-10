@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from '@vscode/test-cli';
@@ -14,7 +14,8 @@ import { defineConfig } from '@vscode/test-cli';
  */
 
 const VERSION = '1.148.0';
-const repo = dirname(fileURLToPath(import.meta.url));
+const packageDir = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(packageDir, '..', '..');
 const shortBase = process.platform === 'darwin' ? '/private/tmp' : tmpdir();
 const scratch = process.env.COMONAD_SCRATCH?.trim();
 const runRoot = scratch || mkdtempSync(join(shortBase, 'comonad-test-'));

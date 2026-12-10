@@ -6,8 +6,23 @@
  */
 import type { ResolvedProvider } from '../config/schema';
 import { applyAuth } from '../transport/auth';
-import type { TransportRequest } from '../transport/transport';
+import type { DelegatedAuth, TransportRequest } from '../transport/transport';
 import type { InvocationContext } from '../types';
+
+/** Build the metadata a local transport needs without ever materialising a secret here. */
+function delegatedAuth(wire: ResolvedProvider): DelegatedAuth | undefined {
+	if (wire.keySource !== 'delegated') {
+		return undefined;
+	}
+	return {
+		providerId: wire.providerId,
+		baseURL: wire.baseURL,
+		origin: wire.origin ?? 'user',
+		keyEnv: wire.keyEnvNames,
+		keySource: wire.keyPreference ?? 'keychain',
+		auth: wire.auth,
+	};
+}
 
 /**
  * Builds a POST against the provider's chat URL: body hooks run first (they may rewrite the
@@ -27,7 +42,9 @@ export function chatRequest(
 	for (const hook of wire.headerHooks) {
 		hook(headers, ctx);
 	}
-	const authed = applyAuth({ url: url ?? wire.chatURL, headers }, wire.auth, wire.key ?? '');
+	const authed = wire.key
+		? applyAuth({ url: url ?? wire.chatURL, headers }, wire.auth, wire.key)
+		: { url: url ?? wire.chatURL, headers };
 	return {
 		url: authed.url,
 		method: 'POST',
@@ -35,6 +52,8 @@ export function chatRequest(
 		body: JSON.stringify(body),
 		signal: ctx.signal,
 		ctx,
+		...(delegatedAuth(wire) ? { delegatedAuth: delegatedAuth(wire) } : {}),
+		stream: true,
 	};
 }
 
@@ -51,5 +70,13 @@ export function modelsRequest(wire: ResolvedProvider, ctx: InvocationContext): T
 	const authed = wire.key
 		? applyAuth({ url: wire.modelsURL, headers }, wire.auth, wire.key)
 		: { url: wire.modelsURL, headers };
-	return { url: authed.url, method: 'GET', headers: authed.headers, signal: ctx.signal, ctx };
+	return {
+		url: authed.url,
+		method: 'GET',
+		headers: authed.headers,
+		signal: ctx.signal,
+		ctx,
+		...(delegatedAuth(wire) ? { delegatedAuth: delegatedAuth(wire) } : {}),
+		stream: false,
+	};
 }

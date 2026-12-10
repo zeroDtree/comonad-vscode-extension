@@ -1,6 +1,11 @@
 out
 dist
 node_modules
+packages/comonad/packages/
+packages/comonad/resources/*.js
+packages/comonad/resources/*.js.map
+packages/*/dist/
+packages/*/out/
 .vscode-test/
 docs/.vitepress/dist
 docs/.vitepress/cache

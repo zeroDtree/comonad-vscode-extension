@@ -1000,7 +1000,7 @@ export function settingsPanel(ctx: Context): void {
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
-settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
+settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog', 'localBridge'];
 
 export async function pickModel(
 	ctx: Context,
@@ -1306,21 +1306,31 @@ export async function configureModel(
 		keyEnv = answer.split(',').map((name) => name.trim()).filter(Boolean);
 	}
 
-	// --- key: always asked, so a stored one can be replaced ---
-	const stored = await ctx.model.storedKeyFor(base, scope);
-	const key = await vscode.window.showInputBox({
-		prompt: stored
-			? 'API key — this provider already has a saved key; leave empty to reuse it'
-			: keyEnv.length
-				? `API key — stored by VS Code; leave empty to read ${keyEnv.join(' or ')} from the ${remote ? 'remote ' : ''}environment`
-				: def.keyEnv
-					? `API key — stored by VS Code; leave empty to read ${def.keyEnv} from the ${remote ? 'remote ' : ''}environment`
-					: 'API key — stored by VS Code for this provider',
-		password: true,
-		ignoreFocusOut: true,
-	});
-	if (key === undefined) {
-		return;
+	// --- key: in a remote window the local host owns SecretStorage and prompts locally ---
+	const bridgeActive = ctx.localBridge.active;
+	let stored = false;
+	let storedKey = '';
+	let key = '';
+	if (bridgeActive) {
+		stored = (await ctx.model.promptStoreSecret(entryId, base, scope)).stored;
+	} else {
+		storedKey = await ctx.model.storedKeyFor(base, scope);
+		stored = Boolean(storedKey);
+		const answer = await vscode.window.showInputBox({
+			prompt: stored
+				? 'API key — this provider already has a saved key; leave empty to reuse it'
+				: keyEnv.length
+					? `API key — stored by VS Code; leave empty to read ${keyEnv.join(' or ')} from the ${remote ? 'remote ' : ''}environment`
+					: def.keyEnv
+						? `API key — stored by VS Code; leave empty to read ${def.keyEnv} from the ${remote ? 'remote ' : ''}environment`
+						: 'API key — stored by VS Code for this provider',
+			password: true,
+			ignoreFocusOut: true,
+		});
+		if (answer === undefined) {
+			return;
+		}
+		key = answer;
 	}
 
 	// --- probe, then pick the model ---
@@ -1332,7 +1342,7 @@ export async function configureModel(
 		base,
 		model: preset?.model || effectiveExisting?.model || 'placeholder',
 	};
-	const probe = await ctx.model.probeProvider(probeEntry, key || stored);
+	const probe = await ctx.model.probeProvider(probeEntry, bridgeActive ? undefined : key || storedKey || undefined);
 	if (probe.error) {
 		void vscode.window.showWarningMessage(`Comonad: could not list models from ${base}: ${probe.error}`);
 	}
@@ -1377,7 +1387,7 @@ export async function configureModel(
 	if (!def.keyEnv) {
 		entry.keyEnv = keyEnv.length ? (keyEnv.length === 1 ? keyEnv[0] : keyEnv) : null;
 	}
-	await saveProvider(ctx, entry, scope, key || (stored || undefined));
+	await saveProvider(ctx, entry, scope, bridgeActive ? undefined : key || storedKey || undefined);
 	const file = settingsDisplayPath(ctx.host.settingsPath(scope), homedir());
 	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model})${file ? ` in ${file}` : ''}.`);
 }

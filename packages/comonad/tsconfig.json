@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@comonad/model": ["../comonad-model/src/index.ts"],
+      "@comonad/model/*": ["../comonad-model/src/*"],
+      "@comonad/protocol": ["../protocol/src/index.ts"],
+      "@comonad/protocol/*": ["../protocol/src/*"],
+      "@comonad/*": ["./src/*"],
+      "comonad-plugin-math": ["../comonad-plugin-math/src/index.ts"],
+      "comonad-plugin-math/*": ["../comonad-plugin-math/src/*"],
+      "comonad-plugin-pdf": ["../comonad-plugin-pdf/src/index.ts"],
+      "comonad-plugin-pdf/*": ["../comonad-plugin-pdf/src/*"]
+    }
+  },
+  "include": ["src", "../comonad-plugin-math/src", "../comonad-plugin-pdf/src"],
+  "exclude": ["src/webview"]
+}

@@ -1,81 +1,64 @@
 #!/usr/bin/env bash
-# Rebuild Comonad and install the resulting VSIX into VS Code.
+# Rebuild the Comonad monorepo and install both VSIXs into VS Code.
 #
 # Usage:
 #   ./scripts/reinstall.sh              build, package and install
 #   ./scripts/reinstall.sh --build-only build and package, but do not install
 #
 # Environment:
-#   CODE_CMD=code-insiders   the VS Code CLI to install into (default: auto-detect
-#                            code, code-insiders or cursor)
-#   VSCE_VERSION=4.0.0       the @vscode/vsce version used to package
+#   CODE_CMD=code-insiders   the VS Code CLI to install into (default: auto-detect)
+#   VSCE_VERSION=4.1.1       the @vscode/vsce version used to package
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-usage() {
-	cat <<'EOF'
-Rebuild Comonad and install the resulting VSIX.
-
-Usage: scripts/reinstall.sh [--build-only]
-
-  --build-only   build and package, but do not install
-  -h, --help     show this help
-
-Environment:
-  CODE_CMD       VS Code CLI (default: code, code-insiders or cursor)
-  VSCE_VERSION   @vscode/vsce version (default: 4.0.0)
-EOF
-}
-
 BUILD_ONLY=0
 for arg in "$@"; do
 	case "$arg" in
 		--build-only) BUILD_ONLY=1 ;;
 		-h | --help)
-			usage
+			sed -n '1,18p' "$0"
 			exit 0
 			;;
 		*)
 			echo "Unknown argument: $arg" >&2
-			usage >&2
 			exit 2
 			;;
 	esac
 done
 
-command -v node >/dev/null 2>&1 || {
-	echo "node is required (Node 22 or newer)." >&2
-	exit 1
-}
-command -v npm >/dev/null 2>&1 || {
-	echo "npm is required." >&2
-	exit 1
-}
+command -v node >/dev/null 2>&1 || { echo "node is required (Node 22 or newer)." >&2; exit 1; }
+command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required." >&2; exit 1; }
 
 if [ ! -d node_modules ]; then
 	echo "→ Installing dependencies"
-	npm ci
+	pnpm install --ignore-scripts
 fi
 
-VERSION="$(node -p "require('./package.json').version")"
-VSIX="$ROOT/comonad-$VERSION.vsix"
-VSCE_VERSION="${VSCE_VERSION:-4.0.0}"
+VERSION="$(node -p "require('./packages/comonad/package.json').version")"
+LOCAL_VERSION="$(node -p "require('./packages/comonad-local/package.json').version")"
+VSCE_VERSION="${VSCE_VERSION:-4.1.1}"
+MAIN_VSIX="$ROOT/comonad-$VERSION.vsix"
+LOCAL_VSIX="$ROOT/comonad-local-$LOCAL_VERSION.vsix"
 
-echo "→ Building and packaging Comonad $VERSION"
-echo "  (vsce runs vscode:prepublish — typecheck, lint and the production bundle)"
-rm -f "$VSIX"
-npx --yes "@vscode/vsce@$VSCE_VERSION" package --out "$VSIX"
+echo "→ Building Comonad $VERSION and comonad-local $LOCAL_VERSION"
+pnpm -r --if-present build
 
-if [ ! -f "$VSIX" ]; then
-	echo "Packaging failed: $VSIX was not created." >&2
-	exit 1
-fi
+rm -f "$MAIN_VSIX" "$LOCAL_VSIX"
+(cd "$ROOT/packages/comonad" && pnpm dlx "@vscode/vsce@$VSCE_VERSION" package --no-dependencies --out "$MAIN_VSIX")
+(cd "$ROOT/packages/comonad-local" && pnpm dlx "@vscode/vsce@$VSCE_VERSION" package --no-dependencies --out "$LOCAL_VSIX")
+
+for file in "$MAIN_VSIX" "$LOCAL_VSIX"; do
+	if [ ! -f "$file" ]; then
+		echo "Packaging failed: $file was not created." >&2
+		exit 1
+	fi
+done
 
 if [ "$BUILD_ONLY" = 1 ]; then
-	echo "→ Built $VSIX (not installed)"
+	echo "→ Built $MAIN_VSIX and $LOCAL_VSIX (not installed)"
 	exit 0
 fi
 
@@ -90,17 +73,16 @@ else
 		fi
 	done
 fi
-
 if [ -z "$CODE" ]; then
 	echo "No VS Code CLI found. Set CODE_CMD=code (or code-insiders, cursor)." >&2
 	exit 1
 fi
 
-echo "→ Installing into $CODE"
-"$CODE" --install-extension "$VSIX" --force
+echo "→ Installing both VSIXs into $CODE (local machine)"
+"$CODE" --install-extension "$MAIN_VSIX" --force
+"$CODE" --install-extension "$LOCAL_VSIX" --force
 
 echo "→ Installed:"
-"$CODE" --list-extensions --show-versions | grep -i '^comonad\.' || true
-
+"$CODE" --list-extensions --show-versions | grep -iE '^zerodtree\.comonad(-local)?@' || true
 echo
-echo "Reload VS Code (Developer: Reload Window) to load the new build."
+echo "Reload VS Code (Developer: Reload Window). For a remote window, install the VSIXs through the Remote Extensions view so each half lands on its correct host."
