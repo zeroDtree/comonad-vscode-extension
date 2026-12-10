@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.2] — 2026-12-10
+
+Build comonad-local before packaging the VSIX
+
 ## [0.7.1] — 2026-12-10
 
 - refactor: streamline test and package commands across documentation and scripts
