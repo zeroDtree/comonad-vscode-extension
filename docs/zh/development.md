@@ -96,17 +96,17 @@ pnpm version:bump patch --notes "Add the new tool; fix the parser"
 pnpm release:publish
 ```
 
-`version:bump` 更新 `packages/comonad/package.json`、根 package 和 extension pack，同步 README/docs
-中的版本化 VSIX 名称，更新 `CHANGELOG.md`，并提交 `release: x.y.z`。它不 build、不 tag、不 push。
+`version:bump` 更新 `packages/comonad/package.json`、`packages/comonad-local/package.json`、根 package
+和 extension pack，同步 README/docs 中的版本化 VSIX 名称，更新 `CHANGELOG.md`，并提交
+`release: x.y.z`。它要求这四个版本事先一致，并把它们一起推进，因此 workspace 扩展和它的本地宿主
+永远同版本。它不 build、不 tag、不 push。
 
-`release:publish` 读取当前版本，校验三个版本字段和版本化安装片段，运行 `pnpm package`，创建
+`release:publish` 读取当前版本，校验四个版本字段和版本化安装片段，运行 `pnpm package`，创建
 `vx.y.z`，推送分支和 tag，并等待发布 workflow。workflow 失败后直接重跑它；不要再次 bump 版本。
 
-`comonad-local` 有独立版本。需要同批发布时一起 bump：
-
-```sh
-pnpm version:bump minor --local patch
-```
+版本字符串只用于展示：两个扩展通过 RPC protocol 整数互通，较新的 workspace 扩展可以与较旧的本地
+宿主配合。不要手改单个扩展的版本——两个 manifest 会不一致，`version:bump`、`release:publish` 和
+`reinstall` 都会拒绝运行。
 
 ## 文档
 

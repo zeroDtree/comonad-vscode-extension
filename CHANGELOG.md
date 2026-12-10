@@ -89,6 +89,10 @@ skill system
   lines, 3–40) sets how much of a long prompt a bubble shows before **Show more**; a Build turn, which
   inlines the plan, folds to that height instead of a fixed 18. The setting also decides when the
   toggle appears, and an open prompt stays open when it changes. The bubble's width is unchanged.
+- **The two extensions share one version.** `comonad-local` moves from its own `0.1.0` line onto the
+  workspace extension's version; `version:bump` moves both (with the monorepo root and the extension
+  pack), and the publish script, the tag check and `reinstall` refuse a mismatched local version. The
+  RPC protocol integer, not the version string, still decides compatibility.
 
 ### Added
 

@@ -3076,6 +3076,21 @@ suite('Comonad domain', () => {
 		assert.strictEqual(manifest.capabilities?.untrustedWorkspaces?.supported, 'limited', 'project plugins and hooks need trust');
 	});
 
+	test('the workspace extension and its local host share one version', () => {
+		// `out/test` → packages/comonad → packages → the monorepo root.
+		const repo = join(__dirname, '..', '..', '..', '..');
+		const versionOf = (path: string): string =>
+			(JSON.parse(readFileSync(join(repo, path), 'utf8')) as { version: string }).version;
+		const version = versionOf('packages/comonad/package.json');
+		assert.strictEqual(versionOf('packages/comonad-local/package.json'), version, 'both extensions ship one version');
+		assert.strictEqual(versionOf('package.json'), version, 'the monorepo root follows');
+		assert.strictEqual(versionOf('packaging/comonad-extension-pack/package.json'), version, 'the extension pack follows');
+		const bump = readFileSync(join(repo, 'scripts', 'bump-version.sh'), 'utf8');
+		assert.ok(bump.includes('bump("packages/comonad-local/package.json"'), 'the release bump moves both extensions');
+		const publish = readFileSync(join(repo, 'scripts', 'auto_publish.sh'), 'utf8');
+		assert.ok(publish.includes('packages/comonad-local/package.json'), 'publishing validates the local manifest');
+	});
+
 	test('the manifest contributes the file review custom editor, not a webview panel', () => {
 		const manifest = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')) as {
 			activationEvents?: string[];

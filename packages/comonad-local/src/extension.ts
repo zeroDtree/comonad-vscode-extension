@@ -19,7 +19,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const host = new LocalModelHost(localSettings, localKeys);
 	server = new RpcServer({
 		host,
-		localVersion: String(context.extension?.packageJSON?.version ?? '0.1.0'),
+		localVersion: String(context.extension?.packageJSON?.version ?? '0.0.0'),
 	});
 	context.subscriptions.push(
 		vscode.commands.registerCommand('comonad.local.rpc', (request: unknown) => server!.handle(request)),

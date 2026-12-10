@@ -12,7 +12,6 @@ cd "$ROOT"
 BRANCH="main"
 TARGET=""
 NOTES=""
-LOCAL_TARGET=""
 ASSUME_YES=0
 DRY_RUN=0
 NO_CHANGELOG=0
@@ -27,7 +26,7 @@ Usage:
 
 What it does:
   1. checks the branch is clean and not behind origin
-  2. bumps packages/comonad/package.json, the root package and the extension pack
+  2. bumps packages/comonad/package.json, packages/comonad-local/package.json, the root package and the extension pack
   3. syncs the versioned VSIX name in README.md and the docs landing pages
   4. prepends a CHANGELOG.md section
   5. commits "release: x.y.z"
@@ -41,13 +40,11 @@ Options:
       --no-changelog do not edit CHANGELOG.md
       --no-commit    write the files but do not commit
       --branch NAME  release branch (default: main)
-      --local TARGET also bump comonad-local (patch|minor|major|x.y.z)
   -h, --help         show this help
 
 Examples:
   scripts/bump-version.sh patch --dry-run
   scripts/bump-version.sh minor --notes "Add the new tool; fix the parser" --yes
-  scripts/bump-version.sh minor --local patch
 
 Requires git, node and pnpm.
 EOF
@@ -71,11 +68,6 @@ while [ $# -gt 0 ]; do
 		--branch)
 			[ $# -ge 2 ] || die "--branch needs a value"
 			BRANCH="$2"
-			shift
-			;;
-		--local)
-			[ $# -ge 2 ] || die "--local needs a value"
-			LOCAL_TARGET="$2"
 			shift
 			;;
 		-h | --help)
@@ -120,11 +112,14 @@ json_version() {
 OLD_VERSION="$(json_version packages/comonad/package.json)"
 ROOT_VERSION="$(json_version package.json)"
 PACK_VERSION="$(json_version packaging/comonad-extension-pack/package.json)"
+LOCAL_VERSION="$(json_version packages/comonad-local/package.json)"
 
 [ "$ROOT_VERSION" = "$OLD_VERSION" ] || \
 	die "package.json is $ROOT_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
 [ "$PACK_VERSION" = "$OLD_VERSION" ] || \
 	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
+[ "$LOCAL_VERSION" = "$OLD_VERSION" ] || \
+	die "packages/comonad-local/package.json is $LOCAL_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
 
 bump_semver() {
 	node -e '
@@ -156,24 +151,6 @@ case "$TARGET" in
 esac
 version_gt "$NEW_VERSION" "$OLD_VERSION" || die "$NEW_VERSION must be greater than $OLD_VERSION"
 
-LOCAL_OLD_VERSION=""
-LOCAL_NEW_VERSION=""
-if [ -n "$LOCAL_TARGET" ]; then
-	LOCAL_OLD_VERSION="$(json_version packages/comonad-local/package.json)"
-	case "$LOCAL_TARGET" in
-		patch | minor | major)
-			LOCAL_NEW_VERSION="$(bump_semver "$LOCAL_TARGET" "$LOCAL_OLD_VERSION")"
-			;;
-		*)
-			LOCAL_NEW_VERSION="${LOCAL_TARGET#v}"
-			node -e 'if (/^\d+\.\d+\.\d+$/.test(process.argv[1]) === false) process.exit(1)' "$LOCAL_NEW_VERSION" || \
-				die "--local must be patch, minor, major or x.y.z"
-			;;
-	esac
-	version_gt "$LOCAL_NEW_VERSION" "$LOCAL_OLD_VERSION" || \
-		die "local version $LOCAL_NEW_VERSION must be greater than $LOCAL_OLD_VERSION"
-fi
-
 TAG="v$NEW_VERSION"
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 	die "tag $TAG already exists"
@@ -193,11 +170,7 @@ else
 fi
 [ -n "$RELEASE_NOTES" ] || RELEASE_NOTES="- Maintenance release."
 
-if [ -n "$LOCAL_NEW_VERSION" ]; then
-	LOCAL_LINE="  local:       $LOCAL_OLD_VERSION -> $LOCAL_NEW_VERSION"
-else
-	LOCAL_LINE="  local:       unchanged"
-fi
+LOCAL_LINE="  local:       $OLD_VERSION -> $NEW_VERSION"
 
 cat <<EOF
 
@@ -232,7 +205,6 @@ fi
 
 info "Bumping $OLD_VERSION -> $NEW_VERSION"
 OLD_VERSION="$OLD_VERSION" NEW_VERSION="$NEW_VERSION" \
-LOCAL_OLD_VERSION="$LOCAL_OLD_VERSION" LOCAL_NEW_VERSION="$LOCAL_NEW_VERSION" \
 node <<'NODE'
 const fs = require("fs");
 
@@ -245,23 +217,17 @@ function bump(file, expected, nextVersion) {
 }
 
 bump("packages/comonad/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
+bump("packages/comonad-local/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
 bump("package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
 bump("packaging/comonad-extension-pack/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-if (process.env.LOCAL_NEW_VERSION) {
-	bump("packages/comonad-local/package.json", process.env.LOCAL_OLD_VERSION, process.env.LOCAL_NEW_VERSION);
-}
 
 const main = JSON.parse(fs.readFileSync("packages/comonad/package.json", "utf8"));
+const local = JSON.parse(fs.readFileSync("packages/comonad-local/package.json", "utf8"));
 const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const pack = JSON.parse(fs.readFileSync("packaging/comonad-extension-pack/package.json", "utf8"));
-if (main.version !== process.env.NEW_VERSION || root.version !== process.env.NEW_VERSION || pack.version !== process.env.NEW_VERSION) {
+if (main.version !== process.env.NEW_VERSION || local.version !== process.env.NEW_VERSION ||
+	root.version !== process.env.NEW_VERSION || pack.version !== process.env.NEW_VERSION) {
 	throw new Error("version validation failed");
-}
-if (process.env.LOCAL_NEW_VERSION) {
-	const local = JSON.parse(fs.readFileSync("packages/comonad-local/package.json", "utf8"));
-	if (local.version !== process.env.LOCAL_NEW_VERSION) {
-		throw new Error("local version validation failed");
-	}
 }
 NODE
 
@@ -303,6 +269,7 @@ git diff --check || die "diff has whitespace errors"
 
 FILES=(
 	packages/comonad/package.json
+	packages/comonad-local/package.json
 	package.json
 	packaging/comonad-extension-pack/package.json
 	README.md
@@ -310,7 +277,6 @@ FILES=(
 	docs/zh/index.md
 )
 [ "$NO_CHANGELOG" = 1 ] || FILES+=(CHANGELOG.md)
-[ -z "$LOCAL_NEW_VERSION" ] || FILES+=(packages/comonad-local/package.json)
 
 if [ "$NO_COMMIT" = 1 ]; then
 	info "Version files written (not committed)"

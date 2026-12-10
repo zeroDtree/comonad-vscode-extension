@@ -39,6 +39,10 @@ fi
 
 VERSION="$(node -p "require('./packages/comonad/package.json').version")"
 LOCAL_VERSION="$(node -p "require('./packages/comonad-local/package.json').version")"
+[ "$LOCAL_VERSION" = "$VERSION" ] || {
+	echo "comonad-local is $LOCAL_VERSION but comonad is $VERSION; align them before packaging." >&2
+	exit 1
+}
 VSCE_VERSION="${VSCE_VERSION:-4.1.1}"
 MAIN_VSIX="$ROOT/comonad-$VERSION.vsix"
 LOCAL_VSIX="$ROOT/comonad-local-$LOCAL_VERSION.vsix"

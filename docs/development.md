@@ -101,19 +101,20 @@ pnpm version:bump patch --notes "Add the new tool; fix the parser"
 pnpm release:publish
 ```
 
-`version:bump` updates `packages/comonad/package.json`, the root package and the extension pack,
-syncs the versioned VSIX name in README and the docs, updates `CHANGELOG.md`, and commits
-`release: x.y.z`. It does not build, tag or push.
+`version:bump` updates `packages/comonad/package.json`, `packages/comonad-local/package.json`, the
+root package and the extension pack, syncs the versioned VSIX name in README and the docs, updates
+`CHANGELOG.md`, and commits `release: x.y.z`. It refuses to run unless those four versions already
+match, and it moves all four together, so the workspace extension and its local host always ship the
+same version. It does not build, tag or push.
 
-`release:publish` reads the current version, checks the three version fields and the versioned
+`release:publish` reads the current version, checks the four version fields and the versioned
 install snippets, runs `pnpm package`, creates `vx.y.z`, pushes the branch and tag, and waits for
 the publish workflow. Re-run it after a failed workflow; do not bump the version again.
 
-`comonad-local` has its own version. Bump it with the main release when needed:
-
-```sh
-pnpm version:bump minor --local patch
-```
+The version string is informational: the extensions interoperate by the RPC protocol integer, so a
+newer workspace extension may talk to an older local host. Do not hand-edit one extension's version;
+that would leave the two manifests mismatched and `version:bump`, `release:publish` and `reinstall`
+would refuse to run.
 
 ## Documents
 

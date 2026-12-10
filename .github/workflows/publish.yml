@@ -58,11 +58,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          version="$(node -p "require('./packages/comonad/package.json').version")"
-          if [ "$tag" != "$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match packages/comonad/package.json version $version"
-            exit 1
-          fi
+          for file in packages/comonad/package.json packages/comonad-local/package.json packaging/comonad-extension-pack/package.json; do
+            version="$(node -p "require('./$file').version")"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::$file is $version but $GITHUB_REF_NAME does not match"
+              exit 1
+            fi
+          done
 
       - name: Check versioned install snippets
         run: node scripts/sync-vsix-version.mjs --check

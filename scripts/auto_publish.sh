@@ -30,7 +30,7 @@ commit.
 
 What it does:
   1. checks the branch is clean and not behind origin
-  2. validates packages/comonad, root and extension pack versions
+  2. validates packages/comonad, packages/comonad-local, root and extension pack versions
   3. validates the versioned VSIX install snippets and tag
   4. checks the Marketplace version
   5. runs the production build (typecheck + lint + esbuild)
@@ -102,11 +102,14 @@ git merge-base --is-ancestor "origin/$BRANCH" HEAD || \
 VERSION="$(node -p "require('./packages/comonad/package.json').version")"
 ROOT_VERSION="$(node -p "require('./package.json').version")"
 PACK_VERSION="$(node -p "require('./packaging/comonad-extension-pack/package.json').version")"
+LOCAL_VERSION="$(node -p "require('./packages/comonad-local/package.json').version")"
 
 [ "$ROOT_VERSION" = "$VERSION" ] || \
 	die "package.json is $ROOT_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
 [ "$PACK_VERSION" = "$VERSION" ] || \
 	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
+[ "$LOCAL_VERSION" = "$VERSION" ] || \
+	die "packages/comonad-local/package.json is $LOCAL_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
 
 node scripts/sync-vsix-version.mjs --check || \
 	die "versioned install snippets are out of sync; run scripts/bump-version.sh"
@@ -165,6 +168,7 @@ cat <<EOF
 Publish plan
   branch:      $BRANCH
   version:     $VERSION
+  local:       $LOCAL_VERSION
   tag:         $TAG
   marketplace: ${MARKETPLACE_LATEST:-unknown}
   build:       $([ "$SKIP_CHECKS" = 1 ] && echo "skipped" || echo "pnpm package")
