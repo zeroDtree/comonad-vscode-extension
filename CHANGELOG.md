@@ -4,6 +4,11 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.1] — 2026-12-10
+
+- refactor: streamline test and package commands across documentation and scripts
+- fix
+
 ## [0.7.0] — 2026-12-10
 
 - feat: separate release preparation and publishing processes with new scripts
