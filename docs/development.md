@@ -89,6 +89,30 @@ Each is built as its own bundle by `pnpm --filter comonad build:plugins` (part o
 extension build). A plugin imports the host's shared vocabulary by name (`@comonad/*`) and ships as
 one folder.
 
+## Releasing
+
+Version preparation and publishing are separate:
+
+```sh
+pnpm version:bump patch --notes "Add the new tool; fix the parser"
+# review the release commit
+pnpm release:publish
+```
+
+`version:bump` updates `packages/comonad/package.json`, the root package and the extension pack,
+syncs the versioned VSIX name in README and the docs, updates `CHANGELOG.md`, and commits
+`release: x.y.z`. It does not build, tag or push.
+
+`release:publish` reads the current version, checks the three version fields and the versioned
+install snippets, runs `pnpm package`, creates `vx.y.z`, pushes the branch and tag, and waits for
+the publish workflow. Re-run it after a failed workflow; do not bump the version again.
+
+`comonad-local` has its own version. Bump it with the main release when needed:
+
+```sh
+pnpm version:bump minor --local patch
+```
+
 ## Documents
 
 The docs site is VitePress. Run it locally:

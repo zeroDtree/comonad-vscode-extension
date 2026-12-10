@@ -16,6 +16,8 @@
     "package:extension-pack": "cd packaging/comonad-extension-pack && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix",
     "docs:dev": "pnpm --prefix docs run dev",
     "docs:build": "pnpm --prefix docs run build",
+    "version:bump": "bash scripts/bump-version.sh",
+    "release:publish": "bash scripts/auto_publish.sh",
     "reinstall": "bash scripts/reinstall.sh"
   },
   "devDependencies": {

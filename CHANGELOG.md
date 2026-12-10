@@ -48,6 +48,11 @@ skill system
   page shows local providers read-only and offers **Open Local Model Settings**.
 - **Model menus refresh automatically.** A local catalog ready/invalidated event refreshes the chat
   model menu and remote Settings; `local`/`remote` and `default` badges are shown.
+- **Release preparation and publishing are separate.** `scripts/bump-version.sh` updates the main,
+  root and extension-pack versions, syncs install snippets, updates `CHANGELOG.md`, and commits
+  `release: x.y.z`. `scripts/auto_publish.sh` is now publish-only: it validates the current version,
+  builds, tags, pushes, and watches the workflow. Both scripts use pnpm and understand the monorepo;
+  re-running publish after a failure no longer bumps the version again.
 
 ### Added
 
