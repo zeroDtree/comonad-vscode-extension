@@ -73,6 +73,10 @@ skill system
   `release: x.y.z`. `scripts/auto_publish.sh` is now publish-only: it validates the current version,
   builds, tags, pushes, and watches the workflow. Both scripts use pnpm and understand the monorepo;
   re-running publish after a failure no longer bumps the version again.
+- **Streaming events stay in the chat that owns the turn.** A new or switched chat no longer paints
+  another chat's late text, tool cards, attachments or notices. The host tags stream messages with
+  their session id and filters non-active turns; the webview ignores foreign session messages before
+  its tool-result fallback can turn raw output into a notice.
 
 ### Added
 

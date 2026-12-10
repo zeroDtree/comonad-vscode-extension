@@ -4581,6 +4581,9 @@
 	}
 
 	function toolStart(message) {
+		if (foreignSession(message)) {
+			return;
+		}
 		if (!live) {
 			requestResync();
 			return;
@@ -4671,6 +4674,9 @@
 	}
 
 	function toolResult(message) {
+		if (foreignSession(message)) {
+			return;
+		}
 		const step = toolCards.get(message.id);
 		if (!step) {
 			// The card is gone (a redraw the guest never caught up with): the transcript has it,
@@ -5848,6 +5854,19 @@
 
 	/* ------------------------------------------------------------------ inbound messages */
 
+	/**
+	 * A stream message belongs to one chat. A turn keeps running after the reader switches chats,
+	 * so its late text, tools and notices must not be applied to the chat now on screen.
+	 */
+	function foreignSession(message) {
+		return Boolean(
+			message.sessionId &&
+			state &&
+			state.sessionId &&
+			message.sessionId !== state.sessionId
+		);
+	}
+
 	window.addEventListener('message', (event) => {
 		const message = event.data;
 		switch (message.type) {
@@ -5924,6 +5943,9 @@
 				exitDeleteMode();
 				break;
 			case 'turns':
+				if (foreignSession(message)) {
+					break;
+				}
 				if (message.prepend) {
 					prependTurns(message);
 				} else {
@@ -5948,6 +5970,9 @@
 				}
 				break;
 			case 'summary':
+				if (foreignSession(message)) {
+					break;
+				}
 				updateSummary(message.summary);
 				break;
 			case 'search':
@@ -5977,9 +6002,15 @@
 				break;
 			}
 			case 'command':
+				if (foreignSession(message)) {
+					break;
+				}
 				addCommand(message.text);
 				break;
 			case 'notice':
+				if (foreignSession(message)) {
+					break;
+				}
 				addNotice(message.text);
 				break;
 			case 'quiet-reply': {
@@ -6025,12 +6056,15 @@
 			}
 			case 'compaction':
 				// The card belongs to the turn that folded; another chat's late fold is ignored.
-				if (state && message.sessionId && message.sessionId !== state.sessionId) {
+				if (foreignSession(message)) {
 					break;
 				}
 				appendCompaction(message);
 				break;
 			case 'turn-start':
+				if (foreignSession(message)) {
+					break;
+				}
 				acceptPendingSend();
 				runningSession = message.sessionId || runningSession;
 				setRunning(true);
@@ -6040,6 +6074,9 @@
 				refusePendingSend(message);
 				break;
 			case 'turn-resume': {
+				if (foreignSession(message)) {
+					break;
+				}
 				runningSession = message.sessionId || runningSession;
 				setRunning(true);
 				// A resumed turn is the same turn: keep appending its steps to the last one.
@@ -6051,6 +6088,9 @@
 				break;
 			}
 			case 'text':
+				if (foreignSession(message)) {
+					break;
+				}
 				// A draft turn is being written into the composer, not into the transcript: the text
 				// grows at the end, and its end stays in view.
 				if (draft) {
@@ -6063,6 +6103,9 @@
 				}
 				break;
 			case 'draft':
+				if (foreignSession(message)) {
+					break;
+				}
 				// The finished impersonation (or a refused prompt) as one document, so nothing depends on
 				// how it streamed, with the caret where you edit it before sending. Its picks arrive as
 				// the spans that place them; a host without spans still gets pills located from the text.
@@ -6084,12 +6127,21 @@
 				composer.focus();
 				break;
 			case 'reasoning':
+				if (foreignSession(message)) {
+					break;
+				}
 				appendReasoning(message.text);
 				break;
 			case 'tool-start':
+				if (foreignSession(message)) {
+					break;
+				}
 				toolStart(message);
 				break;
 			case 'attachments':
+				if (foreignSession(message)) {
+					break;
+				}
 				if (live) {
 					live.turn.promptAttachments = Array.isArray(message.attachments) ? message.attachments : [];
 					// Images arrive with the resolved set, after the bubble exists: the thumbnail strip has
@@ -6109,9 +6161,15 @@
 				}
 				break;
 			case 'tool-result':
+				if (foreignSession(message)) {
+					break;
+				}
 				toolResult(message);
 				break;
 			case 'subagent-start': {
+				if (foreignSession(message)) {
+					break;
+				}
 				// The child exists while its call is still running: the live card gains its link now.
 				const step = toolCards.get(message.callId);
 				if (step) {
@@ -6179,7 +6237,12 @@
 				}
 				break;
 			case 'turn-end': {
-				// The panel may have switched chats mid-turn; only settle the live turn it belongs to.
+				// The panel may have switched chats mid-turn; only settle the turn it belongs to.
+				if (foreignSession(message)) {
+					setRunning(false);
+					runningSession = null;
+					break;
+				}
 				// A live turn drawn from a transcript older than this field has no chat id: it can only
 				// be the one this turn-end settles, so it must not be skipped.
 				const mine = !live || !message.sessionId || !live.turn.sessionId || message.sessionId === live.turn.sessionId;

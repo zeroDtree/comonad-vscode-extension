@@ -963,6 +963,42 @@ suite('Idle chat panel', () => {
 		assert.match(settled, /at: last\.at/, 'turn-end carries the settled transcript boundary');
 	});
 
+	test('streaming events stay in the chat that owns the turn', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+
+		// A new chat must not receive the tool output of a turn still running in another chat.
+		const token = panel.slice(panel.indexOf("ctx.on('agent/token'"), panel.indexOf("ctx.on('agent/reasoning'"));
+		assert.match(token, /postForSession\(ref\.sessionId, \{ type: 'text'/);
+		const reasoning = panel.slice(panel.indexOf("ctx.on('agent/reasoning'"), panel.indexOf("// A new turn may rewrite"));
+		assert.match(reasoning, /postForSession\(ref\.sessionId, \{ type: 'reasoning'/);
+		const toolStart = panel.slice(panel.indexOf("ctx.on('agent/tool-start'"), panel.indexOf("ctx.on('agent/tool-result'"));
+		assert.match(toolStart, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'tool-start'/);
+		const toolResult = panel.slice(panel.indexOf("ctx.on('agent/tool-result'"), panel.indexOf("ctx.on('agent/attachments'"));
+		assert.match(toolResult, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'tool-result'/);
+		assert.match(toolResult, /activeSession\(ref\.sessionId\)/);
+		const attachments = panel.slice(panel.indexOf("ctx.on('agent/attachments'"), panel.indexOf("ctx.on('agent/notice'"));
+		assert.match(attachments, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'attachments'/);
+		const notice = panel.slice(panel.indexOf("ctx.on('agent/notice'"), panel.indexOf("ctx.on('agent/estimate'"));
+		assert.match(notice, /postForSession\(ref\.sessionId, \{ type: 'notice'/);
+		const subagent = panel.slice(panel.indexOf("ctx.on('agent/subagent-start'"), panel.indexOf('// A turn this surface'));
+		assert.match(subagent, /postForSession\(ref\.sessionId, \{ type: 'subagent-start'/);
+		assert.match(panel, /type: 'summary', sessionId: session\.id/);
+
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		assert.match(guest, /function foreignSession\(message\)/);
+		assert.match(guest, /message\.sessionId !== state\.sessionId/);
+		const result = guest.slice(guest.indexOf('function toolResult(message)'), guest.indexOf('function endTurn(message)'));
+		assert.match(result, /if \(foreignSession\(message\)\) \{\s*return;/);
+		assert.ok(
+			result.indexOf('foreignSession(message)') < result.indexOf('addNotice(message.output'),
+			'a foreign tool result never becomes a notice in the new chat',
+		);
+		assert.match(guest, /case 'turn-start':[\s\S]*?if \(foreignSession\(message\)\)/);
+		assert.match(guest, /case 'turn-end':[\s\S]*?if \(foreignSession\(message\)\)/);
+		assert.match(guest, /case 'turns':[\s\S]*?if \(foreignSession\(message\)\)/);
+	});
+
 	test('a quiet reply is a card that outlives the redraws', () => {
 		const root = join(__dirname, '..', '..');
 		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');

@@ -338,6 +338,13 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
+	/** A stream message belongs to one chat; the guest ignores it if that chat is not on screen. */
+	const postForSession = (sessionId: string, message: Record<string, unknown>, only?: vscode.Webview): void => {
+		post({ ...message, sessionId }, only);
+	};
+
+	const activeSession = (sessionId: string): boolean => ctx.sessions.active()?.id === sessionId;
+
 	/**
 	 * Points at a question no attached chat can show. One notification per question: `notified`
 	 * survives reopening the panel and another detach. The setting gates only the notification;
@@ -1023,7 +1030,7 @@ export function chatPanel(ctx: Context): void {
 			} else if (running && summaryChanged) {
 				// Never wipe a live stream for a summary card. The guest moves covered turns and updates the
 				// card in place; the regular repaint after the turn settles the rest.
-				post({ type: 'summary', summary: summaryMeta(session) }, client);
+				post({ type: 'summary', sessionId: session.id, summary: summaryMeta(session) }, client);
 				published.set(client, { ...seen!, modelContextVersion: session.modelContext?.version });
 			}
 		}
@@ -1130,7 +1137,9 @@ export function chatPanel(ctx: Context): void {
 				closeQuietThought(trace);
 			}
 			streamed = true;
-			post({ type: 'text', text });
+			if (activeSession(ref.sessionId)) {
+				postForSession(ref.sessionId, { type: 'text', text });
+			}
 		}
 	});
 	ctx.on('agent/reasoning', (ref, text) => {
@@ -1144,7 +1153,9 @@ export function chatPanel(ctx: Context): void {
 				}
 				trace.open.step.text = `${trace.open.step.text ?? ''}${text}`;
 			}
-			post({ type: 'reasoning', text });
+			if (activeSession(ref.sessionId)) {
+				postForSession(ref.sessionId, { type: 'reasoning', text });
+			}
 		}
 	});
 	// A new turn may rewrite or revise the same plan: its preview is opened again, once per file.
@@ -1170,14 +1181,16 @@ export function chatPanel(ctx: Context): void {
 				trace.tools.set(call.id, { step, startedAt: Date.now() });
 			}
 			streamed = true;
-			post({
-				type: 'tool-start',
-				id: call.id,
-				name: call.name,
-				args: clip(call.arguments, 2_000),
-				command: shellCommand(call.name, call.arguments),
-				description: shellDescription(call.name, call.arguments),
-			});
+			if (activeSession(ref.sessionId)) {
+				postForSession(ref.sessionId, {
+					type: 'tool-start',
+					id: call.id,
+					name: call.name,
+					args: clip(call.arguments, 2_000),
+					command: shellCommand(call.name, call.arguments),
+					description: shellDescription(call.name, call.arguments),
+				});
+			}
 		}
 	});
 	ctx.on('agent/tool-result', (ref, call, output, images) => {
@@ -1194,7 +1207,15 @@ export function chatPanel(ctx: Context): void {
 		// Route by the turn's own session: a switch mid-turn must not target the chat now on screen.
 		const session = ctx.sessions.get(ref.sessionId);
 		const plan = isPlanWriterTool(call.name) ? planInfoOf(session, output) : undefined;
-		post({ type: 'tool-result', id: call.id, output: clip(output, 30_000), images: publicImages(images), plan });
+		if (activeSession(ref.sessionId)) {
+			postForSession(ref.sessionId, {
+				type: 'tool-result',
+				id: call.id,
+				output: clip(output, 30_000),
+				images: publicImages(images),
+				plan,
+			});
+		}
 		// The plan is written or edited; open its preview once per file and turn. The preview joins the
 		// rightmost editor column and refreshes itself when the plan is rewritten again.
 		if (plan && session) {
@@ -1206,21 +1227,24 @@ export function chatPanel(ctx: Context): void {
 		}
 	});
 	ctx.on('agent/attachments', (ref, attachments) => {
-		if (ref.surface === SURFACE) {
-			post({ type: 'attachments', attachments: ctx.attachments.publicAttachments(attachments) });
+		if (ref.surface === SURFACE && activeSession(ref.sessionId)) {
+			postForSession(ref.sessionId, {
+				type: 'attachments',
+				attachments: ctx.attachments.publicAttachments(attachments),
+			});
 		}
 	});
 	ctx.on('agent/notice', (ref, text, detail) => {
-		if (ref.surface !== SURFACE) {
+		if (ref.surface !== SURFACE || !activeSession(ref.sessionId)) {
 			return;
 		}
 		// A fold is not a loose line: the card belongs to the turn that folded, at the point it
 		// happened, and the guest applies it only to the chat it is showing.
 		if (detail?.kind === 'compaction') {
-			post({ type: 'compaction', sessionId: ref.sessionId, note: detail.note });
+			postForSession(ref.sessionId, { type: 'compaction', note: detail.note });
 			return;
 		}
-		post({ type: 'notice', text });
+		postForSession(ref.sessionId, { type: 'notice', text });
 	});
 	// A request is about to be sent and the chat has never been measured: paint its local estimate,
 	// marked `~`, so the context share is visible during the first reply. Status-only, like the
@@ -1252,8 +1276,8 @@ export function chatPanel(ctx: Context): void {
 	});
 	// The card gains its "Open session" link as soon as the child exists, while the call still runs.
 	ctx.on('agent/subagent-start', (ref, info) => {
-		if (ref.surface === SURFACE) {
-			post({ type: 'subagent-start', ...info });
+		if (ref.surface === SURFACE && activeSession(ref.sessionId)) {
+			postForSession(ref.sessionId, { type: 'subagent-start', ...info });
 		}
 	});
 	// A turn this surface did not stream still wrote the chat. A wake turn (a task update) runs with
@@ -1671,12 +1695,12 @@ export function chatPanel(ctx: Context): void {
 			const answers: string[] = [];
 			const flush = (): void => {
 				for (const answer of answers.splice(0)) {
-					post({ type: 'command', text: answer });
+					postForSession(turnSession ?? '', { type: 'command', text: answer });
 				}
 			};
 			const surface = {
 				markdown: (markdown: string) => answers.push(markdown),
-				progress: (markdown: string) => post({ type: 'notice', text: markdown }),
+				progress: (markdown: string) => postForSession(turnSession ?? '', { type: 'notice', text: markdown }),
 			};
 			const before = ctx.sessions.active()?.transcript.length ?? 0;
 			const beforeSummary = ctx.sessions.active()?.modelContext?.version;
@@ -1727,7 +1751,7 @@ export function chatPanel(ctx: Context): void {
 				}
 				flush();
 				if (handled.result && !streamed) {
-					post({ type: 'command', text: handled.result });
+					postForSession(turnSession ?? '', { type: 'command', text: handled.result });
 				}
 				if (attachments.length) {
 					post({ type: 'notice', text: 'Commands do not use attachments; the attachment(s) were not sent.' }, source);
@@ -1838,14 +1862,19 @@ export function chatPanel(ctx: Context): void {
 							: {}),
 					});
 				} else {
-					post(settled);
+					postForSession(settledSession?.id ?? turnSession ?? '', settled);
 				}
 			}
 			if (refused && (restoreText || references.length)) {
 				// A refused prompt keeps the text it was typed with, the picks it carries and the pills
 				// that place them, so sending again is one keystroke and not a second trip through the
 				// picker.
-				post({ type: 'draft', text: restoreText, references, referenceSpans: spans });
+				postForSession(settledSession?.id ?? turnSession ?? '', {
+					type: 'draft',
+					text: restoreText,
+					references,
+					referenceSpans: spans,
+				});
 			}
 			quietTrace = null;
 			refresh();
@@ -1955,11 +1984,11 @@ export function chatPanel(ctx: Context): void {
 						...(stored ? { id: stored.id, anchor: stored.anchor, steps: quietSteps?.map((step) => stepPayload(step, session)) } : {}),
 					});
 				} else {
-					post(settled);
+					postForSession(session.id, settled);
 				}
 			}
 			if (refused && trigger === 'quiet' && text) {
-				post({ type: 'draft', text });
+				postForSession(session.id, { type: 'draft', text });
 			}
 			quietTrace = null;
 			refresh();
@@ -2056,7 +2085,7 @@ export function chatPanel(ctx: Context): void {
 		}
 		const turn = turnsOf(session.transcript).find((item) => item.index === turnIndex);
 		if (!turn || turn.promptAt === undefined) {
-			post({ type: 'notice', text: 'That message is not a prompt that can be edited.' });
+			postForSession(session.id, { type: 'notice', text: 'That message is not a prompt that can be edited.' });
 			return;
 		}
 		// A prompt may be nothing but picks, and a locked (pre-upgrade) reference list keeps the
@@ -2071,7 +2100,7 @@ export function chatPanel(ctx: Context): void {
 		let promptSpans = spans;
 		const expansion = expandSkillMentions(ctx.catalog.skills, input, spans ?? []);
 		for (const notice of expansion.notices) {
-			post({ type: 'notice', text: notice });
+			postForSession(session.id, { type: 'notice', text: notice });
 		}
 		for (const { skill } of expansion.loads) {
 			ctx.audit.write(session.id, {
@@ -2164,10 +2193,10 @@ export function chatPanel(ctx: Context): void {
 				settled = result.stopped && !result.text ? null : deliver('normal', result.text);
 			} else if (result.text) {
 				// A hook or a stale index stopped the edit before anything was cut or redrawn.
-				post({ type: 'notice', text: result.text });
+				postForSession(session.id, { type: 'notice', text: result.text });
 				// The refused prompt goes back to the composer with the picks it was edited with.
 				if (input || references?.length) {
-					post({
+					postForSession(session.id, {
 						type: 'draft',
 						text: input,
 						...(references ? { references } : {}),
@@ -2187,7 +2216,7 @@ export function chatPanel(ctx: Context): void {
 				post({ type: 'turn-end', sessionId: session.id, stopped, ...settledTurn(edited) });
 				stopped = false;
 				if (settled) {
-					post(settled);
+					postForSession(session.id, settled);
 				}
 			}
 			refresh();
@@ -2305,7 +2334,7 @@ export function chatPanel(ctx: Context): void {
 			const result = await ctx.agent.resume(session.id, { surface: SURFACE, signal: turnController.signal });
 			stopped ||= result.stopped === true;
 			if (result.text.startsWith('Error:') || result.text.startsWith('Blocked by hook')) {
-				post({ type: 'notice', text: result.text });
+				postForSession(session.id, { type: 'notice', text: result.text });
 			}
 		} finally {
 			running = false;
