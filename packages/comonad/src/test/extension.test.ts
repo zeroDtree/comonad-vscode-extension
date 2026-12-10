@@ -11909,6 +11909,20 @@ suite('Images', () => {
 		assert.ok(css.includes('.ref-inline[data-ref-path]:hover'), 'and the same hover');
 	});
 
+	test('a transcript reference pill sits centred on the prompt text', () => {
+		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.css'), 'utf8');
+		assert.match(
+			css,
+			/\.ref-inline,\s*\.ref-inline\.in-composer\s*\{[^}]*vertical-align:\s*middle/,
+			'a clipped inline-block would otherwise be pinned to the text line by its bottom edge',
+		);
+		assert.match(
+			css,
+			/\.ref-inline,\s*\.ref-inline\.in-composer\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/,
+			'a long notation still clips with an ellipsis',
+		);
+	});
+
 	test('a long paste becomes a chip instead of composer text', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
