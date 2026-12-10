@@ -8,7 +8,7 @@ shows the VS Code window (`extensionKind: ui`) and owns local model providers.
 - Model HTTP/SSE: sent from this machine
 - Remote `comonad` calls it through `comonad.local.rpc` using `model.*` methods
 
-Use **Comonad Local: Open Model Settings** to add providers and **Set Model API
-Key** to store a key locally. The remote model menu shows these providers as
-`local/<provider>:<model>`; remote providers use `remote/<provider>` or their
-legacy unscoped id.
+Use **Comonad Local: Open Model Settings** to add, edit, probe and delete local
+providers in a form, and **Set Model API Key** to store a key locally. The remote
+model menu shows these providers as `local/<provider>:<model>`; remote providers
+use `remote/<provider>` or their legacy unscoped id.

@@ -27,6 +27,33 @@ test('local provider settings survive a round trip', async () => {
 	assert.equal(settings.entries()[0].base, 'http://127.0.0.1:3425/v1');
 });
 
+test('provider validation rejects bad URLs and keeps advanced fields', async () => {
+	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const settings = new LocalModelSettings(path);
+	await settings.load();
+	const bad = settings.validate({ id: 'Bad Id', base: 'file:///tmp/x' });
+	assert.ok(bad.errors.length >= 2);
+	const good = settings.validate({
+		id: 'custom',
+		provider: 'custom',
+		base: 'http://127.0.0.1:3425/v1',
+		model: 'qwen3',
+		protocol: 'openai-chat',
+		keyEnv: ['CUSTOM_KEY'],
+		headers: { 'x-test': 'yes' },
+		options: { reasoningEffort: 'high' },
+		fallback: ['local/deepseek'],
+		modelRules: { prefix: 'qwen' },
+	});
+	assert.deepEqual(good.errors, []);
+	assert.equal(good.entry.fallback[0], 'deepseek');
+	assert.equal(good.entry.headers['x-test'], 'yes');
+	await settings.saveOne(good.entry);
+	assert.equal(settings.provider('custom').options.reasoningEffort, 'high');
+	await settings.delete('custom');
+	assert.equal(settings.provider('custom'), undefined);
+});
+
 test('local keys keep secrets out of status results', async () => {
 	const keys = new LocalKeys(secrets(), () => undefined);
 	await keys.promptStore(
@@ -75,6 +102,10 @@ test('local model host catalogs and streams a configured provider', async () => 
 	const host = new LocalModelHost(settings, keys, transport);
 	const catalog = await host.catalog({ refresh: true });
 	assert.ok(catalog.choices.some((choice) => choice.id === 'custom:qwen3'));
+	const probe = await host.probeEntry({ id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' });
+	assert.deepEqual(probe.ids, ['qwen3']);
+	const key = await host.keyStatusFor('http://127.0.0.1:3425/v1', 'custom');
+	assert.equal(key.source, 'stored');
 	const stream = await host.start({
 		model: 'custom:qwen3',
 		messages: [{ role: 'user', content: 'hello' }],

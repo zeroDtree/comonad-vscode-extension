@@ -148,6 +148,15 @@ export class LocalModelHost {
 		return this.host.probe(providerId);
 	}
 
+	probeEntry(entry: ProviderEntry) {
+		return this.host.probeEntry(entry);
+	}
+
+	async keyStatusFor(base: string, providerId?: string) {
+		const entry = providerId ? this.settings.entries().find((row) => row.id === providerId) : undefined;
+		return this.keys.status(base, this.keyEnv(entry), entry?.keySource ?? 'keychain');
+	}
+
 	async keyStatus(base: string, providerId: string) {
 		const entry = this.settings.entries().find((row) => row.id === providerId);
 		return this.keys.status(base, this.keyEnv(entry), entry?.keySource ?? 'keychain');

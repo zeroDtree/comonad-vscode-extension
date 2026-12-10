@@ -331,8 +331,12 @@ export class ModelHost {
 		if (!entry) {
 			return { ids: [], models: [], error: `unknown provider "${providerId}"` };
 		}
+		return this.probeEntry(entry);
+	}
+
+	async probeEntry(entry: ProviderEntry): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
 		try {
-			const models = await this.runtime.listModels(providerId, this.ctxOf(`probe-${providerId}`));
+			const models = await this.runtime.listModelsOf(entry, this.ctxOf(`probe-${entry.id}`));
 			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
 			return {

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{styleCsp}} 'unsafe-inline'; script-src 'nonce-{{nonce}}' {{scriptCsp}};">
+	<link rel="stylesheet" href="{{style}}">
+	<title>Comonad Local: Model Settings</title>
+</head>
+<body>
+	<header class="topbar">
+		<div>
+			<h1>Comonad Local: Model Settings</h1>
+			<p class="hint">Providers and keys on this machine only. Remote Comonad sees only <code>local/…</code> model refs.</p>
+		</div>
+		<button id="add" class="primary">Add provider</button>
+	</header>
+	<div class="layout">
+		<aside class="sidebar">
+			<div class="list-head">Providers <span id="count" class="count">0</span></div>
+			<div id="provider-list" class="provider-list" role="listbox" aria-label="Local providers"></div>
+			<div id="empty" class="empty" hidden>
+				<p>No local providers yet.</p>
+				<p class="hint">Add one to use a model on this computer from a remote Comonad window.</p>
+			</div>
+		</aside>
+		<main id="editor" class="editor" hidden>
+			<div class="editor-head">
+				<h2 id="editor-title">Edit provider</h2>
+				<span id="dirty" class="dirty" hidden>Unsaved changes</span>
+			</div>
+			<div id="form-errors" class="errors" hidden></div>
+			<form id="form" autocomplete="off">
+				<section class="card">
+					<h3>Provider</h3>
+					<div class="grid two">
+						<label>Provider ID
+							<input id="id" name="id" class="control" spellcheck="false" placeholder="custom">
+						</label>
+						<label>Definition / preset
+							<select id="preset" name="preset" class="control"></select>
+						</label>
+					</div>
+					<label>Base URL
+						<input id="base" name="base" class="control" spellcheck="false" placeholder="http://127.0.0.1:3425/v1">
+					</label>
+					<div class="grid two">
+						<label>Protocol
+							<select id="protocol" name="protocol" class="control"></select>
+						</label>
+						<label>Model
+							<input id="model" name="model" class="control" spellcheck="false" placeholder="qwen3">
+						</label>
+					</div>
+					<div class="row">
+						<button id="probe" class="secondary" type="button">List models</button>
+						<select id="model-pick" class="control" aria-label="Probed models"></select>
+					</div>
+				</section>
+
+				<section class="card">
+					<h3>Authentication</h3>
+					<div class="grid two">
+						<label>Key source
+							<select id="key-source" name="keySource" class="control">
+								<option value="keychain">Keychain</option>
+								<option value="env">Environment variable</option>
+							</select>
+						</label>
+						<label>Key status
+							<span id="key-status" class="chip">checking…</span>
+						</label>
+					</div>
+					<label>Environment variable names
+						<input id="key-env" name="keyEnv" class="control" spellcheck="false" placeholder="OPENAI_API_KEY, CUSTOM_API_KEY">
+					</label>
+					<div class="row">
+						<button id="set-key" class="secondary" type="button">Set key</button>
+						<button id="forget-key" class="secondary" type="button">Forget key</button>
+					</div>
+					<p class="hint">Keys are stored in this extension's SecretStorage; they are never written to settings or sent to remote Comonad.</p>
+				</section>
+
+				<details class="card advanced">
+					<summary>Advanced fields</summary>
+					<div class="grid two">
+						<label>Chat path <input id="chat-path" class="control" spellcheck="false" placeholder="/chat/completions"></label>
+						<label>Models path <input id="models-path" class="control" spellcheck="false" placeholder="/models"></label>
+					</div>
+					<label>Headers <textarea id="headers" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					<label>Options <textarea id="options" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					<label>Retry <textarea id="retry" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					<label>Fallback provider IDs <textarea id="fallback" class="json" spellcheck="false" placeholder='[]'></textarea></label>
+					<label>Model overrides <textarea id="models" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					<label>Model rules <textarea id="model-rules" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					<label>Auth scheme <textarea id="auth" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+				</details>
+
+				<div class="actions">
+					<button id="save" class="primary" type="submit">Save provider</button>
+					<button id="delete" class="danger" type="button">Delete</button>
+					<button id="reload" class="secondary" type="button">Reload</button>
+				</div>
+			</form>
+		</main>
+	</div>
+	<div id="toast" class="toast" hidden></div>
+	<script nonce="{{nonce}}" src="{{script}}"></script>
+</body>
+</html>
