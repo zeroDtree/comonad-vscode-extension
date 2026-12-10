@@ -2672,6 +2672,17 @@ export function chatPanel(ctx: Context): void {
 				case 'newSession':
 					await vscode.commands.executeCommand('comonad.newSession');
 					break;
+				case 'resetTodos': {
+					const session = ctx.sessions.active();
+					const id = typeof message.sessionId === 'string' ? message.sessionId : '';
+					if (!session || id !== session.id) {
+						break;
+					}
+					if (!ctx.agent.clearTodos(session.id)) {
+						post({ type: 'notice', text: 'Stop the turn before starting a new todo list.' }, source);
+					}
+					break;
+				}
 				case 'switchSession':
 					ctx.sessions.setActive(String(message.id ?? ''));
 					postPendingApprovals();
@@ -3475,6 +3486,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 			<span id="todos-chevron" aria-hidden="true">▾</span>
 			<span id="todos-title" class="todo-head"></span>
 		</button>
+		<button id="todos-new" type="button" class="ghost" data-tip="Start a new todo list">New list</button>
 		<div id="todos-list"></div>
 	</div>
 	<div id="changes-panel" hidden>

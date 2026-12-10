@@ -788,6 +788,43 @@ suite('Turn settlement', () => {
 		}
 	});
 
+	test('todo_write rejects more than one in-progress item without changing the list', async () => {
+		const kernel = await createTestKernel({ config: { mode: 'aw', approval: 'universal_accept' } });
+		try {
+			await kernel.ctx.plugin(todoTools);
+			const requests: Message[][] = [];
+			let calls = 0;
+			useFakeModel(kernel, {
+				name: 'todo-at-most-one',
+				async chat(request) {
+					requests.push(request.messages);
+					calls += 1;
+					if (calls === 1) {
+						return {
+							...reply(''),
+							toolCalls: [
+								todoCall('w1', [
+									{ text: 'first', status: 'in_progress' },
+									{ text: 'second', status: 'in_progress' },
+								]),
+							],
+						};
+					}
+					return reply('Done.');
+				},
+			});
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			await kernel.ctx.agent.runTurn({ text: 'go', sessionId: session.id, surface: 'test' });
+			assert.ok(
+				requests[1].some((message) => /at most one in_progress/i.test(message.content)),
+				'the model is told how to repair the call',
+			);
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), [], 'the invalid list is not installed');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('the list is recovered from the last successful todo_write', () => {
 		assert.strictEqual(todosFromTranscript([]), undefined, 'a chat that never had a list has none to recover');
 		const transcript: Message[] = [
@@ -806,6 +843,71 @@ suite('Turn settlement', () => {
 				tail.push(toolResult('c', result));
 			}
 			assert.deepStrictEqual(todosFromTranscript(tail), [{ text: 'old', status: 'pending' }], `skips ${result ?? 'a call with no result'}`);
+		}
+	});
+
+	test('a new-list marker recovers only todo writes after the cut', () => {
+		const transcript: Message[] = [
+			todoMessage([todoCall('a', [{ text: 'old', status: 'pending' }])]),
+			toolResult('a', '[ ] old'),
+			{ role: 'user', content: 'new task' },
+			todoMessage([todoCall('b', [{ text: 'new', status: 'in_progress' }])]),
+			toolResult('b', '[>] new'),
+		];
+		assert.deepStrictEqual(todosFromTranscript(transcript, 3), [{ text: 'new', status: 'in_progress' }]);
+		assert.strictEqual(todosFromTranscript(transcript, transcript.length), undefined);
+		assert.strictEqual(todosFromTranscript(transcript, transcript.length + 1), undefined);
+	});
+
+	test('a transcript cut invalidates the cached todo list', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			session.transcript = [
+				{ role: 'user', content: 'go' },
+				todoMessage([todoCall('a', [{ text: 'old', status: 'pending' }])]),
+				toolResult('a', '[ ] old'),
+			];
+			kernel.ctx.sessions.save(session);
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), [{ text: 'old', status: 'pending' }]);
+
+			kernel.ctx.sessions.truncate(session.id, 1);
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), [], 'the cut cannot leave the old cache behind');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('New list survives recovery and a later todo_write defines the fresh list', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			session.transcript = [
+				{ role: 'user', content: 'old task' },
+				todoMessage([todoCall('a', [{ text: 'old', status: 'completed' }])]),
+				toolResult('a', '[x] old'),
+			];
+			kernel.ctx.sessions.save(session);
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), [{ text: 'old', status: 'completed' }]);
+
+			assert.strictEqual(kernel.ctx.agent.clearTodos(session.id), true);
+			assert.deepStrictEqual(kernel.ctx.agent.todos(session.id), []);
+			const cleared = kernel.ctx.sessions.get(session.id)!;
+			assert.strictEqual(cleared.todoResetAt, cleared.transcript.length);
+
+			cleared.transcript.push(
+				todoMessage([todoCall('b', [{ text: 'fresh', status: 'in_progress' }])]),
+				toolResult('b', '[>] fresh'),
+			);
+			kernel.ctx.sessions.save(cleared);
+			kernel.ctx.agent.invalidateTodos(session.id);
+			assert.deepStrictEqual(
+				kernel.ctx.agent.todos(session.id),
+				[{ text: 'fresh', status: 'in_progress' }],
+				'recovery starts at the New list marker, so the old list stays gone',
+			);
+		} finally {
+			await kernel.dispose();
 		}
 	});
 
@@ -999,6 +1101,19 @@ suite('Idle chat panel', () => {
 		assert.match(guest, /case 'turns':[\s\S]*?if \(foreignSession\(message\)\)/);
 	});
 
+	test('the todo footer offers a new list and does not hide items after six', () => {
+		const root = join(__dirname, '..', '..');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		assert.match(guest, /todos-new/);
+		assert.match(guest, /type: 'resetTodos'/);
+		assert.doesNotMatch(guest, /list\s*\.slice\(0,\s*6\)/, 'expanded todos are not capped at six');
+		assert.match(css, /#todos-list\s*\{[\s\S]*?max-height/);
+		assert.match(panel, /id="todos-new"/);
+		assert.match(panel, /case 'resetTodos'/);
+	});
+
 	test('a quiet reply is a card that outlives the redraws', () => {
 		const root = join(__dirname, '..', '..');
 		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
@@ -1129,10 +1244,12 @@ suite('Idle chat panel', () => {
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.match(panel, /<button id="todos-toggle" type="button" aria-expanded="true"/);
+		assert.match(panel, /<button id="todos-new"/);
 		assert.match(panel, /<div id="todos-list"><\/div>/);
 
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
-		assert.match(css, /#todos-list \{\s*display: contents;/);
+		assert.match(css, /#todos-list \{[\s\S]*?display: flex;/);
+		assert.match(css, /#todos-list \{[\s\S]*?max-height/);
 	});
 
 	test('a wake turn repaints the chat it wrote, without waiting for a reload', () => {

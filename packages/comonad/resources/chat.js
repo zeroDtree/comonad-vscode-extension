@@ -22,6 +22,7 @@
 	const changesActions = $('changes-actions');
 	const todosEl = $('todos');
 	const todosToggle = $('todos-toggle');
+	const todosNew = $('todos-new');
 	const todosChevron = $('todos-chevron');
 	const todosTitle = $('todos-title');
 	const todosList = $('todos-list');
@@ -5822,12 +5823,15 @@
 		const list = (state && state.todos) || [];
 		if (!list.length) {
 			todosEl.hidden = true;
+			todosNew.hidden = true;
 			todosList.innerHTML = '';
 			return;
 		}
 		const done = list.filter((todo) => todo.status === 'completed').length;
 		const glyph = (status) => (status === 'completed' ? '✔' : status === 'in_progress' ? '◐' : '○');
 		todosEl.hidden = false;
+		todosNew.hidden = false;
+		todosNew.disabled = Boolean(state && state.running);
 		todosTitle.textContent = 'Todos ' + done + '/' + list.length;
 		todosChevron.textContent = todosOpen ? '▾' : '▸';
 		todosToggle.setAttribute('aria-expanded', String(todosOpen));
@@ -5836,7 +5840,6 @@
 		// Only the chips are rebuilt: the toggle stays the same node, so a state push cannot take
 		// the focus away from the reader's keyboard.
 		todosList.innerHTML = list
-			.slice(0, 6)
 			.map(
 				(todo) =>
 					'<span class="todo ' +
@@ -7426,6 +7429,12 @@
 			// The fold still works for this session; only the remembered preference is lost.
 		}
 		renderTodos();
+	});
+	todosNew.addEventListener('click', () => {
+		if (!state || !state.sessionId) {
+			return;
+		}
+		vscode.postMessage({ type: 'resetTodos', sessionId: state.sessionId });
 	});
 	$('changes-undo').addEventListener('click', () => vscode.postMessage({ type: 'undoAll' }));
 	$('changes-keep').addEventListener('click', () => vscode.postMessage({ type: 'keepAll' }));

@@ -190,6 +190,11 @@ export interface Session {
 	 */
 	runtime?: RuntimeSnapshot[];
 	transcript: Message[];
+	/**
+	 * Canonical transcript length where the user explicitly started a new todo list.
+	 * Undefined recovers from the whole transcript; a number recovers only later todo_write calls.
+	 */
+	todoResetAt?: number;
 	turnIndex: number;
 	cursor: Cursor | null;
 	marks: Mark[];
@@ -736,6 +741,13 @@ export class SessionStore {
 			// Attachment references are checked too: a hand-edited id must never become a path, and a
 			// media type is derived from the id rather than trusted.
 			transcript,
+			todoResetAt:
+				typeof session.todoResetAt === 'number' &&
+				Number.isInteger(session.todoResetAt) &&
+				session.todoResetAt >= 0 &&
+				session.todoResetAt <= transcript.length
+					? session.todoResetAt
+					: undefined,
 			modelContext,
 			...(runtime ? { runtime } : {}),
 			notes: sanitizeNotes(session.notes, transcript.length),
@@ -1418,6 +1430,23 @@ export class Sessions extends Service {
 		return `${base} (fork ${highest + 1})`;
 	}
 
+	/** The agent owns the recovered todo list, so a transcript cut must drop that cache. */
+	private forgetTodos(sessionId: string): void {
+		(this.ctx.get('agent') as { invalidateTodos?(id: string): void } | undefined)?.invalidateTodos?.(sessionId);
+	}
+
+	/** A reset marker past the new transcript end belongs to a removed turn. */
+	private trimTodoReset(session: Session): void {
+		if (session.todoResetAt !== undefined && session.todoResetAt > session.transcript.length) {
+			delete session.todoResetAt;
+		}
+	}
+
+	private transcriptCut(session: Session): void {
+		this.forgetTodos(session.id);
+		this.trimTodoReset(session);
+	}
+
 	remove(id: string): void {
 		// Stop durable orchestration before the file disappears; a running child must not settle into
 		// a session that no longer exists.
@@ -1426,6 +1455,7 @@ export class Sessions extends Service {
 		this.ctx.broker?.closeSession(id);
 		// A subagent's conversation has no life of its own: removing its parent removes it too.
 		this.removeChildren(id);
+		this.forgetTodos(id);
 		if (this._draft?.id === id) {
 			this._draft = null;
 		} else {
@@ -1443,6 +1473,7 @@ export class Sessions extends Service {
 		for (const child of this.store.list().filter((session) => session.parentId === id)) {
 			this.ctx.broker?.closeSession(child.id);
 			this.removeChildren(child.id);
+			this.forgetTodos(child.id);
 			this.store.remove(child.id);
 		}
 	}
@@ -1494,6 +1525,7 @@ export class Sessions extends Service {
 		trimNotes(session, session.transcript.length);
 		session.cursor = null;
 		this.invalidateModelContext(session, session.transcript.length);
+		this.transcriptCut(session);
 		this.save(session);
 		this.changed(id);
 	}
@@ -1514,6 +1546,7 @@ export class Sessions extends Service {
 		session.marks = session.marks.filter((mark) => mark.length < index);
 		trimNotes(session, index);
 		this.invalidateModelContext(session, session.transcript.length);
+		this.transcriptCut(session);
 		this.save(session);
 		this.changed(session.id);
 	}
@@ -1561,6 +1594,7 @@ export class Sessions extends Service {
 		}
 
 		this.invalidateModelContext(session, cut);
+		this.transcriptCut(session);
 		if (!session.transcript.length) {
 			// A legacy summary can cover no messages at all; an empty chat has nothing to summarize.
 			session.modelContext = undefined;
@@ -1657,6 +1691,7 @@ export class Sessions extends Service {
 		session.marks = session.marks.filter((mark) => mark.length <= session.transcript.length);
 		trimNotes(session, session.transcript.length);
 		this.invalidateModelContext(session, session.transcript.length);
+		this.transcriptCut(session);
 		this.save(session);
 		return replay;
 	}

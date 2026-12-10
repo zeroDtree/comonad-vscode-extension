@@ -77,6 +77,11 @@ skill system
   another chat's late text, tool cards, attachments or notices. The host tags stream messages with
   their session id and filters non-active turns; the webview ignores foreign session messages before
   its tool-result fallback can turn raw output into a notice.
+- **Todo lists have an explicit lifecycle.** The footer can start a new list without creating a new
+  chat; the reset boundary survives reloads and transcript cuts, stale caches are invalidated on
+  edit/delete/replay, and the footer renders every item instead of silently stopping at six.
+  `todo_write` now accepts at most one in-progress item and tells the model to start a fresh list
+  for an unrelated task.
 
 ### Added
 

@@ -2038,9 +2038,35 @@ export class Agent extends Service {
 		if (cached) {
 			return cached;
 		}
-		const recovered = todosFromTranscript(this.ctx.sessions.get(sessionId)?.transcript ?? []) ?? [];
+		const session = this.ctx.sessions.get(sessionId);
+		const recovered =
+			todosFromTranscript(session?.transcript ?? [], session?.todoResetAt ?? 0) ?? [];
 		this.todoLists.set(sessionId, recovered);
 		return recovered;
+	}
+
+	/** A transcript cut or a new-list marker invalidates the recovered list. */
+	invalidateTodos(sessionId: string): void {
+		this.todoLists.delete(sessionId);
+	}
+
+	/**
+	 * Starts a fresh todo list for this chat without fabricating transcript messages. The marker
+	 * makes the old list invisible to recovery; a later todo_write joins the new list.
+	 */
+	clearTodos(sessionId: string): boolean {
+		if (this.isRunning(sessionId)) {
+			return false;
+		}
+		const session = this.ctx.sessions.get(sessionId);
+		if (!session) {
+			return false;
+		}
+		session.todoResetAt = session.transcript.length;
+		this.todoLists.set(sessionId, []);
+		this.ctx.sessions.save(session);
+		this.ctx.sessions.changed(sessionId);
+		return true;
 	}
 
 	/** Queues extra context for the next turn of a session (used by background subagents). */
@@ -2447,6 +2473,12 @@ export class Agent extends Service {
 		}
 		session.cursor = null;
 		session.policy = state.policy;
+		if (session.transcript !== state.transcript) {
+			this.invalidateTodos(session.id);
+			if (session.todoResetAt !== undefined && session.todoResetAt > session.transcript.length) {
+				delete session.todoResetAt;
+			}
+		}
 		this.ctx.sessions.invalidateModelContext(session, session.transcript.length);
 		this.ctx.sessions.save(session);
 		if (!SILENT_TRIGGERS.has(state.trigger)) {
@@ -3950,7 +3982,9 @@ export class Agent extends Service {
 			`Today: ${new Date().toISOString().slice(0, 10)}.`,
 		];
 		if (todos.length) {
-			runtime.push(`${formatTodos(todos)}\n\nBefore you finish, call todo_write: every item must end completed or pending.`);
+			runtime.push(
+				`${formatTodos(todos)}\n\nThis list belongs to the current task. If this request starts a new task, replace the list with only the new task's items instead of appending old completed items.\n\nBefore you finish, call todo_write: every item must end completed or pending.`,
+			);
 		}
 		if (has('delegate') && !session.parentId && !session.subagent) {
 			const state = this.ctx.orchestrator.state(session);

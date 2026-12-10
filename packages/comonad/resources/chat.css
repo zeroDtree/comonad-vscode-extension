@@ -2780,10 +2780,35 @@ footer {
 	opacity: 1;
 }
 
-/* `display: contents` keeps the chips the flex items of #todos, so the row looks exactly like the
-   one the footer had before the head became a button. */
+/* The list is one flexible row under the head, so all chips remain reachable without turning a
+   long list into an unbounded footer. */
 #todos-list {
-	display: contents;
+	display: flex;
+	flex-wrap: wrap;
+	flex: 1 1 100%;
+	gap: 4px 12px;
+	max-height: 5.4em;
+	overflow-y: auto;
+}
+
+#todos-new {
+	margin-left: auto;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	cursor: pointer;
+	opacity: 0.8;
+}
+
+#todos-new:hover {
+	opacity: 1;
+}
+
+#todos-new:disabled {
+	opacity: 0.4;
+	cursor: default;
 }
 
 .todo {

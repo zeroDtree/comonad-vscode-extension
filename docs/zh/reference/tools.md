@@ -18,6 +18,10 @@
 | Agent | `ask_user`、`skill`、`memory` |
 | MCP | 每个服务器暴露的 `server__tool` |
 
+`todo_write` 是替换当前 session 的列表，不是追加。聊天 footer 会显示全部条目，并提供
+**New list**，无需新建聊天即可开始新列表；重置在 reload 后仍然有效。一次调用最多只能有一个
+`in_progress` 项；模型也被要求在新任务开始时替换旧列表。
+
 `ask_user` 在 Comonad 面板内渲染内嵌问答卡：选项以按钮（单选）或复选框（多选）展示，卡片下方
 始终提供文本框，用户可以直接输入答案代替选择，多选时也可以把输入的文字与勾选的选项一起提交。
 `@comonad` 参与者和没有面板 surface 的回合改用 VS Code 的 quick pick 或输入框。面板 surface 的提问在没有已连接面板时会保持等待（turn 阻塞），重新打开面板后

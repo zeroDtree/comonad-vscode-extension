@@ -59,13 +59,16 @@ export function sanitizeTodos(value: unknown): TodoItem[] | undefined {
  * nothing and is skipped in favour of the previous one. The transcript is what a reload still has,
  * so this is how the footer list comes back after the extension host restarts.
  */
-export function todosFromTranscript(transcript: readonly Message[]): TodoItem[] | undefined {
+export function todosFromTranscript(transcript: readonly Message[], from = 0): TodoItem[] | undefined {
+	// `from` is an explicit list reset boundary: only calls at or after it may define the list.
+	const start = Math.max(0, Math.min(from, transcript.length));
 	// Match results to the call in the batch immediately before them, not by id alone: providers
 	// that omit ids get `call_0`, `call_1`… again in every round, so a global id map would let a
 	// later round's result answer an earlier round's call.
 	const results = new Map<ToolCall, string>();
 	let batch: ToolCall[] = [];
-	for (const message of transcript) {
+	for (let index = start; index < transcript.length; index += 1) {
+		const message = transcript[index]!;
 		if (message.role === 'assistant') {
 			batch = message.toolCalls ?? [];
 			continue;
@@ -81,7 +84,7 @@ export function todosFromTranscript(transcript: readonly Message[]): TodoItem[] 
 			}
 		}
 	}
-	for (let index = transcript.length - 1; index >= 0; index -= 1) {
+	for (let index = transcript.length - 1; index >= start; index -= 1) {
 		const message = transcript[index];
 		if (message.role !== 'assistant' || !message.toolCalls?.length) {
 			continue;

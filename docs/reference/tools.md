@@ -18,6 +18,11 @@ Every tool declares a **capability**, whether it needs **network**, and whether 
 | Agent | `ask_user`, `skill`, `memory` |
 | MCP | `server__tool` for every tool the server exposes |
 
+`todo_write` replaces the session list rather than appending to it. The chat footer shows every
+item and offers **New list** to start a fresh list without starting a new chat; the reset survives a
+reload. A tool call may keep at most one item in progress, and the model is told to replace the list
+when a new unrelated task starts.
+
 `ask_user` renders an inline question card in the Comonad panel. Options render as buttons
 (single-select) or checkboxes (multi-select), and an always-visible free-text field under them lets
 the user type an answer instead of choosing one — or, in multi-select, submit typed text together
