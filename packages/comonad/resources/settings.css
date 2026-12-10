@@ -1458,6 +1458,11 @@ th {
 	background: color-mix(in srgb, var(--st-muted) 14%, transparent);
 }
 
+/* A local provider row is read-only: its key chip reports state, it is not a control. */
+#local-provider-list .provider-key {
+	cursor: default;
+}
+
 /* Both sources exist: the chip becomes a pick of which one this endpoint uses. */
 .provider-key-choose {
 	cursor: pointer;

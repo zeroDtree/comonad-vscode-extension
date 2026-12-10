@@ -5487,8 +5487,13 @@ suite('Cordis kernel', () => {
 		assert.ok(settings.includes('function modelComboMatches'), 'the combobox filters by display name or id');
 		assert.ok(settings.includes('state.providerLayers'), 'the JSON editor reads the raw scope layer');
 		assert.ok(settings.includes('provider-origin'), 'provider rows show their layer');
+		assert.ok(
+			settings.includes("key.className = 'provider-key ' + (row.needsKey ? 'is-missing' : 'is-stored')"),
+			'a local provider colours its key state like a remote row',
+		);
 		assert.ok(settings.includes('disableProvider') && settings.includes('forgetKey'), 'provider actions carry their scope');
 		const settingsCss = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
+		assert.ok(settingsCss.includes('#local-provider-list .provider-key'), 'the local key chip stays read-only');
 		assert.ok(settingsCss.includes('.model-combo-menu') && settingsCss.includes('.model-combo-native'), 'the combobox has its own layout');
 		const chatCss = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.ok(chatCss.includes('.pill-flyout-search') && chatCss.includes('.pill-flyout-list'), 'the flyout search and list have their own layout');

@@ -1883,8 +1883,11 @@
 			badge.className = 'provider-origin';
 			badge.textContent = 'local';
 			const key = document.createElement('span');
-			key.className = 'provider-key';
+			key.className = 'provider-key ' + (row.needsKey ? 'is-missing' : 'is-stored');
 			key.textContent = row.needsKey ? 'missing key' : 'key ready';
+			key.title = row.needsKey
+				? 'No key on the local host — open Comonad Local Model Settings to add one'
+				: 'The local host holds a key for this provider';
 			item.append(dot, text, badge, key);
 			node.append(item);
 		}
