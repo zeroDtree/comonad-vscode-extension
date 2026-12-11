@@ -1168,12 +1168,29 @@
 
 	function togglePrompt(turn, button) {
 		const key = promptStateKey(turn);
+		// The action row keeps its height while the bubble around it collapses. Anchoring to it puts
+		// the button (and everything below) back where the reader had it; without this, the shorter
+		// transcript left scrollTop on an offset that now points at later content.
+		const anchor = button?.closest('.msg-actions') ?? turn._bubble;
+		const before = anchor ? anchor.getBoundingClientRect().top : 0;
 		if (promptOpen.has(key)) {
 			promptOpen.delete(key);
 		} else {
 			promptOpen.add(key);
 		}
 		applyPromptState(turn, button);
+		if (pinned) {
+			// A reader already at the end stays at the end: the fold must not leave them mid-list.
+			scroll(true);
+			return;
+		}
+		if (anchor) {
+			const delta = anchor.getBoundingClientRect().top - before;
+			if (delta) {
+				messagesEl.scrollTop += delta;
+				paintJump();
+			}
+		}
 	}
 
 	/** The status word a notice item carries, as the class the stylesheet colours it by. */

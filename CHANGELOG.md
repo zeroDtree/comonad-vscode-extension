@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.8] — 2026-12-11
+
+- fix(chat): folding a long prompt no longer scrolls the transcript to the latest message. The fold anchors on the prompt's action row and restores the scroll offset; a reader already at the end stays at the end.
+
 ## [0.7.7] — 2026-12-11
 
 - feat(plugin): the bundled Markdown math (KaTeX) plugin is installed by default on first run. Disable or uninstall it in Settings → Plugins; the decision is remembered in `~/.comonad/plugins/.defaults.json` and it is never re-added automatically. PDF documents stays opt-in.

@@ -591,6 +591,18 @@ suite('Cancellation', () => {
 		assert.ok(!/modelState\.models\s*=\s*state\.models/.test(guest), 'a state message cannot clear a newer list');
 	});
 
+	test('folding a prompt keeps the reader in place', () => {
+		const root = join(__dirname, '..', '..');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const start = guest.indexOf('function togglePrompt');
+		const toggle = guest.slice(start, guest.indexOf('/** The status word', start));
+		assert.match(toggle, /closest\('\.msg-actions'\)/, 'the action row is the anchor');
+		assert.match(toggle, /getBoundingClientRect\(\)\.top/, 'the anchor is measured before and after the fold');
+		assert.match(toggle, /scrollTop \+= delta/, 'the offset is compensated');
+		assert.match(toggle, /if \(pinned\)/, 'a reader at the end is handled separately');
+		assert.match(toggle, /scroll\(true\)/, 'and stays at the end');
+	});
+
 	test('a chat panel resyncs from the session when it is shown again', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const opened = panel.slice(panel.indexOf('const openPanel ='), panel.indexOf('// The chat view lives'));
