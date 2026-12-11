@@ -603,6 +603,17 @@ suite('Cancellation', () => {
 		assert.match(toggle, /scroll\(true\)/, 'and stays at the end');
 	});
 
+	test('the chat model menu only offers models that can run', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const settings = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		assert.match(panel, /usableOnly: true/, 'the chat asks for the usable half');
+		assert.match(panel, /lastSetup = \[\]/, 'and sends no per-vendor setup rows');
+		assert.doesNotMatch(settings, /usableOnly/, 'Settings keeps the full list for repairing keys');
+		assert.match(guest, /⚙ Configure a provider…/, 'the menu keeps one setup entry');
+	});
+
 	test('a chat panel resyncs from the session when it is shown again', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const opened = panel.slice(panel.indexOf('const openPanel ='), panel.indexOf('// The chat view lives'));

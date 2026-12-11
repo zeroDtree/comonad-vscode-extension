@@ -462,7 +462,7 @@ export class Model extends Service {
 		return models;
 	}
 
-	async availableModels(options: { refresh?: boolean; refreshLocal?: boolean } = {}): Promise<ModelChoice[]> {
+	async availableModels(options: { refresh?: boolean; refreshLocal?: boolean; usableOnly?: boolean } = {}): Promise<ModelChoice[]> {
 		const instances = providersOf(this.ctx.settings.get());
 		const first = instances[0];
 		// A definition with several entries needs the entry id on each row to tell them apart;
@@ -575,7 +575,9 @@ export class Model extends Service {
 				scope: autoChoice.scope,
 			});
 		}
-		return choices;
+		// The chat menu asks for this: a row that cannot run (no key source) is a setup task, not a
+		// model to pick. Settings keeps the unfiltered list, because that is where the key is fixed.
+		return options.usableOnly ? choices.filter((choice) => !choice.needsKey) : choices;
 	}
 
 	/**

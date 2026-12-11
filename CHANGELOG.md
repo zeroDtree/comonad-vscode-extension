@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.9] — 2026-12-11
+
+- feat(chat): the model menu only lists providers that can run. Unconfigured vendors (the setup rows for Kimi, OpenRouter, Qwen…) and providers without a key (`missing`) are no longer offered there; Settings → Models keeps them for repair, and the "⚙ Configure a provider…" row remains the one setup entry.
+
 ## [0.7.8] — 2026-12-11
 
 - fix(chat): folding a long prompt no longer scrolls the transcript to the latest message. The fold anchors on the prompt's action row and restores the scroll offset; a reader already at the end stays at the end.

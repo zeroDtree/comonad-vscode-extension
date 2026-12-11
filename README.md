@@ -56,8 +56,8 @@ pnpm build
 Press `F5` to launch the Extension Development Host. To build an installable VSIX locally:
 
 ```sh
-./scripts/reinstall.sh --build-only   # writes comonad-0.7.8.vsix
-code --install-extension comonad-0.7.8.vsix
+./scripts/reinstall.sh --build-only   # writes comonad-0.7.9.vsix
+code --install-extension comonad-0.7.9.vsix
 ```
 
 ## Set up a model

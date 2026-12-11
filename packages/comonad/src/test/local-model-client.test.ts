@@ -298,4 +298,51 @@ suite('Local model bridge', () => {
 		assert.equal(rows[0]?.model, 'glm-5.3-flash', 'the configured default wins over the first listed model');
 		assert.equal(rows[0]?.models, 3, 'the row says how many models the provider lists');
 	});
+
+	test('only usable models reach the chat menu; Settings keeps the full list', async () => {
+		const local = kernel.ctx.localModelClient as unknown as {
+			active: boolean;
+			ensureReady: () => Promise<boolean>;
+			catalog: () => Promise<ModelCatalogResult>;
+		};
+		Object.defineProperty(local, 'active', { configurable: true, value: true });
+		local.ensureReady = async () => true;
+		const choice = (model: string, needsKey: boolean) => ({
+			id: `custom:${model}`,
+			label: model,
+			modelId: model,
+			description: model,
+			needsKey,
+			definitionId: 'custom',
+			providerLabel: 'Custom',
+		});
+		const profile = (model: string, needsKey: boolean) => ({
+			providerId: 'custom',
+			providerLabel: 'Custom',
+			base: 'http://127.0.0.1:3425/v1',
+			model,
+			needsKey,
+		});
+		local.catalog = async () => ({
+			choices: [choice('qwen3', false), choice('qwen4', true)],
+			setup: [],
+			profiles: { 'custom:qwen3': profile('qwen3', false), 'custom:qwen4': profile('qwen4', true) },
+		});
+		const all = await kernel.ctx.model.availableModels({ refresh: true });
+		assert.ok(all.some((row) => row.id === 'local/custom:qwen3' && !row.needsKey));
+		assert.ok(all.some((row) => row.id === 'local/custom:qwen4' && row.needsKey), 'Settings still sees the no-key model');
+
+		const usable = await kernel.ctx.model.availableModels({ usableOnly: true });
+		assert.ok(usable.some((row) => row.id === 'local/custom:qwen3'));
+		assert.ok(!usable.some((row) => row.needsKey), 'a row that cannot run does not reach the menu');
+		assert.ok(!usable.some((row) => row.id === 'local/custom:qwen4'));
+
+		local.catalog = async () => ({
+			choices: [choice('qwen4', true)],
+			setup: [],
+			profiles: { 'custom:qwen4': profile('qwen4', true) },
+		});
+		const none = await kernel.ctx.model.availableModels({ usableOnly: true });
+		assert.deepEqual(none, [], 'with no usable candidate the menu offers only the configure entry');
+	});
 });

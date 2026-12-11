@@ -937,8 +937,12 @@ export function chatPanel(ctx: Context): void {
 			try {
 				do {
 					modelsDirty = false;
-					lastModels = await ctx.model.availableModels(refreshLocal ? { refreshLocal: true } : undefined);
-					lastSetup = ctx.model.setupChoices();
+					lastModels = await ctx.model.availableModels(
+						refreshLocal ? { refreshLocal: true, usableOnly: true } : { usableOnly: true },
+					);
+					// The chat's one setup entry is the "⚙ Configure a provider…" row at the end of the
+					// menu; per-vendor setup rows belong to Settings → Models, not to the model list.
+					lastSetup = [];
 				} while (modelsDirty);
 				postModels();
 			} catch (error) {
