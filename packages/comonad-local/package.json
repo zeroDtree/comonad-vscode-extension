@@ -2,7 +2,7 @@
   "name": "comonad-local",
   "displayName": "Comonad Local Model Host",
   "description": "Local credential and HTTP bridge for Comonad in remote windows.",
-  "version": "0.7.3",
+  "version": "0.7.7",
   "publisher": "zeroDtree",
   "license": "AGPL-3.0-only",
   "engines": {
@@ -61,7 +61,7 @@
     "check-types": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src tests",
     "test": "npm run build && node --test \"tests/*.test.cjs\"",
-    "package": "npm run build && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix"
+    "package": "npm run build && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix"
   },
   "repository": {
     "type": "git",

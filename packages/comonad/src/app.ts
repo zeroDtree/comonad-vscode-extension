@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as vscode from 'vscode';
 import type { Context, Plugin } from 'cordis';
 import { host, type HostConfig } from './host';
 import { reactions } from './plugins/reactions';
@@ -22,6 +21,7 @@ import { logPlugin } from './services/log';
 import { mailboxPlugin } from './services/mailbox';
 import { mcpPlugin } from './services/mcp';
 import { orchestratorPlugin } from './services/orchestrator';
+import { localCatalog } from './plugins/local-catalog';
 import { runsPlugin } from './services/runs';
 import { pluginHost, type PluginRow } from './services/plugins';
 import { sessionsPlugin } from './services/sessions';
@@ -91,6 +91,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	catalog: catalogPlugin,
 	tokenizers: tokenizersPlugin,
 	model: modelPlugin,
+	localCatalog,
 	hooks: hooksPlugin,
 	mcp: mcpPlugin,
 	approval: approvalPlugin,
@@ -160,6 +161,9 @@ export const ROWS: PluginRow[] = [
 	{ id: 'tokenizers', group: 'kernel' },
 	{ id: 'localModelClient', group: 'kernel' },
 	{ id: 'model', group: 'kernel' },
+	// The reverse notification from the local model host. A row of its own because it injects
+	// `model`/`log`; an `app.ts` effect has neither and throws "without inject".
+	{ id: 'localCatalog', group: 'kernel' },
 	{ id: 'hooks', group: 'kernel' },
 	{ id: 'mcp', group: 'kernel' },
 	{ id: 'approval', group: 'kernel' },
@@ -218,12 +222,8 @@ export async function apply(ctx: Context, config: ComonadConfig): Promise<void> 
 	ctx.plugin(settingsPlugin);
 
 	// Everything else is a row, and the host is the plugin that applies them: one `await` here is what
-	// makes the whole tree present by the time this application is active.
+	// makes the whole tree present by the time this application is active. The local-catalog command
+	// is a row (`localCatalog`), not an effect here: this context injects nothing, so the handler
+	// could not touch `log`/`model` without throwing "without inject".
 	await ctx.plugin(pluginHost, { rows: config.rows ?? ROWS, plugins: config.plugins ?? PLUGINS });
-	ctx.effect(() => {
-		const disposable = vscode.commands.registerCommand('comonad.remote.modelCatalogChanged', () => {
-			ctx.model.invalidateCatalog();
-		});
-		return () => disposable.dispose();
-	});
 }

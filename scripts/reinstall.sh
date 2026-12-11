@@ -51,8 +51,13 @@ echo "→ Building Comonad $VERSION and comonad-local $LOCAL_VERSION"
 pnpm -r --if-present build
 
 rm -f "$MAIN_VSIX" "$LOCAL_VSIX"
-(cd "$ROOT/packages/comonad" && pnpm dlx "@vscode/vsce@$VSCE_VERSION" package --no-dependencies --out "$MAIN_VSIX")
-(cd "$ROOT/packages/comonad-local" && pnpm dlx "@vscode/vsce@$VSCE_VERSION" package --no-dependencies --out "$LOCAL_VSIX")
+# pnpm 11 blocks dependency install scripts unless they are allowlisted and asks
+# interactively which ones to run. @vscode/vsce-sign is the only vsce dependency
+# with an install script; it only fetches signing binaries, so allowing it keeps
+# packaging non-interactive.
+VSCE_DLX=(pnpm dlx --allow-build=@vscode/vsce-sign "@vscode/vsce@$VSCE_VERSION")
+(cd "$ROOT/packages/comonad" && "${VSCE_DLX[@]}" package --no-dependencies --out "$MAIN_VSIX")
+(cd "$ROOT/packages/comonad-local" && "${VSCE_DLX[@]}" package --no-dependencies --out "$LOCAL_VSIX")
 
 for file in "$MAIN_VSIX" "$LOCAL_VSIX"; do
 	if [ ! -f "$file" ]; then

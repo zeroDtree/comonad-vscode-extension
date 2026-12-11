@@ -1,7 +1,7 @@
 {
   "name": "comonad-monorepo",
   "private": true,
-  "version": "0.7.3",
+  "version": "0.7.7",
   "packageManager": "pnpm@11.9.0",
   "scripts": {
     "build": "pnpm -r --if-present build",
@@ -14,7 +14,7 @@
     "package": "pnpm build:test-deps && pnpm -r --if-present package",
     "check-types": "pnpm -r --if-present check-types",
     "lint": "pnpm -r --if-present lint",
-    "package:extension-pack": "cd packaging/comonad-extension-pack && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix",
+    "package:extension-pack": "cd packaging/comonad-extension-pack && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix",
     "docs:dev": "pnpm --prefix docs run dev",
     "docs:build": "pnpm --prefix docs run build",
     "version:bump": "bash scripts/bump-version.sh",

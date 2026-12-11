@@ -17,8 +17,12 @@ export const PROTOCOL_LIMITS = {
 	maxEventBytes: 1024 * 1024,
 	/** Maximum total bytes of one streamed response. */
 	maxStreamBytes: 64 * 1024 * 1024,
-	/** How long model.next may wait for data before returning an empty batch. */
-	waitMs: 75,
+	/**
+	 * How long model.next may wait for data before returning an empty batch. The local host wakes as
+	 * soon as an event arrives, so a longer wait does not add first-token latency; it only turns the
+	 * 13-a-second command-bridge poll into one request per second.
+	 */
+	waitMs: 1_000,
 	/** Maximum queued events per stream before reading stops (backpressure). */
 	maxQueueEvents: 1024,
 	/** Maximum concurrent model streams per connection. */

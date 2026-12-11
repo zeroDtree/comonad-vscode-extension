@@ -40,7 +40,7 @@ import {
 import { limitEffort, type EffortTop } from '../lib/effort';
 import type { SettingsScope } from '../lib/settings-file';
 import type { ModelProfileWire } from '@comonad/protocol';
-import { LocalModelClient } from './local-model-client';
+import { LocalModelClient, type LocalModelState, type LocalModelStatus } from './local-model-client';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */
@@ -89,9 +89,22 @@ export interface LocalProviderRow {
 	providerLabel: string;
 	base: string;
 	model: string;
+	/** How many models this provider lists; the row shows one (the default) plus the count. */
+	models: number;
 	needsKey: boolean;
 	scope: 'local';
 }
+
+/** The bridge's state plus what the last catalog read learned; one object feeds both panels. */
+export interface LocalModelStatusView extends LocalModelStatus {
+	/** The rows below are the last known set; the host could not be asked. */
+	stale: boolean;
+	catalogError?: string;
+	providers: number;
+}
+
+/** Why a model id cannot run, so a notice can say "disconnected" instead of "gone". */
+export type ModelUnavailableReason = 'none' | 'local-disconnected' | 'local-missing' | 'local-incompatible' | 'unknown';
 
 /** Group rows by definition, first-appearance order; the Auto row (`id === 'auto'`) is not grouped. */
 export function groupModelChoices(choices: readonly ModelChoice[]): ModelGroup[] {
@@ -195,6 +208,11 @@ export class Model extends Service {
 	private readonly quietThinking = new Set<string>();
 	private localChoices: ModelChoice[] = [];
 	private localProfiles: Record<string, ModelProfileWire> = {};
+	/** The last local catalog could not be refreshed; `localChoices` is the last known set. */
+	private localStale = false;
+	private localError: string | undefined;
+	private localFailureLogged: string | undefined;
+	private localState: LocalModelState | undefined;
 
 	constructor(ctx: Context) {
 		super(ctx, 'model');
@@ -444,7 +462,7 @@ export class Model extends Service {
 		return models;
 	}
 
-	async availableModels(options: { refresh?: boolean } = {}): Promise<ModelChoice[]> {
+	async availableModels(options: { refresh?: boolean; refreshLocal?: boolean } = {}): Promise<ModelChoice[]> {
 		const instances = providersOf(this.ctx.settings.get());
 		const first = instances[0];
 		// A definition with several entries needs the entry id on each row to tell them apart;
@@ -530,8 +548,15 @@ export class Model extends Service {
 		const choices = [...byKey.values()]
 			.sort((a, b) => a.position - b.position)
 			.map((candidate) => candidate.choice);
-		await this.refreshLocalCatalog(options.refresh);
-		choices.push(...this.localChoices);
+		await this.refreshLocalCatalog(Boolean(options.refresh || options.refreshLocal));
+		// Stale rows stay pickable: the model is known, the bridge is not. The status line and the
+		// row description say which half failed instead of pretending the provider was deleted.
+		choices.push(...(this.localStale
+			? this.localChoices.map((choice) => ({
+					...choice,
+					description: `${choice.description} · local host disconnected`,
+				}))
+			: this.localChoices));
 		const firstChoice = choices.find((choice) => choice.id !== 'auto');
 		const autoChoice = this.localChoices.find((choice) => !choice.needsKey)
 			?? this.localChoices[0]
@@ -600,12 +625,14 @@ export class Model extends Service {
 	private async refreshLocalCatalog(refresh = false, notify = false): Promise<void> {
 		const hadChoices = this.localChoices.length > 0;
 		if (!this.ctx.localModelClient.active && !(await this.ctx.localModelClient.ensureReady())) {
-			this.localChoices = [];
-			this.localProfiles = {};
+			// A disconnect is not a deletion: keep the last known rows and let the status explain why
+			// they cannot run. Only a successful catalog read may shrink the list.
+			this.markLocalFailure(this.ctx.localModelClient.status().error ?? 'Comonad Local is not available');
 			return;
 		}
 		try {
 			const catalog = await this.ctx.localModelClient.catalog({ refresh });
+			const statusChanged = this.noteLocalState() || this.localStale || this.localError !== undefined;
 			this.localChoices = catalog.choices.map((choice) => ({
 				...choice,
 				id: `local/${choice.id}`,
@@ -614,40 +641,118 @@ export class Model extends Service {
 			this.localProfiles = Object.fromEntries(
 				Object.entries(catalog.profiles).map(([ref, profile]) => [`local/${ref}`, profile]),
 			);
+			this.localStale = false;
+			this.localError = undefined;
+			this.localFailureLogged = undefined;
+			if (statusChanged) {
+				this.ctx.emit('model/local-status-changed');
+			}
 			if (notify || (!hadChoices && this.localChoices.length > 0)) {
-				this.ctx.emit('model/catalog-changed');
+				this.ctx.emit('model/local-catalog-changed');
 			}
 		} catch (error) {
-			this.localChoices = [];
-			this.localProfiles = {};
-			if (notify || hadChoices) {
-				this.ctx.emit('model/catalog-changed');
+			this.markLocalFailure(error instanceof Error ? error.message : String(error));
+			if (hadChoices && notify) {
+				this.ctx.emit('model/local-catalog-changed');
 			}
-			this.ctx.log.message(`local model catalog failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
+	}
+
+	private markLocalFailure(message: string): void {
+		const stateChanged = this.noteLocalState();
+		const stale = this.localChoices.length > 0;
+		const changed = stateChanged || this.localError !== message || this.localStale !== stale;
+		this.localStale = stale;
+		this.localError = message;
+		if (!stale) {
+			this.localProfiles = {};
+		}
+		if (this.localFailureLogged !== message) {
+			this.localFailureLogged = message;
+			this.ctx.log.message(`local model catalog failed: ${message}`);
+		}
+		if (changed) {
+			this.ctx.emit('model/local-status-changed');
+		}
+	}
+
+	/** Emits only when the bridge state itself moved (connecting → ready, ready → degraded, …). */
+	private noteLocalState(): boolean {
+		const state = this.ctx.localModelClient.status().state;
+		const changed = this.localState !== state;
+		this.localState = state;
+		return changed;
+	}
+
+	/** The state the Models page and the chat banner render: bridge health plus catalog freshness. */
+	localStatus(): LocalModelStatusView {
+		return {
+			...this.ctx.localModelClient.status(),
+			stale: this.localStale,
+			...(this.localError ? { catalogError: this.localError } : {}),
+			providers: this.localProviders().length,
+		};
+	}
+
+	/** Whether a model id can run now, and if not, which "not" the user should be told about. */
+	unavailableReason(policyModel: string): ModelUnavailableReason {
+		if (this.known(policyModel)) {
+			return 'none';
+		}
+		const ref = parseModelRef(policyModel);
+		if (ref.scope !== 'local') {
+			return 'unknown';
+		}
+		const state = this.ctx.localModelClient.status().state;
+		if (state === 'missing') {
+			return 'local-missing';
+		}
+		if (state === 'incompatible') {
+			return 'local-incompatible';
+		}
+		if (state !== 'ready') {
+			return 'local-disconnected';
+		}
+		return 'unknown';
+	}
+
+	/** The Reconnect action: re-hello, then read the catalog the recovered host now owns. */
+	async reconnectLocalHost(): Promise<boolean> {
+		const ok = await this.ctx.localModelClient.reconnect();
+		await this.refreshLocalCatalog(true, true);
+		return ok;
 	}
 
 	/** Read-only local provider summary for the remote Settings page. */
 	localProviders(): LocalProviderRow[] {
-		const rows = new Map<string, LocalProviderRow>();
+		const counts = new Map<string, number>();
+		const chosen = new Map<string, ModelChoice>();
 		for (const choice of this.localChoices) {
 			const ref = parseModelRef(choice.id);
 			const providerId = ref.providerId ?? choice.id;
-			if (rows.has(providerId)) {
-				continue;
+			counts.set(providerId, (counts.get(providerId) ?? 0) + 1);
+			// The row names the provider's configured default; the first listed model is only a
+			// fallback when the endpoint does not list the default or no default is marked.
+			const current = chosen.get(providerId);
+			if (!current || (choice.default && !current.default)) {
+				chosen.set(providerId, choice);
 			}
+		}
+		const rows: LocalProviderRow[] = [];
+		for (const [providerId, choice] of chosen) {
 			const profile = this.localProfiles[choice.id];
-			rows.set(providerId, {
+			rows.push({
 				id: providerId,
 				definitionId: choice.definitionId,
 				providerLabel: choice.providerLabel,
 				base: profile?.base ?? '',
 				model: profile?.model ?? choice.modelId ?? '',
+				models: counts.get(providerId) ?? 1,
 				needsKey: choice.needsKey,
 				scope: 'local',
 			});
 		}
-		return [...rows.values()];
+		return rows;
 	}
 
 	/**
@@ -920,10 +1025,18 @@ export class Model extends Service {
 		}
 	}
 
+	/**
+	 * A local provider edit arrived from the other extension host: re-read only the local catalog,
+	 * forced past the local host's model-list cache. Remote endpoints keep their caches.
+	 */
+	invalidateLocalCatalog(): void {
+		void this.refreshLocalCatalog(true, true);
+	}
+
 	invalidateCatalog(providerId?: string): void {
 		this.runtime.invalidateCatalog(providerId);
-		this.localChoices = [];
-		this.localProfiles = {};
+		// Local rows survive an invalidation; the refresh below either replaces them or marks them
+		// stale. Clearing here is what used to turn a transient bridge failure into "no providers".
 		this.ctx.emit('model/catalog-changed');
 		void this.refreshLocalCatalog(true, true);
 	}

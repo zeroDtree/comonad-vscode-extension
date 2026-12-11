@@ -24,5 +24,19 @@ suite('Comonad Local extension', () => {
 		assert.equal(response.result?.protocol, 2);
 		assert.ok(response.result?.capabilities.includes('model.v1'));
 		assert.equal(typeof response.result?.localVersion, 'string');
+		const ping = await vscode.commands.executeCommand<{ ok: boolean }>('comonad.local.rpc', {
+			protocol: 2,
+			connectionId: 'test-connection',
+			requestId: 'test-ping',
+			method: 'bridge.ping',
+		});
+		assert.equal(ping.ok, true, 'the lease answers a ping while it is open');
+		const close = await vscode.commands.executeCommand<{ ok: boolean }>('comonad.local.rpc', {
+			protocol: 2,
+			connectionId: 'test-connection',
+			requestId: 'test-close',
+			method: 'bridge.close',
+		});
+		assert.equal(close.ok, true, 'the test leaves no lease behind');
 	});
 });

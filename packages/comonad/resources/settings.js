@@ -694,16 +694,35 @@
 		const entryId = ref.split(':')[0] || 'auto';
 		const providers = providersIn(models);
 		if (!providers.length) {
+			// The list is empty (a disconnected local host, or no provider at all). A stored ref still
+			// belongs on screen: hiding it and leaving the stale combo text was the contradiction the
+			// user saw as "No providers configured" above a named model.
 			if (provNode) {
 				provNode.innerHTML = '';
-				provNode.append(option(['', 'No providers configured'], ''));
-				provNode.value = '';
-				provNode.disabled = true;
+				if (ref && ref !== 'auto' && entryId) {
+					provNode.append(option([entryId, entryId], ''));
+					provNode.value = entryId;
+					provNode.disabled = false;
+				} else {
+					provNode.append(option(['', 'No providers configured'], ''));
+					provNode.value = '';
+					provNode.disabled = true;
+				}
 			}
 			node.innerHTML = '';
-			node.append(option(['', 'Add a provider…'], ''));
-			node.value = '';
-			node.disabled = true;
+			if (ref && ref !== 'auto') {
+				const label = ref + '  (unavailable)';
+				node.append(option([ref, label], ''));
+				node.value = ref;
+				node.disabled = false;
+				node._modelChoices = [{ id: ref, modelId: modelIdOf({ id: ref }), label }];
+			} else {
+				node.append(option(['', 'Add a provider…'], ''));
+				node.value = '';
+				node.disabled = true;
+				node._modelChoices = [];
+			}
+			refreshModelCombo(node);
 			return;
 		}
 		if (provNode) {
@@ -1511,6 +1530,10 @@
 	$('providers-save').addEventListener('click', () => post({ type: 'saveProviders', json: $('providers').value, scope: activeScope }));
 	$('providers-add').addEventListener('click', () => post({ type: 'configureModel', scope: activeScope }));
 	$('open-local-models').addEventListener('click', () => post({ type: 'openLocalModels' }));
+	const localReconnect = $('local-reconnect');
+	if (localReconnect) {
+		localReconnect.addEventListener('click', () => post({ type: 'reconnectLocal' }));
+	}
 	$('providers-probe').addEventListener('click', () => post({ type: 'probeProviders' }));
 	$('routes-save').addEventListener('click', () =>
 		post({
@@ -1856,41 +1879,95 @@
 	function renderLocalProviders() {
 		const node = $('local-provider-list');
 		const empty = $('local-provider-empty');
+		const status = $('local-provider-status');
+		const reconnect = $('local-reconnect');
 		if (!node) {
 			return;
 		}
 		node.innerHTML = '';
+		const host = (state && state.localModelHost) || {};
+		const hostState = host.state || 'idle';
 		const rows = (state && state.localProviders) || [];
+		const error = host.error || host.catalogError || '';
+		const stale = Boolean(host.stale);
+		if (status) {
+			status.textContent = localStatusText(host, rows.length, error);
+			status.dataset.state = hostState;
+			status.classList.toggle('is-error', hostState === 'missing' || hostState === 'incompatible' || hostState === 'degraded');
+		}
+		if (reconnect) {
+			reconnect.disabled = hostState === 'connecting' || hostState === 'missing';
+		}
 		if (empty) {
 			empty.hidden = rows.length > 0;
-			const hostState = state && state.localModelHost && state.localModelHost.state;
 			empty.textContent = !rows.length && hostState === 'missing'
 				? 'Comonad Local is not installed. Install the local model host extension to use local providers.'
 				: !rows.length && hostState === 'incompatible'
 					? 'Comonad Local has an incompatible version. Update both extensions.'
-					: 'No local providers configured.';
+					: !rows.length && hostState === 'degraded'
+						? 'Comonad Local is disconnected — press Reconnect.'
+						: !rows.length && hostState === 'connecting'
+							? 'Connecting to Comonad Local…'
+							: 'No local providers configured.';
 		}
 		for (const row of rows) {
 			const item = document.createElement('div');
 			item.className = 'provider-list-row';
 			const dot = document.createElement('span');
-			dot.className = 'provider-dot ' + (row.needsKey ? 'is-warn' : 'is-ok');
-			dot.title = row.needsKey ? 'no local key' : 'local provider';
+			dot.className = 'provider-dot ' + (row.needsKey || stale ? 'is-warn' : 'is-ok');
+			dot.title = stale
+				? 'local host disconnected — showing the last known catalog'
+				: row.needsKey ? 'no local key' : 'local provider';
 			const text = document.createElement('span');
 			text.className = 'provider-list-text';
-			text.textContent = [row.id, row.base, row.model].filter(Boolean).join(' · ');
+			text.textContent = [row.id, row.base, row.model, row.models > 1 ? row.models + ' models' : ''].filter(Boolean).join(' · ');
 			const badge = document.createElement('span');
 			badge.className = 'provider-origin';
 			badge.textContent = 'local';
 			const key = document.createElement('span');
-			key.className = 'provider-key ' + (row.needsKey ? 'is-missing' : 'is-stored');
-			key.textContent = row.needsKey ? 'missing key' : 'key ready';
-			key.title = row.needsKey
-				? 'No key on the local host — open Comonad Local Model Settings to add one'
-				: 'The local host holds a key for this provider';
+			key.className = 'provider-key ' + (stale || row.needsKey ? 'is-missing' : 'is-stored');
+			key.textContent = stale ? 'stale' : row.needsKey ? 'missing key' : 'key ready';
+			key.title = stale
+				? 'The local host could not be asked; this row is the last known state'
+				: row.needsKey
+					? 'No key on the local host — open Comonad Local Model Settings to add one'
+					: 'The local host holds a key for this provider';
 			item.append(dot, text, badge, key);
 			node.append(item);
 		}
+	}
+
+	/** The one-line bridge state above the local rows: Connected, Connecting, or why it is not. */
+	function localStatusText(host, count, error) {
+		const version = host && host.localVersion ? 'v' + host.localVersion : '';
+		const state = (host && host.state) || 'idle';
+		if (state === 'ready') {
+			const providers = count ? count + ' provider' + (count === 1 ? '' : 's') : 'no providers';
+			return ['Connected', version, providers, host.stale ? 'catalog stale' : '', host.lastOkAt ? 'last ok ' + ago(host.lastOkAt) : '']
+				.filter(Boolean)
+				.join(' · ');
+		}
+		if (state === 'connecting') {
+			return ['Connecting…', version].filter(Boolean).join(' · ');
+		}
+		if (state === 'degraded') {
+			return ['Disconnected', error, 'press Reconnect'].filter(Boolean).join(' · ');
+		}
+		if (state === 'missing') {
+			return 'Not installed — install the Comonad Local extension on this machine.';
+		}
+		if (state === 'incompatible') {
+			return ['Incompatible version', version, 'update both extensions'].filter(Boolean).join(' · ');
+		}
+		return 'Not available — install the Comonad Local extension on this machine.';
+	}
+
+	function ago(at) {
+		const seconds = Math.max(0, Math.round((Date.now() - Number(at)) / 1000));
+		if (seconds < 60) {
+			return seconds + 's ago';
+		}
+		return Math.round(seconds / 60) + 'm ago';
 	}
 
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */

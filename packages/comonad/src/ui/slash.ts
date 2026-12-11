@@ -270,7 +270,7 @@ export function slashCommands(ctx: Context): void {
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'localModelClient'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog'];
 
 /** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
 function skillListText(ctx: Context): string {
@@ -353,9 +353,22 @@ export function auditText(ctx: Context, callId: string): string {
 }
 
 function bridgeLabel(ctx: Context): string {
-	const status = ctx.localModelClient.status();
+	const status = ctx.model.localStatus();
 	if (status.state === 'ready') {
-		return `local + remote${status.localVersion ? ` (local ${status.localVersion})` : ''}`;
+		const parts = ['local + remote'];
+		if (status.localVersion) {
+			parts.push(`local ${status.localVersion}`);
+		}
+		if (status.stale) {
+			parts.push('catalog stale');
+		}
+		if (status.error) {
+			parts.push(status.error);
+		}
+		return parts.join(' · ');
+	}
+	if (status.state === 'missing') {
+		return 'remote only — Comonad Local is not installed';
 	}
 	return `remote only${status.error ? ` — ${status.error}` : ''}`;
 }

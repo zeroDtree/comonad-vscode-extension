@@ -578,7 +578,7 @@ suite('Cancellation', () => {
 	test('the model list is fetched off the state path and posted on its own', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /const refreshModels = \(\): void => \{/);
+		assert.match(panel, /const refreshModels = \(refreshLocal = false\): void => \{/);
 		assert.match(panel, /modelsInFlight/);
 		assert.match(panel, /modelsDirty/);
 		assert.match(panel, /type: 'models', models: lastModels/);

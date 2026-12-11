@@ -8,6 +8,7 @@
 	"comonad": {
 		"plugin": true,
 		"label": "Markdown math (KaTeX)",
+		"bundledDefault": true,
 		"webview": {
 			"entry": "src/webview.js",
 			"outfile": "resources/math.js"

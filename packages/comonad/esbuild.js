@@ -298,6 +298,7 @@ async function main() {
 						'broker.test': 'src/test/broker.test.ts',
 						'activation.test': 'src/test/activation.test.ts',
 						'local-extension.test': 'src/test/local-extension.test.ts',
+						'local-model-client.test': 'src/test/local-model-client.test.ts',
 						'agent-output.test': 'src/test/agent-output.test.ts',
 						'authorization.test': 'src/test/authorization.test.ts',
 						'cancellation.test': 'src/test/cancellation.test.ts',

@@ -56,6 +56,10 @@ declare module 'cordis' {
 		'llm/keys-changed'(): void;
 		/** The merged local/remote model catalog was refreshed or invalidated. */
 		'model/catalog-changed'(): void;
+		/** The local half of the catalog changed; remote endpoints are already cached. */
+		'model/local-catalog-changed'(): void;
+		/** The local host's bridge state or catalog freshness changed; panels repaint their status. */
+		'model/local-status-changed'(): void;
 		'tasks/changed'(): void;
 		'catalog/changed'(): void;
 		/** A slash command was registered or withdrawn: the composer's command menu may have changed. */

@@ -318,7 +318,7 @@ export function settingsPanel(ctx: Context): void {
 	let modelsInFlight: Promise<void> | null = null;
 	/** A forced refresh arrived while a fetch was running: its answer is already stale. */
 	let modelsDirty = false;
-	const refreshModels = (force = false): Promise<void> => {
+	const refreshModels = (force = false, scope: 'all' | 'local' = 'all'): Promise<void> => {
 		if (modelsInFlight) {
 			if (force) {
 				modelsDirty = true;
@@ -330,15 +330,17 @@ export function settingsPanel(ctx: Context): void {
 		}
 		modelsInFlight = (async () => {
 			try {
-				let refresh = force;
+				let refresh = force && scope === 'all';
+				let refreshLocal = force && scope === 'local';
 				for (;;) {
 					modelsDirty = false;
-					lastModels = await ctx.model.availableModels({ refresh });
+					lastModels = await ctx.model.availableModels({ refresh, refreshLocal });
 					modelsAt = Date.now();
 					if (!modelsDirty) {
 						break;
 					}
-					refresh = true;
+					refresh = scope === 'all';
+					refreshLocal = true;
 				}
 				if (panel) {
 					void panel.webview.postMessage({ type: 'models', models: lastModels });
@@ -501,7 +503,7 @@ export function settingsPanel(ctx: Context): void {
 			trusted: scope.trusted,
 			environment: { remote: ctx.host.remoteName() ?? '', sandbox: ctx.host.sandboxKind() },
 			localProviders: ctx.model.localProviders(),
-			localModelHost: ctx.localModelClient.status(),
+			localModelHost: ctx.model.localStatus(),
 		});
 		void refreshModels();
 	};
@@ -713,6 +715,17 @@ export function settingsPanel(ctx: Context): void {
 				case 'openLocalModels':
 					await vscode.commands.executeCommand('comonad.openLocalModelSettings');
 					break;
+				case 'reconnectLocal': {
+					const ok = await ctx.model.reconnectLocalHost();
+					void panel.webview.postMessage({
+						type: ok ? 'ok' : 'error',
+						message: ok
+							? 'Comonad Local reconnected.'
+							: 'Comonad Local is still unreachable — check that the extension is installed on this machine.',
+					});
+					void refreshModels(true);
+					break;
+				}
 				case 'configureModel':
 					await vscode.commands.executeCommand('comonad.configureModel', { scope: panelScope(message.scope) });
 					// A newly added provider shows without another click on List models. The probe goes
@@ -998,9 +1011,24 @@ export function settingsPanel(ctx: Context): void {
 		schedulePush();
 		void refreshModels(true);
 	});
+	// The local half moved: force the local read, but leave the remote endpoints on their cached
+	// lists. A local provider edit must not send every remote provider back to `/models`.
+	ctx.on('model/local-catalog-changed', () => {
+		schedulePush();
+		void refreshModels(true, 'local');
+	});
+	// A lease that expired and re-helloed changes the status card without changing the catalog;
+	// repaint the state (not the model list) so "Connected" is never a stale claim.
+	ctx.on('model/local-status-changed', schedulePush);
 	lastProviderSignature = providerSignature();
 
 	registerCommand(ctx, 'comonad.openSettings', () => open());
+	registerCommand(ctx, 'comonad.reconnectLocalModelHost', async () => {
+		const ok = await ctx.model.reconnectLocalHost();
+		void vscode.window.showInformationMessage(
+			ok ? 'Comonad: local model host reconnected.' : 'Comonad: local model host is still unreachable.',
+		);
+	});
 	registerCommand(ctx, 'comonad.openLocalModelSettings', async () => {
 		try {
 			await vscode.commands.executeCommand('comonad.local.openModelSettings');
@@ -1017,7 +1045,7 @@ export function settingsPanel(ctx: Context): void {
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
-settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog', 'localModelClient'];
+settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
 
 export async function pickModel(
 	ctx: Context,
@@ -1590,9 +1618,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       <div class="field">
         <label>Local providers (this computer)</label>
         <p class="hint">Read-only here. Local providers and their keys are managed by the UI-side Comonad Local extension.</p>
+        <p class="hint" id="local-provider-status"></p>
         <div id="local-provider-list" class="provider-list"></div>
         <p class="hint" id="local-provider-empty" hidden>No local providers configured.</p>
         <div class="row">
+          <button class="secondary" id="local-reconnect" type="button">Reconnect</button>
           <button class="secondary" id="open-local-models" type="button">Open Local Model Settings</button>
         </div>
       </div>

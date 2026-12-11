@@ -5621,7 +5621,22 @@
 		if (!state) {
 			return;
 		}
-		const detail = [state.detail, state.suspended ? '⏸ waiting for approval — send /resume' : ''].filter(Boolean).join('  ·  ');
+		// A local pick whose bridge is down cannot run; the status line is the one place above the
+		// composer that is always visible, so it carries the why and the way out.
+		const local = state.localHost;
+		const current = String(state.sessionModel || state.model || '');
+		const localNote =
+			local && current.indexOf('local/') === 0 && local.state !== 'ready'
+				? '⚠ Comonad Local ' +
+					(local.state === 'missing'
+						? 'is not installed'
+						: local.state === 'connecting'
+							? 'is connecting'
+							: 'is disconnected') +
+					(local.error ? ' (' + local.error + ')' : '') +
+					' — run "Comonad: Reconnect Local Model Host"'
+				: '';
+		const detail = [state.detail, state.suspended ? '⏸ waiting for approval — send /resume' : '', localNote].filter(Boolean).join('  ·  ');
 		$('status').textContent = detail;
 	}
 

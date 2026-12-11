@@ -487,6 +487,11 @@ export function chatPanel(ctx: Context): void {
 			})),
 			model: config.model,
 			modelLabel: ctx.model.describe(config.model),
+			// The active chat may pin its own model; the disconnect hint follows that one, not the
+			// global default the composer pill shows.
+			sessionModel: session?.policy.model ?? config.model,
+			// Bridge health travels with the snapshot: a stale local pick must say why it cannot run.
+			localHost: ctx.model.localStatus(),
 			// The list of models to pick from is not part of this snapshot: `refreshModels()` posts it
 			// on its own message, so a slow endpoint can never delay state.
 			historyScope,
@@ -918,7 +923,7 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
-	const refreshModels = (): void => {
+	const refreshModels = (refreshLocal = false): void => {
 		// A guest that just (re)attached gets the list known now instead of waiting for a read.
 		postModels();
 		if (!clients.size) {
@@ -932,7 +937,7 @@ export function chatPanel(ctx: Context): void {
 			try {
 				do {
 					modelsDirty = false;
-					lastModels = await ctx.model.availableModels();
+					lastModels = await ctx.model.availableModels(refreshLocal ? { refreshLocal: true } : undefined);
 					lastSetup = ctx.model.setupChoices();
 				} while (modelsDirty);
 				postModels();
@@ -1393,7 +1398,12 @@ export function chatPanel(ctx: Context): void {
 	ctx.on('llm/keys-changed', refreshSoon);
 	// The local catalog is loaded asynchronously (and changes when local providers
 	// are edited), so the merged model menu must re-read it without reopening the panel.
-	ctx.on('model/catalog-changed', refreshModels);
+	ctx.on('model/catalog-changed', () => refreshModels());
+	// A local edit forces the local read only; remote provider lists stay on their cache.
+	ctx.on('model/local-catalog-changed', () => refreshModels(true));
+	// A lease that expired does not change the list, but the status line above the composer must
+	// stop claiming a local model runs while the bridge is down.
+	ctx.on('model/local-status-changed', refreshState);
 	ctx.on('checkpoints/changed', changesSoon);
 	// The `/` menu is state, not a query: a new command (a plugin mounting, a file written) repaints it.
 	ctx.on('commands/changed', refreshSoon);

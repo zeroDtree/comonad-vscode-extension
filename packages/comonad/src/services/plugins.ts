@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -294,6 +294,8 @@ export class Plugins extends Service {
 	private mounting: Promise<void> | undefined = undefined;
 	/** The last thing this host wrote to each list, so its own write is not mistaken for an edit. */
 	private readonly written = new Map<string, string>();
+	/** Defaults installed by this process, for the one-time notice `main.ts` shows. */
+	private installedDefaults: string[] = [];
 
 	constructor(
 		ctx: Context,
@@ -321,13 +323,13 @@ export class Plugins extends Service {
 	 * loaded from the extension folder — an install is what puts a copy in the library, where the
 	 * modules a plugin requires resolve.
 	 */
-	bundled(): { id: string; label: string; dir: string }[] {
+	bundled(): { id: string; label: string; dir: string; default: boolean }[] {
 		const extension = this.ctx.host.extensionUri as vscode.Uri | undefined;
 		const folder = extension ? join(extension.fsPath, 'packages') : '';
 		if (!folder || !existsSync(folder)) {
 			return [];
 		}
-		const found: { id: string; label: string; dir: string }[] = [];
+		const found: { id: string; label: string; dir: string; default: boolean }[] = [];
 		for (const entry of readdirSync(folder, { withFileTypes: true })) {
 			if (!entry.isDirectory()) {
 				continue;
@@ -337,12 +339,17 @@ export class Plugins extends Service {
 				const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
 					name?: string;
 					displayName?: string;
-					comonad?: { plugin?: boolean; label?: string };
+					comonad?: { plugin?: boolean; label?: string; bundledDefault?: boolean };
 				};
 				if (!manifest.comonad?.plugin) {
 					continue;
 				}
-				found.push({ id: manifest.name ?? entry.name, label: manifest.comonad.label ?? manifest.displayName ?? entry.name, dir });
+				found.push({
+					id: manifest.name ?? entry.name,
+					label: manifest.comonad.label ?? manifest.displayName ?? entry.name,
+					dir,
+					default: manifest.comonad.bundledDefault === true,
+				});
 			} catch {
 				// A folder without a readable manifest is not a plugin source, and saying so once per
 				// folder is noise: the list is what a reader sees, and a source that installs wrong says so.
@@ -380,6 +387,119 @@ export class Plugins extends Service {
 		return updated;
 	}
 
+	/** The defaults installed by this process, cleared as it is read: one notice per real install. */
+	takeInstalledDefaults(): string[] {
+		const installed = this.installedDefaults;
+		this.installedDefaults = [];
+		return installed;
+	}
+
+	/**
+	 * Installs the bundled defaults a user has never decided about, once. The decision file is what
+	 * keeps an uninstall final: a row in either `cordis.yml` or the folder alone is not enough,
+	 * because a hand-deleted row and an uninstall look the same on the next start.
+	 *
+	 * This runs before `mountRows()` reads the list, so a fresh default is part of this same mount.
+	 */
+	private installDefaults(): void {
+		const sources = this.bundled().filter((source) => source.default);
+		if (!sources.length) {
+			return;
+		}
+		const decisions = this.decisions();
+		let rows: ResolvedRow[] = [];
+		try {
+			rows = this.resolveRows().rows;
+		} catch (error) {
+			// A broken `cordis.yml` is reported by the mount itself; installing into that state would
+			// only make the report longer.
+			this.ctx.log.message(`plugins: defaults skipped, the plugin list cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		}
+		let changed = false;
+		for (const source of sources) {
+			if (decisions[source.id]) {
+				continue;
+			}
+			// A row the user already has — installed by hand or disabled — is a decision in itself.
+			if (rows.some((row) => row.id === source.id)) {
+				decisions[source.id] = 'installed';
+				changed = true;
+				continue;
+			}
+			try {
+				const target = join(this.library, source.id);
+				cpSync(source.dir, target, { recursive: true, force: true });
+				if (!existsSync(this.userFile)) {
+					mkdirSync(dirname(this.userFile), { recursive: true });
+				}
+				writeRow(this.userFile, { id: source.id, name: `./plugins/${source.id}/${this.entryOf(source.id)}` });
+				this.written.set(this.userFile, readFileSync(this.userFile, 'utf8'));
+				decisions[source.id] = 'installed';
+				changed = true;
+				this.installedDefaults.push(source.id);
+				this.ctx.log.message(`plugins: installed the bundled default ${source.id}`);
+			} catch (error) {
+				// No decision is written: the next start retries a copy that may have been interrupted.
+				this.ctx.log.message(
+					`plugins: could not install the bundled default ${source.id}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		}
+		if (changed) {
+			this.writeDecisions(decisions);
+		}
+	}
+
+	/** What the user decided about each bundled default: `installed` or `uninstalled`. */
+	private decisions(): Record<string, 'installed' | 'uninstalled'> {
+		try {
+			const parsed = JSON.parse(readFileSync(this.defaultsFile, 'utf8')) as unknown;
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+				return {};
+			}
+			const decisions: Record<string, 'installed' | 'uninstalled'> = {};
+			for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+				if (value === 'installed' || value === 'uninstalled') {
+					decisions[id] = value;
+				}
+			}
+			return decisions;
+		} catch {
+			// Missing or unreadable: no decision has been made yet, and a corrupt file is rewritten by
+			// the next install rather than blocking it.
+			return {};
+		}
+	}
+
+	private rememberDefault(id: string, decision: 'installed' | 'uninstalled'): void {
+		try {
+			const decisions = this.decisions();
+			if (decisions[id] === decision) {
+				return;
+			}
+			decisions[id] = decision;
+			this.writeDecisions(decisions);
+		} catch (error) {
+			this.ctx.log.message(`plugins: could not record the default decision for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	private writeDecisions(decisions: Record<string, 'installed' | 'uninstalled'>): void {
+		try {
+			mkdirSync(this.library, { recursive: true });
+			const temp = `${this.defaultsFile}.${process.pid}.tmp`;
+			writeFileSync(temp, `${JSON.stringify(decisions, null, 2)}\n`);
+			renameSync(temp, this.defaultsFile);
+		} catch (error) {
+			this.ctx.log.message(`plugins: could not write the default decisions: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	private get defaultsFile(): string {
+		return join(this.library, '.defaults.json');
+	}
+
 	/**
 	 * Installs a plugin from a folder: the files are copied into the library and a row naming them is
 	 * written into the user's `cordis.yml` — the same two steps a user would take by hand, and the two
@@ -402,6 +522,10 @@ export class Plugins extends Service {
 		}
 		writeRow(this.userFile, { id: name, name: `./plugins/${name}/${this.entryOf(name)}` });
 		this.written.set(this.userFile, readFileSync(this.userFile, 'utf8'));
+		if (this.bundled().some((source) => source.id === name)) {
+			// A manual install is the user saying yes; clear a previous no.
+			this.rememberDefault(name, 'installed');
+		}
 		return this.reconcile();
 	}
 
@@ -460,6 +584,10 @@ export class Plugins extends Service {
 		const states = await this.apply(id);
 		if (dir) {
 			rmSync(dir, { recursive: true, force: true });
+		}
+		if (this.bundled().some((source) => source.id === id && source.default)) {
+			// The same two steps taken back, and a note never to put them back on the next start.
+			this.rememberDefault(id, 'uninstalled');
 		}
 		return states;
 	}
@@ -626,7 +754,9 @@ export class Plugins extends Service {
 		});
 		try {
 			// Before a row is imported: a bundled plugin's installed copy is what the tree loads, and
-			// it has to be this build's, not the one from the day it was installed.
+			// it has to be this build's, not the one from the day it was installed. A bundled default
+			// is copied (once) before the list is read, so the same mount loads it.
+			this.installDefaults();
 			this.refreshBundled();
 			return await this.mountRows();
 		} finally {

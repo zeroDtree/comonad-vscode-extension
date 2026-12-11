@@ -4,6 +4,29 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.7] — 2026-12-11
+
+- feat(plugin): the bundled Markdown math (KaTeX) plugin is installed by default on first run. Disable or uninstall it in Settings → Plugins; the decision is remembered in `~/.comonad/plugins/.defaults.json` and it is never re-added automatically. PDF documents stays opt-in.
+
+## [0.7.6] — 2026-12-11
+
+- fix(local): the catalog notification ran in the app context and threw `cannot get property "log" without inject`, so a local provider edit never refreshed the remote window. It now lives in an injected plugin (`localCatalog`) with a debounced, logged handler.
+- fix(local): the remote "Local providers" row names the configured default model instead of the first model the endpoint lists, and shows how many models the provider offers.
+- feat(local): a failed catalog notification is written to the `Comonad Local` output channel instead of being swallowed.
+
+## [0.7.5] — 2026-12-11
+
+- feat(local): provider edits are pushed to open remote windows. Saving/deleting in the local panel, setting or forgetting a key, and a hand-edited `~/.comonad-local/settings.json` all notify the workspace extension, which re-reads only the local catalog (forced past the local host's model-list cache). The 60-second refresh and the **Refresh** button remain the fallback.
+
+## [0.7.4] — 2026-12-11
+
+- fix(local): the bridge lease no longer strands a remote window. An idle, slept or restarted local host recovers on the next call (ping → re-hello → one retry); `connection is not open` is no longer terminal until Reload Window.
+- fix(local): a failed catalog read keeps the last known local rows as stale instead of clearing them and reporting "Model profile … is gone".
+- feat(settings): the local provider card shows Connected / Connecting / Disconnected with the reason and a **Reconnect** button; `Comonad: Reconnect Local Model Host` does the same from the palette.
+- fix(settings): the Default model combo no longer keeps a stale label when the model list is empty.
+- feat(chat): a local model whose bridge is down says so in the status line instead of only failing the turn.
+- perf(streaming): `model.next` waits up to 1 s for an event instead of polling every 75 ms; the local host still returns on the first event.
+
 ## [0.7.3] — 2026-12-10
 
 - feat(versioning): synchronize versioning across extensions and update related scripts

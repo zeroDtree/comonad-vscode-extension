@@ -139,7 +139,7 @@ import type { Plugins, PluginState } from '../services/plugins';
 import { pluginNodeStatus, pluginTree, type PluginNode } from '../lib/plugins';
 import { slashCommands } from '../ui/slash';
 import { harnessAliases, harnessCompat } from '../plugins/harness';
-import { pluginHost, readRows, writeRow } from '../services/plugins';
+import { pluginHost, readRows, removeRow, writeRow } from '../services/plugins';
 import { COMONAD_BLOCK, COMONAD_BLOCKS, type PromptBlock } from '../lib/blocks';
 import { applyPromptLayout, defaultPromptLayout, mergeToolLayout, parsePromptLayout, parseToolLayout } from '../lib/prompt-layout';
 import { webPlan } from '../services/web-tokenizers';
@@ -3859,6 +3859,105 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('a bundled default plugin is installed once and its decisions are remembered', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const extension = join(kernel.root, 'extension');
+			const source = join(extension, 'packages', 'demo');
+			mkdirSync(join(source, 'dist'), { recursive: true });
+			writeFileSync(
+				join(source, 'package.json'),
+				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
+			);
+			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
+			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+
+			const home = kernel.host.home();
+			const library = join(home, '.comonad', 'plugins');
+			const userFile = join(home, '.comonad', 'cordis.yml');
+			const decisionsFile = join(library, '.defaults.json');
+			await kernel.ctx.plugin(pluginHost, { rows: [], plugins: {} });
+
+			assert.ok(existsSync(join(library, 'demo', 'dist', 'index.js')), 'the default is copied into the library');
+			assert.deepStrictEqual(readRows(userFile).map((row) => row.id), ['demo'], 'and written into the user list');
+			assert.deepStrictEqual(kernel.ctx.plugins.takeInstalledDefaults(), ['demo'], 'the notice is owed once');
+			assert.match(readFileSync(decisionsFile, 'utf8'), /"demo": "installed"/);
+
+			await kernel.ctx.plugins.reload();
+			assert.deepStrictEqual(kernel.ctx.plugins.takeInstalledDefaults(), [], 'a reload installs nothing new');
+			assert.deepStrictEqual(readRows(userFile).map((row) => row.id), ['demo'], 'and does not duplicate the row');
+
+			// Uninstall: the row and the folder go, and the decision says never again.
+			await kernel.ctx.plugins.uninstall('demo');
+			assert.ok(!existsSync(join(library, 'demo')), 'uninstall deletes the copy');
+			assert.deepStrictEqual(readRows(userFile), [], 'and the row');
+			assert.match(readFileSync(decisionsFile, 'utf8'), /"demo": "uninstalled"/);
+			await kernel.ctx.plugins.reload();
+			assert.ok(!existsSync(join(library, 'demo')), 'an uninstalled default is not put back');
+			assert.deepStrictEqual(readRows(userFile), []);
+
+			// A manual install is the user saying yes again; a hand-deleted row stays deleted.
+			await kernel.ctx.plugins.install(source, 'demo');
+			assert.match(readFileSync(decisionsFile, 'utf8'), /"demo": "installed"/);
+			assert.deepStrictEqual(readRows(userFile).map((row) => row.id), ['demo']);
+			removeRow(userFile, 'demo');
+			await kernel.ctx.plugins.reload();
+			assert.deepStrictEqual(readRows(userFile), [], 'a hand-deleted row is not resurrected');
+			assert.ok(existsSync(join(library, 'demo')), 'the installed copy is not deleted by a list edit');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a disabled bundled default is remembered as a decision and not copied', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const extension = join(kernel.root, 'extension');
+			const source = join(extension, 'packages', 'demo');
+			mkdirSync(join(source, 'dist'), { recursive: true });
+			writeFileSync(
+				join(source, 'package.json'),
+				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
+			);
+			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
+			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+
+			const home = kernel.host.home();
+			const userFile = join(home, '.comonad', 'cordis.yml');
+			writeRow(userFile, { id: 'demo', disabled: true });
+			await kernel.ctx.plugin(pluginHost, { rows: [], plugins: {} });
+			assert.ok(!existsSync(join(home, '.comonad', 'plugins', 'demo')), 'the user already has a row; nothing is copied');
+			assert.match(readFileSync(join(home, '.comonad', 'plugins', '.defaults.json'), 'utf8'), /"demo": "installed"/);
+			assert.deepStrictEqual(kernel.ctx.plugins.takeInstalledDefaults(), []);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a corrupt defaults decision file is treated as empty and rewritten', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const extension = join(kernel.root, 'extension');
+			const source = join(extension, 'packages', 'demo');
+			mkdirSync(join(source, 'dist'), { recursive: true });
+			writeFileSync(
+				join(source, 'package.json'),
+				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
+			);
+			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
+			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+
+			const library = join(kernel.host.home(), '.comonad', 'plugins');
+			mkdirSync(library, { recursive: true });
+			writeFileSync(join(library, '.defaults.json'), 'not json');
+			await kernel.ctx.plugin(pluginHost, { rows: [], plugins: {} });
+			assert.ok(existsSync(join(library, 'demo')), 'a broken decision file does not block the default');
+			assert.match(readFileSync(join(library, '.defaults.json'), 'utf8'), /"demo": "installed"/, 'and is rewritten as valid JSON');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('a plugin is only loaded from the workspace once the workspace is trusted', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -4741,6 +4840,58 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('a local provider edit reaches the workspace extension', () => {
+		const root = join(__dirname, '..', '..');
+		const local = join(root, '..', 'comonad-local');
+		const protocol = join(root, '..', 'protocol', 'src', 'commands.ts');
+		const notify = readFileSync(join(local, 'src', 'notify.ts'), 'utf8');
+		const panel = readFileSync(join(local, 'src', 'model-panel.ts'), 'utf8');
+		const extension = readFileSync(join(local, 'src', 'extension.ts'), 'utf8');
+		const settings = readFileSync(join(local, 'src', 'model', 'settings.ts'), 'utf8');
+		const app = readFileSync(join(root, 'src', 'app.ts'), 'utf8');
+		const receiver = readFileSync(join(root, 'src', 'plugins', 'local-catalog.ts'), 'utf8');
+		const events = readFileSync(join(root, 'src', 'events.ts'), 'utf8');
+		const settingsPanel = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const guest = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
+		assert.match(readFileSync(protocol, 'utf8'), /LOCAL_CATALOG_CHANGED_COMMAND/, 'the command id has one home');
+		assert.match(notify, /LOCAL_CATALOG_CHANGED_COMMAND/, 'the local sender uses it');
+		assert.match(receiver, /LOCAL_CATALOG_CHANGED_COMMAND/, 'the remote receiver uses it');
+		assert.match(receiver, /inject = \['model', 'log'\]/, 'the receiver injects what it reads');
+		assert.match(receiver, /invalidateLocalCatalog/, 'and only refreshes the local catalog');
+		assert.doesNotMatch(app, /LOCAL_CATALOG_CHANGED_COMMAND/, 'the app context registers nothing itself');
+		assert.match(app, /localCatalog/, 'the receiver is a plugin row');
+		assert.doesNotMatch(app, /'comonad\.remote\.modelCatalogChanged'/, 'no second copy of the id');
+		assert.match(settings, /async load\(\): Promise<boolean>/, 'a read reports whether the file changed');
+		assert.match(settings, /revision\(\): string/, 'and exposes the hash');
+		assert.ok((panel.match(/notifyChanged\(\)/g) || []).length >= 4, 'save/delete/reload/keys all notify');
+		assert.match(panel, /notifyRemoteCatalogChanged/, 'through the shared helper');
+		assert.match(notify, /setCatalogNotifyLog/, 'a failed delivery is visible');
+		assert.match(extension, /setCatalogNotifyLog/, 'wired to the local output channel');
+		assert.match(extension, /createFileSystemWatcher/, 'a hand edit is watched too');
+		assert.match(extension, /notifyRemoteCatalogChanged/, 'and notifies the same way');
+		assert.match(events, /'model\/local-catalog-changed'/, 'a local edit has its own event');
+		assert.match(settingsPanel, /refreshModels\(true, 'local'\)/, 'and does not force remote provider probes');
+		assert.match(guest, /row\.models > 1/, 'the local row says how many models the provider lists');
+	});
+
+	test('the local model card reports the bridge state and offers a reconnect', () => {
+		const root = join(__dirname, '..', '..');
+		const guest = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const chat = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		assert.match(panel, /id="local-provider-status"/, 'the card has a status line');
+		assert.match(panel, /id="local-reconnect"/, 'and a Reconnect button');
+		assert.match(panel, /localModelHost: ctx\.model\.localStatus\(\)/, 'the state carries catalog freshness');
+		assert.match(panel, /case 'reconnectLocal'/, 'the host answers the button');
+		assert.match(panel, /comonad\.reconnectLocalModelHost/, 'and the command palette can do the same');
+		assert.match(guest, /function localStatusText\(/, 'the guest names each bridge state');
+		assert.match(guest, /type: 'reconnectLocal'/, 'the button posts the reconnect message');
+		assert.match(guest, /local host disconnected/, 'a stale row says why it is stale');
+		const fillModels = guest.slice(guest.indexOf('function fillModels('), guest.indexOf('/** The routing pair'));
+		assert.match(fillModels, /refreshModelCombo\(node\)/, 'the empty branch resyncs the visible combo');
+		assert.match(chat, /Comonad: Reconnect Local Model Host/, 'the chat status line offers the command');
+	});
+
 	test('the settings guest boots against its document and asks the host for state', () => {
 		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
 		const posted: Array<{ type?: string }> = [];
@@ -5503,7 +5654,7 @@ suite('Cordis kernel', () => {
 		assert.ok(settings.includes('state.providerLayers'), 'the JSON editor reads the raw scope layer');
 		assert.ok(settings.includes('provider-origin'), 'provider rows show their layer');
 		assert.ok(
-			settings.includes("key.className = 'provider-key ' + (row.needsKey ? 'is-missing' : 'is-stored')"),
+			settings.includes("key.className = 'provider-key ' + (stale || row.needsKey ? 'is-missing' : 'is-stored')"),
 			'a local provider colours its key state like a remote row',
 		);
 		assert.ok(settings.includes('disableProvider') && settings.includes('forgetKey'), 'provider actions carry their scope');
@@ -10883,6 +11034,17 @@ suite('Explicit references', () => {
 });
 
 suite('Markdown math plugin', () => {
+	test('math is the bundled default and pdf stays opt-in', () => {
+		const math = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'comonad-plugin-math', 'package.json'), 'utf8')) as {
+			comonad?: { bundledDefault?: boolean };
+		};
+		const pdf = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'comonad-plugin-pdf', 'package.json'), 'utf8')) as {
+			comonad?: { bundledDefault?: boolean };
+		};
+		assert.strictEqual(math.comonad?.bundledDefault, true);
+		assert.strictEqual(pdf.comonad?.bundledDefault, undefined);
+	});
+
 	test('a chat asset contribution registers, replaces and removes with one event each', async () => {
 		const kernel = await createTestKernel();
 		try {

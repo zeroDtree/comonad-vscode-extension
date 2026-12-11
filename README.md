@@ -56,8 +56,8 @@ pnpm build
 Press `F5` to launch the Extension Development Host. To build an installable VSIX locally:
 
 ```sh
-./scripts/reinstall.sh --build-only   # writes comonad-0.7.3.vsix
-code --install-extension comonad-0.7.3.vsix
+./scripts/reinstall.sh --build-only   # writes comonad-0.7.7.vsix
+code --install-extension comonad-0.7.7.vsix
 ```
 
 ## Set up a model
@@ -87,6 +87,21 @@ They live in `~/.comonad-local/settings.json`, their keys live in the local exte
 catalogues as `Local` and `Remote`; `auto` prefers a key-ready local provider. A provider's
 **Default model** is used when that provider is selected without an explicit model; it does not hide
 the provider's other models.
+
+The local bridge is a lease: it is refreshed by use and survives idle windows, laptop sleep and a
+local extension-host restart. If it ever reports a disconnect, the next model call reconnects; the
+Models page shows the state and a **Reconnect** button, and **Comonad: Reconnect Local Model Host**
+does the same from the command palette. A disconnect never deletes local model rows — they stay
+visible, marked stale, and become usable again after the reconnect.
+
+Provider edits reach an open remote window without a reload: saving or deleting in **Comonad Local:
+Model Settings**, setting or forgetting a key, or hand-editing `~/.comonad-local/settings.json` all
+notify the remote side, which re-reads only the local catalog. The 60-second refresh and the Models
+**Refresh** button remain the fallback when a notification cannot be delivered.
+
+**Bundled plugins.** Markdown math (KaTeX) ships with Comonad and is installed by default on first
+run; disable or uninstall it in **Settings → Plugins**, and the decision is remembered. PDF
+documents stays opt-in.
 
 `DEEPSEEK_API_KEY` alone is enough for the default remote provider.
 

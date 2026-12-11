@@ -781,10 +781,17 @@ export class Agent extends Service {
 				// The chat remembers a model that no longer exists (or no provider exists at all).
 				// Nothing is substituted: the turn will fail with the same clear reason.
 				this.warned.add(session.id);
+				const reason = this.ctx.model.unavailableReason(session.policy.model);
 				const message =
 					session.policy.model === 'auto'
 						? 'No provider is configured — add one in Settings → Models, then pick a model.'
-						: `Model profile "${session.policy.model}" is gone — pick another model in the model menu.`;
+						: reason === 'local-disconnected'
+							? 'Comonad Local is disconnected — reconnect it in Settings → Models, or pick another model.'
+							: reason === 'local-missing'
+								? 'Comonad Local is not installed — install the local model host extension, or pick another model.'
+								: reason === 'local-incompatible'
+									? 'Comonad Local has an incompatible version — update both extensions, or pick another model.'
+									: `Model profile "${session.policy.model}" is gone — pick another model in the model menu.`;
 				this.notice({ sessionId: session.id, surface: input.surface }, message);
 			}
 			// The title is what the user wrote, not the picks they wrote it around: a prompt made only

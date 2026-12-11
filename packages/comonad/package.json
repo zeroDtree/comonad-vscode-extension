@@ -2,7 +2,7 @@
   "name": "comonad",
   "displayName": "Comonad Agent",
   "description": "Local-first, auditable coding agent: graph-orchestrated tool loop, sandboxed shell, checkpoints, hooks, subagents and MCP.",
-  "version": "0.7.3",
+  "version": "0.7.7",
   "publisher": "zeroDtree",
   "icon": "resources/icon.png",
   "license": "AGPL-3.0-only",
@@ -392,6 +392,11 @@
       {
         "command": "comonad.openLocalModelSettings",
         "title": "Comonad: Open Local Model Settings",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.reconnectLocalModelHost",
+        "title": "Comonad: Reconnect Local Model Host",
         "category": "Comonad"
       }
     ],

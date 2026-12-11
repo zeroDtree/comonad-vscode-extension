@@ -1463,6 +1463,14 @@ th {
 	cursor: default;
 }
 
+/* The bridge line above those rows: a disconnect is an error, not a hint. */
+#local-provider-status {
+	margin: 2px 0 6px;
+}
+#local-provider-status.is-error {
+	color: var(--st-danger);
+}
+
 /* Both sources exist: the chip becomes a pick of which one this endpoint uses. */
 .provider-key-choose {
 	cursor: pointer;

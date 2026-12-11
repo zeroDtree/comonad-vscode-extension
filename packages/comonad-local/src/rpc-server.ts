@@ -26,9 +26,12 @@ interface Connection {
 	id: string;
 	workspace?: string;
 	lastSeen: number;
+	/** Requests currently awaiting an answer; the lease must not expire under them. */
+	inFlight: number;
 }
 
 interface Buffer {
+	connectionId: string;
 	chunks: Map<number, string>;
 	size: number;
 }
@@ -37,6 +40,8 @@ export interface RpcServerOptions {
 	host: LocalModelHost;
 	localVersion: string;
 	connectionTtlMs?: number;
+	/** One line per lease event, so the local output channel can explain a stale remote client. */
+	log?: (line: string) => void;
 }
 
 /**
@@ -58,25 +63,34 @@ export class RpcServer {
 			return this.failure('unknown', 'invalid_request', 'invalid RPC request');
 		}
 		const request = value as RpcRequest;
+		const connection = request.method === 'bridge.hello' ? undefined : this.connections.get(request.connectionId);
+		if (request.method !== 'bridge.hello' && !connection) {
+			this.note(`request ${request.method} refused: connection closed ${shortId(request.connectionId)}`);
+			return this.failure(request.requestId, 'connection_closed', 'connection is not open');
+		}
+		if (connection) {
+			connection.inFlight += 1;
+			connection.lastSeen = Date.now();
+		}
 		try {
 			if (request.method === 'bridge.hello') {
-				return this.success(request, this.hello(request));
+				const renewed = this.connections.has(request.connectionId);
+				const result = this.hello(request);
+				this.note(`hello ${shortId(request.connectionId)}${renewed ? ' (renewed)' : ''}`);
+				return this.success(request, result);
 			}
-			const connection = this.connections.get(request.connectionId);
-			if (!connection) {
-				return this.failure(request.requestId, 'connection_closed', 'connection is not open');
-			}
-			connection.lastSeen = Date.now();
 			switch (request.method) {
 				case 'bridge.ping':
 					return this.success(request, { ok: true as const, protocol: PROTOCOL_VERSION });
 				case 'bridge.close':
 					this.connections.delete(request.connectionId);
+					this.dropBuffers(request.connectionId);
+					this.note(`close ${shortId(request.connectionId)}`);
 					return this.success(request, { ok: true as const, protocol: PROTOCOL_VERSION });
 				case 'model.catalog':
 					return this.success(request, await this.options.host.catalog((request.params ?? {}) as { refresh?: boolean }));
 				case 'model.open':
-					return this.success(request, this.openBuffer());
+					return this.success(request, this.openBuffer(request.connectionId));
 				case 'model.chunk': {
 					this.chunk((request.params ?? {}) as ModelChunkParams);
 					return this.success(request, { ok: true as const });
@@ -121,7 +135,15 @@ export class RpcServer {
 					return this.failure(request.requestId, 'method_not_found', `unknown method: ${String(request.method)}`);
 			}
 		} catch (error) {
-			return this.failure(request.requestId, this.codeFor(error), error instanceof Error ? error.message : String(error));
+			const code = this.codeFor(error);
+			const message = error instanceof Error ? error.message : String(error);
+			this.note(`request ${request.method} failed: ${code} ${message}`);
+			return this.failure(request.requestId, code, message);
+		} finally {
+			if (connection) {
+				connection.inFlight = Math.max(0, connection.inFlight - 1);
+				connection.lastSeen = Date.now();
+			}
 		}
 	}
 
@@ -141,6 +163,7 @@ export class RpcServer {
 			id: request.connectionId,
 			...(typeof params.workspace === 'string' && params.workspace ? { workspace: params.workspace } : {}),
 			lastSeen: Date.now(),
+			inFlight: 0,
 		});
 		return {
 			protocol: PROTOCOL_VERSION,
@@ -154,9 +177,9 @@ export class RpcServer {
 		};
 	}
 
-	private openBuffer(): ModelOpenResult {
+	private openBuffer(connectionId: string): ModelOpenResult {
 		const bufferId = randomUUID();
-		this.buffers.set(bufferId, { chunks: new Map(), size: 0 });
+		this.buffers.set(bufferId, { connectionId, chunks: new Map(), size: 0 });
 		return { bufferId };
 	}
 
@@ -207,10 +230,29 @@ export class RpcServer {
 	private cleanup(): void {
 		const now = Date.now();
 		for (const [id, connection] of this.connections) {
+			// A completion can run for minutes; the lease is about idleness, not wall clock.
+			if (connection.inFlight > 0) {
+				continue;
+			}
 			if (now - connection.lastSeen > (this.options.connectionTtlMs ?? 45_000)) {
 				this.connections.delete(id);
+				this.dropBuffers(id);
+				this.note(`ttl-expired ${shortId(id)}`);
 			}
 		}
+	}
+
+	/** A closed lease owns no half-uploaded request payloads. */
+	private dropBuffers(connectionId: string): void {
+		for (const [id, buffer] of this.buffers) {
+			if (buffer.connectionId === connectionId) {
+				this.buffers.delete(id);
+			}
+		}
+	}
+
+	private note(line: string): void {
+		this.options.log?.(line);
 	}
 
 	private success<R>(request: RpcRequest, result: R): RpcSuccess<R> {
@@ -245,4 +287,9 @@ export class RpcServer {
 		}
 		return 'internal';
 	}
+}
+
+/** Logs stay readable: a UUID is only useful as a short prefix. */
+function shortId(id: string): string {
+	return id.length > 8 ? id.slice(0, 8) : id;
 }

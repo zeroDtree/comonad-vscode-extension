@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { Context, type Fiber } from 'cordis';
 import * as comonad from './app';
 import { warmLoginPath } from './lib/sandbox';
+import type { Plugins } from './services/plugins';
 
 /** Extension entry: build the Cordis application and dispose it on deactivate. */
 
@@ -18,6 +19,24 @@ export async function activate(extension: vscode.ExtensionContext): Promise<void
 		void warmLoginPath();
 	}
 	ctx.log.message('comonad activated');
+	// A bundled default installed on this start is a one-time, non-modal notice: the Plugins tab is
+	// where it is turned off, and asking again on every start would be the wrong kind of reminder.
+	const plugins = ctx.get('plugins') as Plugins | undefined;
+	const installed = plugins?.takeInstalledDefaults() ?? [];
+	if (installed.length && extension.extensionMode !== vscode.ExtensionMode.Test) {
+		const labels = installed.map((id) => plugins?.bundled().find((source) => source.id === id)?.label ?? id);
+		const many = labels.length > 1;
+		void vscode.window
+			.showInformationMessage(
+				`Comonad enabled the bundled ${labels.map((label) => `"${label}"`).join(', ')} plugin${many ? 's' : ''}. Disable or uninstall ${many ? 'them' : 'it'} in Settings → Plugins.`,
+				'Open Settings',
+			)
+			.then((pick) => {
+				if (pick) {
+					void vscode.commands.executeCommand('comonad.openSettings');
+				}
+			});
+	}
 }
 
 export async function deactivate(): Promise<void> {

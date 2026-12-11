@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -95,12 +96,14 @@ export class LocalModelSettings {
 	readonly path: string;
 	private entriesValue: ProviderEntry[] = [];
 	private rawValue: Record<string, ProviderEntry> = {};
+	/** A hash of the last loaded provider set; the watcher and a save collapse into one notify. */
+	private revisionValue = '';
 
 	constructor(path = join(homedir(), '.comonad-local', 'settings.json')) {
 		this.path = path;
 	}
 
-	async load(): Promise<void> {
+	async load(): Promise<boolean> {
 		let raw: Record<string, unknown> = {};
 		try {
 			const parsed = JSON.parse(await readFile(this.path, 'utf8')) as unknown;
@@ -128,6 +131,15 @@ export class LocalModelSettings {
 		}
 		this.entriesValue = entries;
 		this.rawValue = clean;
+		const next = createHash('sha1').update(JSON.stringify(clean)).digest('hex').slice(0, 12);
+		const changed = next !== this.revisionValue;
+		this.revisionValue = next;
+		return changed;
+	}
+
+	/** The content hash the remote side logs and uses to ignore a duplicate notification. */
+	revision(): string {
+		return this.revisionValue;
 	}
 
 	entries(): ProviderEntry[] {

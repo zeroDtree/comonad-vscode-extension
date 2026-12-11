@@ -2,6 +2,7 @@
 const assert = require('node:assert');
 const { test } = require('node:test');
 const { mkdtempSync } = require('node:fs');
+const { readFile, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { LocalKeys, LocalModelHost, LocalModelSettings, RpcServer } = require('../dist/index.js');
@@ -170,4 +171,70 @@ test('rpc handshake advertises model v2 and refuses unconfigured catalogs', asyn
 	assert.equal(catalog.ok, false);
 	assert.equal(catalog.error.code, 'invalid_request');
 	server.dispose();
+});
+
+function rpc(method, connectionId, params = {}) {
+	return {
+		protocol: 2,
+		connectionId,
+		requestId: 'r-' + Math.random().toString(36).slice(2),
+		method,
+		params,
+	};
+}
+
+test('a lease survives an in-flight request and is re-helloable after it expires', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	const keys = new LocalKeys(secrets(), () => undefined);
+	let release;
+	const host = {
+		catalog: () => new Promise((resolve) => {
+			release = () => resolve({ choices: [], setup: [], profiles: {} });
+		}),
+		dispose() {},
+	};
+	const server = new RpcServer({ host, localVersion: 'test', connectionTtlMs: 10 });
+	const hello = await server.handle(rpc('bridge.hello', 'c1', { clientVersion: 'test' }));
+	assert.equal(hello.ok, true);
+	const pending = server.handle(rpc('model.catalog', 'c1'));
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	// The wall clock is past the TTL, but a request is still running: the lease must stay.
+	server.cleanup();
+	release();
+	const catalog = await pending;
+	assert.equal(catalog.ok, true);
+	assert.equal((await server.handle(rpc('bridge.ping', 'c1'))).ok, true);
+	// Idle now: the next sweep retires the lease, and the same id is accepted again by hello.
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	server.cleanup();
+	const closed = await server.handle(rpc('bridge.ping', 'c1'));
+	assert.equal(closed.ok, false);
+	assert.equal(closed.error.code, 'connection_closed');
+	assert.equal((await server.handle(rpc('bridge.hello', 'c1', { clientVersion: 'test' }))).ok, true);
+	assert.equal((await server.handle(rpc('bridge.ping', 'c1'))).ok, true);
+	server.dispose();
+});
+
+test('settings revision tells a real change from our own write', async () => {
+	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const settings = new LocalModelSettings(path);
+	assert.equal(await settings.load(), true, 'the first read establishes the hash');
+	assert.equal(await settings.load(), false, 'a re-read of the same file is not a change');
+	await settings.saveOne({
+		id: 'custom',
+		provider: 'custom',
+		base: 'http://127.0.0.1:3425/v1',
+		model: 'qwen3',
+	});
+	const revision = settings.revision();
+	assert.equal(await settings.load(), false, 'the write already moved the hash; the watcher must not notify again');
+	const external = JSON.parse(await readFile(path, 'utf8'));
+	external.providers.custom.model = 'qwen4';
+	await writeFile(path, JSON.stringify(external), 'utf8');
+	assert.equal(await settings.load(), true, 'an external edit is a change');
+	assert.notEqual(settings.revision(), revision);
+	await settings.delete('custom');
+	assert.equal(await settings.load(), false);
+	assert.equal(settings.entries().length, 0);
 });

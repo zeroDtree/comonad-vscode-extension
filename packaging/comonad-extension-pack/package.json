@@ -2,7 +2,7 @@
 	"name": "comonad-extension-pack",
 	"displayName": "Comonad Extension Pack",
 	"description": "Install the Comonad workspace extension and its local model host together.",
-	"version": "0.7.3",
+	"version": "0.7.7",
 	"publisher": "zeroDtree",
 	"license": "AGPL-3.0-only",
 	"repository": {

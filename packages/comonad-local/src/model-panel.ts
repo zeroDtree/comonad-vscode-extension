@@ -8,6 +8,7 @@ import type { ProviderEntry } from '@comonad/model';
 import type { LocalModelHost } from './model/local-host';
 import type { LocalKeyStatus } from './model/keys';
 import type { LocalModelSettings } from './model/settings';
+import { notifyRemoteCatalogChanged } from './notify';
 
 interface ProviderRow {
 	id: string;
@@ -88,7 +89,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 	};
 
 	const notifyChanged = (): void => {
-		void vscode.commands.executeCommand('comonad.remote.modelCatalogChanged').then(undefined, () => undefined);
+		notifyRemoteCatalogChanged(settings.revision());
 	};
 
 	panel.webview.onDidReceiveMessage(async (message: Record<string, unknown>) => {
@@ -98,7 +99,9 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 					await postState();
 					break;
 				case 'reload':
-					await settings.load();
+					if (await settings.load()) {
+						notifyChanged();
+					}
 					await postState();
 					if (selected) {
 						await postDraft(settings.provider(selected));
@@ -175,6 +178,8 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 						});
 						return value;
 					});
+					// needsKey is part of the catalog the remote renders, not just this form.
+					notifyChanged();
 					await postDraft(entry);
 					await postState();
 					break;
@@ -183,6 +188,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 					const entry = message.draft as ProviderEntry | undefined;
 					if (entry?.base) {
 						await host.forgetKey(entry.base, entry.id || 'custom');
+						notifyChanged();
 						await postDraft(entry);
 						await postState();
 					}
