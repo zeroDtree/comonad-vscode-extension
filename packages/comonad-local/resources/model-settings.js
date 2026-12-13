@@ -8,7 +8,7 @@
 		selectedId: undefined,
 		draft: null,
 		definitions: [],
-		protocols: [],
+		wires: [],
 		key: undefined,
 		dirty: false,
 		isNew: true,
@@ -132,7 +132,7 @@
 			id: $('id').value.trim(),
 			provider: $('preset').value || undefined,
 			base: $('base').value.trim(),
-			protocol: $('protocol').value || undefined,
+			wire: $('wire').value || undefined,
 			model: $('model').value.trim() || undefined,
 			keySource: $('key-source').value,
 			keyEnv: $('key-env').value.trim() || null,
@@ -155,7 +155,7 @@
 		}
 		state.draft = message.entry;
 		state.definitions = message.definitions || state.definitions;
-		state.protocols = message.protocols || state.protocols;
+		state.wires = message.wires || state.wires;
 		state.key = message.key;
 		state.isNew = Boolean(message.isNew);
 		const entry = message.entry;
@@ -183,8 +183,8 @@
 		$('model-rules').value = json(entry.modelRules);
 		$('auth').value = json(entry.auth);
 		fillSelect('preset', state.definitions, entry.provider || entry.id);
-		const protocols = state.protocols.map((id) => ({ id, label: id }));
-		fillSelect('protocol', [{ id: '', label: 'Default' }, ...protocols], entry.protocol || '');
+		const wires = state.wires.map((id) => ({ id, label: id }));
+		fillSelect('wire', [{ id: '', label: 'Default (catalog family)' }, ...wires], entry.wire || '');
 		setChip(message.key);
 		const errors = message.errors || [];
 		$('form-errors').hidden = errors.length === 0;
@@ -301,7 +301,7 @@
 		if (!$('base').value.trim()) {
 			$('base').value = definition.base;
 		}
-		$('protocol').value = definition.protocol;
+		$('wire').value = definition.wire;
 		if (!$('model').value.trim() && definition.models.length) {
 			$('model').value = definition.models[0];
 		}

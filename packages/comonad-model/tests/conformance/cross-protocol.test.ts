@@ -75,8 +75,9 @@ const SCENARIOS: Scenario[] = [
 		vendor: {
 			apiVersion: 1,
 			id: 'matrix-openai',
-			protocol: 'openai-chat',
-			defaults: { baseURL: 'https://x.test' },
+			baseURL: 'https://x.test',
+			wires: { 'chat-completions': { protocol: 'openai-chat' } },
+			defaultWire: 'chat-completions',
 		},
 		instance: makeFakeEntry({ id: 'one', provider: 'matrix-openai', base: 'https://x.test', model: 'm' }),
 		fixture: {

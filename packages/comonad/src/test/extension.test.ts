@@ -6281,7 +6281,8 @@ suite('Cordis kernel', () => {
 					return { message: { role: 'assistant', content: 'still answered' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			// The opt-in flag names the cause; without it a completion is still just empty text.
+			// A reasoning-only completion is an error with or without the opt-in hint: an empty
+			// answer is not a successful one.
 			await assert.rejects(
 				kernel.ctx.model.complete({
 					model: 'auto',
@@ -6293,9 +6294,9 @@ suite('Cordis kernel', () => {
 				}),
 				/reasoning but no text/,
 			);
-			assert.strictEqual(
-				await kernel.ctx.model.complete({ model: 'auto', system: 'sys', prompt: 'user', ctx: makeCtx('test', 0, 'compaction'), options: { reasoningEffort: 'none' } }),
-				'',
+			await assert.rejects(
+				kernel.ctx.model.complete({ model: 'auto', system: 'sys', prompt: 'user', ctx: makeCtx('test', 0, 'compaction'), options: { reasoningEffort: 'none' } }),
+				/reasoning but no text/,
 			);
 
 			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'reasoning-only');
@@ -9599,7 +9600,7 @@ suite('Plan tools', () => {
 				context,
 			);
 			assert.strictEqual(malformed.isError, true);
-			assert.match(malformed.content, /edit 1 must be an object with string old and new/);
+			assert.match(malformed.content, /edit 1 must be an object with string old and new|edits\[0\]\.old must be string/);
 		} finally {
 			await kernel.dispose();
 		}

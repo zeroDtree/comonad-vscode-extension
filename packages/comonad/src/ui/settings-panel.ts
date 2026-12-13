@@ -1222,7 +1222,7 @@ export async function configureModel(
 		const picked = await vscode.window.showQuickPick(
 			ordered.map((def) => ({
 				label: providerLabelFor(def.id),
-				description: def.defaults?.baseURL ?? 'base URL entered next',
+				description: def.baseURL ?? 'base URL entered next',
 				id: def.id,
 			})),
 			{ title: 'Add a provider', ignoreFocusOut: true },
@@ -1297,7 +1297,7 @@ export async function configureModel(
 	const scopedExisting = targetExisting && targetExisting !== null ? targetExisting : undefined;
 
 	// --- base: the scoped/effective entry first, then the definition default ---
-	const defaultBase = scopedExisting?.base ?? effectiveExisting?.base ?? def.defaults?.baseURL?.trim();
+	const defaultBase = scopedExisting?.base ?? effectiveExisting?.base ?? def.baseURL?.trim();
 	let base: string;
 	if (defaultBase) {
 		const answer = await vscode.window.showInputBox({

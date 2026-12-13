@@ -70,18 +70,21 @@ export {
 	mergeHeaders,
 	mergeModels,
 	mergeRetry,
+	mergeTimeouts,
 	mergeWire,
-	protocolIdFor,
 	validateOptions,
+	wireKeyFor,
+	wireOf,
 } from './config/merge';
 export type { MergeRule, MergeRuleRow } from './config/merge';
 export { keyEnvNames, resolveProvider } from './config/resolve';
 export { resolveProviderLayers } from './config/provider-layers';
 export type { ResolvedProviderLayers } from './config/provider-layers';
-export { definitionIdOf, DEFAULT_RETRY_POLICY } from './config/schema';
+export { DEFAULT_LIVENESS, DEFAULT_RETRY_POLICY, definitionIdOf } from './config/schema';
 export type {
-	ProviderDefaults,
+	Liveness,
 	ProviderDefinition,
+	ProviderWire,
 	KeyProvider,
 	OptionField,
 	OptionSchema,
@@ -98,6 +101,7 @@ export type {
 	RetryPolicy,
 	HeaderHook,
 } from './config/schema';
+export { parseArguments, validateToolCall } from './protocols/tool-call';
 export { costFor, isPriced } from './pricing/cost';
 export { ModelCatalog, shapeModelIds } from './runtime/catalog';
 export { fallbackChain } from './runtime/fallback';
@@ -105,7 +109,7 @@ export { chatRequest, modelsRequest } from './runtime/request';
 export { backoffMs, planRetry, sleep } from './runtime/retry';
 export type { RetryPlan } from './runtime/retry';
 export { ModelRuntime, formatModelRef, parseModelRef } from './runtime/runtime';
-export type { CompleteRequest, Disposable, ModelRef, ModelScope, ModelRuntimeDeps, ResolvedCall } from './runtime/runtime';
+export type { CompleteRequest, Disposable, ModelRef, ModelRoute, ModelScope, ModelRuntimeDeps, ResolvedCall } from './runtime/runtime';
 export { addUsage } from './runtime/usage';
 export { RecordingTransport, formatSse } from './replay/record';
 export { ReplayTransport } from './replay/replay-transport';

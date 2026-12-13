@@ -61,6 +61,8 @@ export interface ModelChoice {
 	scope?: 'local' | 'remote';
 	/** The provider's configured default model. */
 	default?: boolean;
+	/** The catalog family (and therefore the wire) this model runs on. */
+	family?: string;
 }
 
 /** A provider not configured yet, offered as a setup row rather than a resolvable ref. */
@@ -234,6 +236,7 @@ export class Model extends Service {
 			transport: new HttpTransport(),
 			keys,
 			entries: () => providersOf(this.ctx.settings.get()),
+			log: (line) => this.ctx.log.message(line),
 		});
 		for (const protocol of [openaiChatProtocol, anthropicMessagesProtocol, geminiProtocol]) {
 			this.runtime.registerProtocol(protocol);
@@ -379,7 +382,7 @@ export class Model extends Service {
 		const declared = typeof wire.options.thinkingOff === 'string' ? wire.options.thinkingOff : '';
 		const key = `${ref}|${declared}|${wire.baseURL}`;
 		// The retry never asks for less than the first attempt; the catalog only lowers the headroom.
-		const ceiling = wire.models.get(model)?.maxOutput ?? call.thinkingMaxTokens;
+		const ceiling = this.modelInfo(routed.model)?.maxOutput ?? wire.models.get(model)?.maxOutput ?? call.thinkingMaxTokens;
 		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
 		const attempt = (effort: string, maxTokens: number): Promise<string> =>
 			this.complete({
@@ -482,7 +485,8 @@ export class Model extends Service {
 		const candidates: Candidate[] = [];
 		let position = 0;
 		for (const instance of instances) {
-			const resolved = await this.resolveCall(instance.id);
+			const ctx = this.ctxOf();
+			const resolved = await this.resolveCall(instance.id, ctx);
 			const hasKey = resolved.provider.keySource !== 'none';
 			const where = hasKey
 				? ''
@@ -496,13 +500,19 @@ export class Model extends Service {
 				if (options.refresh) {
 					this.runtime.invalidateCatalog(instance.id);
 				}
-				listed = await this.runtime.listModels(instance.id, this.ctxOf());
+				listed = await this.runtime.listModels(instance.id, ctx);
 			} catch (error) {
 				failed = true;
 				this.ctx.log.message(`model list of ${instance.id} failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			const models: ModelInfo[] = listed.length ? listed : this.catalogModels(instance);
 			for (const info of models) {
+				// A model whose family this provider declares no wire for cannot run: hide it
+				// instead of offering a row that fails on its first call.
+				const route = this.runtime.routeOf(instance, info);
+				if (!route) {
+					continue;
+				}
 				const label = info.label?.trim() || info.id;
 				const ref = formatModelId(instance.id, info.id);
 				this.labels.set(ref, label);
@@ -517,6 +527,7 @@ export class Model extends Service {
 						providerLabel: providerLabelFor(definitionIdOf(instance)),
 						scope: 'remote',
 						default: instance.model === info.id,
+						family: route.wireKey,
 					},
 					position: position++,
 					declared: instance.model === info.id,
@@ -595,7 +606,7 @@ export class Model extends Service {
 			if (configured.some((entry) => definitionIdOf(entry) === def.id)) {
 				continue;
 			}
-			const base = def.defaults?.baseURL?.trim();
+			const base = def.baseURL?.trim();
 			if (!base) {
 				continue;
 			}
@@ -929,8 +940,9 @@ export class Model extends Service {
 			return this.localProfiles[effective]?.info;
 		}
 		try {
-			const { wire, model } = this.preview(effective);
-			return wire.models.get(model);
+			const { wire, model, entry } = this.preview(effective);
+			// Live catalog facts (the endpoint's own limit/context) beat shipped ones.
+			return this.runtime.modelInfo(entry, model) ?? wire.models.get(model);
 		} catch {
 			return undefined;
 		}
@@ -1017,7 +1029,7 @@ export class Model extends Service {
 			if (!model) {
 				return 'no model — add a provider';
 			}
-			return this.labels.get(formatModelId(entry.id, model)) ?? wire.models.get(model)?.label ?? model;
+			return this.labels.get(formatModelId(entry.id, model)) ?? this.runtime.modelInfo(entry, model)?.label ?? wire.models.get(model)?.label ?? model;
 		} catch {
 			const wanted = policyModel.trim();
 			if (!wanted || wanted === 'auto') {
@@ -1047,8 +1059,8 @@ export class Model extends Service {
 		return this.runtime.previewCall(this.refFor(policyModel));
 	}
 
-	private async resolveCall(providerId: string) {
-		return this.runtime.resolveCall({ providerId });
+	private async resolveCall(providerId: string, ctx?: InvocationContext) {
+		return this.runtime.resolveCall({ providerId }, ctx);
 	}
 
 	private async resolveCallFor(policyModel: string) {

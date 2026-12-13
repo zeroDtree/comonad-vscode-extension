@@ -15,6 +15,8 @@ export interface TransportRequest {
 	/** The call's only cancellation channel. */
 	signal: AbortSignal;
 	ctx: InvocationContext;
+	/** The wire's liveness clocks. The transport owns connect and idle; the runtime owns progress. */
+	timeouts?: { connectMs?: number; idleMs?: number };
 }
 
 /** One server-sent event, before any protocol interpretation. */

@@ -34,12 +34,12 @@ function glmReasoning(body: Record<string, unknown>): void {
 export const glmProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'glm',
-	protocol: 'openai-chat',
 	keyEnv: ['ZAI_API_KEY', 'ZHIPUAI_API_KEY', 'GLM_API_KEY'],
-	defaults: {
-		baseURL: 'https://open.bigmodel.cn/api/paas/v4',
-		options: { thinkingOff: 'thinking' },
+	baseURL: 'https://open.bigmodel.cn/api/paas/v4',
+	wires: {
+		'chat-completions': { protocol: 'openai-chat', options: { thinkingOff: 'thinking' } },
 	},
+	defaultWire: 'chat-completions',
 	modelCatalog: [
 		{ id: 'glm-5.4', label: 'GLM-5.4', contextWindow: 1_048_576, maxOutput: 131_072 },
 		{ id: 'glm-5.3', label: 'GLM-5.3', contextWindow: 1_048_576, maxOutput: 131_072 },

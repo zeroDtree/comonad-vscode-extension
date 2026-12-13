@@ -21,6 +21,7 @@ import type {
 } from '../../types';
 import { ToolSlots } from './messages';
 import { OPENAI_CHAT_OPTIONS, chatBody, mapFinish, retryAfterMsOf, usageOf, type OpenAiStreamEvent } from './wire';
+import { validateToolCall } from '../tool-call';
 
 export { ToolSlots, toOpenAiMessages } from './messages';
 export { OPENAI_CHAT_OPTIONS, chatBody, mapFinish, retryAfterMsOf, usageOf } from './wire';
@@ -95,8 +96,12 @@ async function runChat(
 			if (request.ctx.signal.aborted) {
 				break;
 			}
-			if (!sse.data || sse.data === '[DONE]') {
+			if (!sse.data) {
 				continue;
+			}
+			if (sse.data === '[DONE]') {
+				// The terminator is the end of the answer, not a hint to wait for the socket.
+				break;
 			}
 			let event: OpenAiStreamEvent;
 			try {
@@ -117,11 +122,18 @@ async function runChat(
 			if (!delta) {
 				continue;
 			}
+			// Vendors disagree on the reasoning field name: `reasoning_content` (DeepSeek and
+			// friends), `reasoning` (OpenRouter), or `reasoning_details[].text`. Read all three,
+			// first non-empty wins, so thinking is visible instead of silently dropped.
+			const reasoningDelta =
+				delta.reasoning_content ||
+				(typeof delta.reasoning === 'string' ? delta.reasoning : '') ||
+				(delta.reasoning_details ?? []).map((detail) => detail.text ?? '').join('');
 			const calls = delta.tool_calls ?? [];
 			if (calls.length === 0) {
-				if (delta.reasoning_content) {
-					reasoning += delta.reasoning_content;
-					emit({ type: 'reasoning', text: delta.reasoning_content });
+				if (reasoningDelta) {
+					reasoning += reasoningDelta;
+					emit({ type: 'reasoning', text: reasoningDelta });
 				}
 				if (delta.content) {
 					content += delta.content;
@@ -133,9 +145,9 @@ async function runChat(
 				content += delta.content;
 				emit({ type: 'text', text: delta.content });
 			}
-			if (delta.reasoning_content) {
-				reasoning += delta.reasoning_content;
-				emit({ type: 'reasoning', text: delta.reasoning_content });
+			if (reasoningDelta) {
+				reasoning += reasoningDelta;
+				emit({ type: 'reasoning', text: reasoningDelta });
 			}
 			for (const [offset, call] of calls.entries()) {
 				const slot = slots.resolve({ index: call.index ?? offset, id: call.id });
@@ -178,7 +190,7 @@ async function runChat(
 
 	const calls = [...toolCalls.entries()]
 		.sort(([left], [right]) => left - right)
-		.map(([, call], index) => ({ ...call, id: call.id || `call_${index}` }));
+		.map(([, call], index) => validateToolCall({ ...call, id: call.id || `call_${index}` }));
 	const message: Message = {
 		role: 'assistant',
 		content,
@@ -218,8 +230,36 @@ async function runListModels(
 		if (!id || models.has(id)) {
 			continue;
 		}
-		const name = typeof row === 'string' ? '' : String((row as { name?: unknown }).name ?? (row as { display_name?: unknown }).display_name ?? '').trim();
-		models.set(id, name ? { id, label: name } : { id });
+		if (typeof row === 'string') {
+			models.set(id, { id });
+			continue;
+		}
+		const record = row as {
+			name?: unknown;
+			display_name?: unknown;
+			api?: unknown;
+			recommended_api?: unknown;
+			limit?: { context?: unknown; output?: unknown };
+		};
+		const name = String(record.name ?? record.display_name ?? '').trim();
+		// A gateway publishes one catalog for every wire it serves; `api` names the families
+		// (an object keyed by family), `recommended_api` picks one. This is what lets a model
+		// select its protocol instead of inheriting the provider's default.
+		const families =
+			record.api && typeof record.api === 'object' && !Array.isArray(record.api)
+				? Object.keys(record.api as Record<string, unknown>)
+				: undefined;
+		const recommendedFamily = typeof record.recommended_api === 'string' ? record.recommended_api : undefined;
+		const contextWindow = typeof record.limit?.context === 'number' ? record.limit.context : undefined;
+		const maxOutput = typeof record.limit?.output === 'number' ? record.limit.output : undefined;
+		models.set(id, {
+			id,
+			...(name ? { label: name } : {}),
+			...(families?.length ? { families } : {}),
+			...(recommendedFamily ? { recommendedFamily } : {}),
+			...(contextWindow ? { contextWindow } : {}),
+			...(maxOutput ? { maxOutput } : {}),
+		});
 	}
 	return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
 }

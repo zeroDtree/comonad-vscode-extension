@@ -13,6 +13,7 @@ import {
 	workspaceFirstScope,
 	writeSettings,
 } from '../lib/settings-file';
+import { sanitizeProviderLayer } from '../services/settings';
 
 const parsed = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8')) as unknown;
 
@@ -124,4 +125,29 @@ suite('Settings files', () => {
 		assert.strictEqual(settingsDisplayPath('', home), '');
 	});
 
+});
+
+suite('Provider wire settings', () => {
+	test('wire and per-clock timeouts parse', () => {
+		const { providers, errors } = sanitizeProviderLayer({
+			opencode: { base: 'https://opencode.ai', model: 'claude-haiku-5-5', wire: 'messages', timeouts: { idleMs: 5_000 } },
+		});
+		assert.deepStrictEqual(errors, []);
+		assert.strictEqual(providers.opencode?.wire, 'messages');
+		assert.deepStrictEqual(providers.opencode?.timeouts, { idleMs: 5_000 });
+	});
+
+	test('the retired protocol field reports the rename instead of being ignored', () => {
+		const { errors } = sanitizeProviderLayer({
+			legacy: { base: 'https://x.test', model: 'm', protocol: 'openai-chat' },
+		});
+		assert.ok(errors.some((error) => /renamed to "wire"/.test(error)));
+	});
+
+	test('a non-positive clock is refused', () => {
+		const { errors } = sanitizeProviderLayer({
+			bad: { base: 'https://x.test', model: 'm', timeouts: { connectMs: 0 } },
+		});
+		assert.ok(errors.some((error) => /timeouts\.connectMs/.test(error)));
+	});
 });

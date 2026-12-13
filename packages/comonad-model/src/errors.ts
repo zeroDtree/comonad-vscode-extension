@@ -31,6 +31,8 @@ export interface ModelErrorOptions {
 	retryable?: boolean;
 	/** The provider's request id when it sent one, for support and traces. */
 	providerRequestId?: string;
+	/** For `timeout`: which clock fired — the connection, the byte stream, or model progress. */
+	phase?: 'connect' | 'idle' | 'progress';
 	cause?: unknown;
 }
 
@@ -62,6 +64,8 @@ export class ModelError extends Error {
 	readonly retryAfterMs?: number;
 	readonly retryable: boolean;
 	readonly providerRequestId?: string;
+	/** Which liveness clock produced a `timeout`, when one did. */
+	readonly phase?: 'connect' | 'idle' | 'progress';
 
 	constructor(code: ModelErrorCode, message: string, options: ModelErrorOptions = {}) {
 		super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -72,6 +76,7 @@ export class ModelError extends Error {
 		this.retryAfterMs = options.retryAfterMs;
 		this.retryable = options.retryable ?? DEFAULT_RETRYABLE[code];
 		this.providerRequestId = options.providerRequestId;
+		this.phase = options.phase;
 	}
 }
 

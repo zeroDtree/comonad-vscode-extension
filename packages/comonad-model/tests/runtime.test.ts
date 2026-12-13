@@ -286,9 +286,9 @@ suite('runtime complete', () => {
 			(error: unknown) =>
 				error instanceof ModelError &&
 				error.code === 'empty_response' &&
-				/reasoning but no text/.test(error.message) &&
+				/reasoning but no text or tool calls/.test(error.message) &&
 				/7 output tokens, finish: length/.test(error.message) &&
-				/did not honor reasoningEffort "none"/.test(error.message),
+				/output budget was spent thinking/.test(error.message),
 		);
 	});
 
@@ -301,7 +301,7 @@ suite('runtime complete', () => {
 		);
 		await assert.rejects(
 			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), timeoutMs: 5 }),
-			(error: unknown) => error instanceof Error && error.name === 'TimeoutError',
+			(error: unknown) => error instanceof ModelError && error.code === 'timeout',
 		);
 	});
 });

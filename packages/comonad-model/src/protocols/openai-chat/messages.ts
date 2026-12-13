@@ -89,7 +89,9 @@ function toOpenAi(message: Message): Record<string, unknown> {
 				const entry: Record<string, unknown> = {
 					id: call.id,
 					type: 'function',
-					function: { name: call.name, arguments: call.arguments },
+					// A call the host marked malformed replays as `{}`: valid JSON, so the next
+					// request is not refused while the transcript keeps the call and its result.
+					function: { name: call.name, arguments: call.invalid ? '{}' : call.arguments },
 				};
 				// What the endpoint sent with the call goes back with it, verbatim and opaque.
 				if (call.extraContent) {

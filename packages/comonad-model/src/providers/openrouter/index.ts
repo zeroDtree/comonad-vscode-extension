@@ -10,13 +10,16 @@ import type { ProviderDefinition } from '../../config/schema';
 export const openrouterProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'openrouter',
-	protocol: 'openai-chat',
 	keyEnv: 'OPENROUTER_API_KEY',
-	defaults: {
-		baseURL: 'https://openrouter.ai/api/v1',
-		headers: {
-			'HTTP-Referer': 'https://github.com/zeroDtree/comonad-vscode-extension',
-			'X-OpenRouter-Title': 'Comonad',
+	baseURL: 'https://openrouter.ai/api/v1',
+	wires: {
+		'chat-completions': {
+			protocol: 'openai-chat',
+			headers: {
+				'HTTP-Referer': 'https://github.com/zeroDtree/comonad-vscode-extension',
+				'X-OpenRouter-Title': 'Comonad',
+			},
 		},
 	},
+	defaultWire: 'chat-completions',
 };

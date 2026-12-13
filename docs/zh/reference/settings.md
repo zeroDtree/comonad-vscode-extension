@@ -31,7 +31,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
 | `model` | `auto` | `auto` 优先 key-ready 的本地 provider，其次远程 provider；也可写 scoped ref：`local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
-| `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[聊天](/zh/guide/chat) |
+| `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family（自定义网关用）；否则由模型 catalog 的 family 选择——OpenCode Go 的 `claude-*` 因此走 Messages API。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[聊天](/zh/guide/chat) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 scoped ref 或 `auto`）。`local/...` route 走本地 host；缺省使用聊天自己的模型 |
 | `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off）、`low`、`medium`、`high`、`max`；受提供商的 `topEffort` 封顶 |
 

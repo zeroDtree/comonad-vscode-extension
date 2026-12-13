@@ -39,7 +39,7 @@ test('provider validation rejects bad URLs and keeps advanced fields', async () 
 		provider: 'custom',
 		base: 'http://127.0.0.1:3425/v1',
 		model: 'qwen3',
-		protocol: 'openai-chat',
+		wire: 'chat-completions',
 		keyEnv: ['CUSTOM_KEY'],
 		headers: { 'x-test': 'yes' },
 		options: { reasoningEffort: 'high' },

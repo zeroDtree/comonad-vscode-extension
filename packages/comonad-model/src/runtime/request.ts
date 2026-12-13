@@ -37,6 +37,7 @@ export function chatRequest(
 		body: JSON.stringify(body),
 		signal: ctx.signal,
 		ctx,
+		timeouts: wire.timeouts,
 	};
 }
 
@@ -59,5 +60,6 @@ export function modelsRequest(wire: ResolvedProvider, ctx: InvocationContext): T
 		headers: authed.headers,
 		signal: ctx.signal,
 		ctx,
+		timeouts: wire.timeouts,
 	};
 }

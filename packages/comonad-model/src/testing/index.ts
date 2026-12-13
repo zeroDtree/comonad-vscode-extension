@@ -122,8 +122,9 @@ export function makeFakeProvider(overrides: Partial<ProviderDefinition> = {}): P
 	return {
 		apiVersion: 1,
 		id: 'fake',
-		protocol: 'fake-chat',
-		defaults: { baseURL: 'https://fake.example', headers: {}, options: {} },
+		baseURL: 'https://fake.example',
+		wires: { 'chat-completions': { protocol: 'fake-chat', headers: {}, options: {} } },
+		defaultWire: 'chat-completions',
 		...overrides,
 	};
 }

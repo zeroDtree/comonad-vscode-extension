@@ -6,6 +6,11 @@
  * fields are ignored. `data: [DONE]` is passed through like any other payload — the
  * protocol decides what it means. Malformed JSON is the protocol's problem, not the
  * parser's; this layer only bounds the bytes.
+ *
+ * `idleMs` is the liveness clock for a body that stopped moving: a read that waits longer
+ * throws `timeout(phase: idle)` and cancels the stream, so "quiet" and "dead" stop being
+ * the same state. The consumer's own `return()` also cancels, which is what lets a
+ * protocol stop at `[DONE]`/`message_stop` instead of waiting for the socket to close.
  */
 import { ModelError } from '../errors';
 import { DEFAULT_SSE_LIMITS, type SseLimits } from './security';
@@ -15,6 +20,7 @@ import type { SseEvent } from './transport';
 export async function* parseSse(
 	stream: ReadableStream<Uint8Array>,
 	limits: SseLimits = DEFAULT_SSE_LIMITS,
+	idleMs?: number,
 ): AsyncIterable<SseEvent> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
@@ -64,9 +70,30 @@ export async function* parseSse(
 		}
 	};
 
+	/** One read, bounded by the idle clock when the wire declared one. */
+	const read = async () => {
+		if (idleMs === undefined) {
+			return reader.read();
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new ModelError('timeout', `no stream data for ${idleMs}ms`, { phase: 'idle' })),
+				idleMs,
+			);
+		});
+		try {
+			return await Promise.race([reader.read(), deadline]);
+		} finally {
+			if (timer) {
+				clearTimeout(timer);
+			}
+		}
+	};
+
 	try {
 		for (;;) {
-			const { done, value } = await reader.read();
+			const { done, value } = await read();
 			if (done) {
 				break;
 			}
@@ -90,6 +117,7 @@ export async function* parseSse(
 			yield pending;
 		}
 	} finally {
+		await reader.cancel().catch(() => undefined);
 		reader.releaseLock();
 	}
 }

@@ -76,7 +76,13 @@ Comonad ships with presets for the major API endpoints:
 | MiMo (Xiaomi) | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` |
 | Qwen (DashScope) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
 | OpenCode Go | `https://opencode.ai` | `OPENCODE_API_KEY` |
-| Custom | any OpenAI-compatible base URL | saved in the setup flow |
+| Custom | any compatible base URL | saved in the setup flow |
+
+A provider may speak several **wires** (API families) from one origin. The model catalog names each
+model's family, and that selects the wire — OpenCode Go sends `claude-*` through the Anthropic
+Messages API and `deepseek-*` through Chat Completions. A model whose family the provider does not
+declare is hidden from the menu and refused with a clear error. `"wire"` on a provider entry pins
+one wire for a custom gateway; `"timeouts"` overrides the connect/idle/progress clocks.
 
 **Remote providers** are configured with **Comonad: Configure Model Provider** in the remote window;
 their keys live in that extension's `SecretStorage`, and `keyEnv` reads the remote environment.

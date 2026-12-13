@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { MODEL_DEFINITIONS, MODEL_PROTOCOLS, providerLabel } from '@comonad/model-host';
+import { MODEL_DEFINITIONS, providerLabel } from '@comonad/model-host';
 import type { AuthScheme, ProviderEntry } from '@comonad/model';
 
 export interface LocalSettingsData {
@@ -13,7 +13,7 @@ export interface LocalSettingsData {
 export interface LocalProviderDraft {
 	id: string;
 	provider?: string;
-	protocol?: string;
+	wire?: string;
 	base: string;
 	model?: string;
 	keyEnv?: string | string[] | null;
@@ -31,7 +31,7 @@ export interface LocalProviderDraft {
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const DEFINITIONS = new Map(MODEL_DEFINITIONS.map((definition) => [definition.id, definition]));
-const PROTOCOLS = new Set(MODEL_PROTOCOLS.map((protocol) => protocol.id));
+const WIRES = new Set(MODEL_DEFINITIONS.flatMap((definition) => Object.keys(definition.wires)));
 
 export interface ProviderValidation {
 	entry?: ProviderEntry;
@@ -65,8 +65,8 @@ function sanitizeProvider(id: string, raw: unknown): ProviderEntry | undefined {
 	if (typeof value.provider === 'string') {
 		entry.provider = value.provider;
 	}
-	if (typeof value.protocol === 'string') {
-		entry.protocol = value.protocol;
+	if (typeof value.wire === 'string') {
+		entry.wire = value.wire;
 	}
 	if (typeof value.model === 'string') {
 		entry.model = value.model;
@@ -204,11 +204,14 @@ export class LocalModelSettings {
 			errors.push('base must be a valid URL');
 		}
 		const definitionId = typeof value.provider === 'string' ? value.provider : id;
-		if (!DEFINITIONS.has(definitionId)) {
+		const definition = DEFINITIONS.get(definitionId);
+		if (!definition) {
 			errors.push(`unknown provider definition "${definitionId}"`);
 		}
-		if (typeof value.protocol === 'string' && value.protocol && !PROTOCOLS.has(value.protocol)) {
-			errors.push(`unknown protocol "${value.protocol}"`);
+		if (typeof value.wire === 'string' && value.wire && !WIRES.has(value.wire)) {
+			errors.push(`unknown wire "${value.wire}"`);
+		} else if (typeof value.wire === 'string' && value.wire && definition && !definition.wires[value.wire]) {
+			errors.push(`provider "${definitionId}" declares no wire "${value.wire}"`);
 		}
 		let keyEnv: string | string[] | null | undefined;
 		if (value.keyEnv === null || value.keyEnv === undefined) {
@@ -275,7 +278,7 @@ export class LocalModelSettings {
 			id,
 			base,
 			...(typeof value.provider === 'string' ? { provider: value.provider } : {}),
-			...(typeof value.protocol === 'string' && value.protocol ? { protocol: value.protocol } : {}),
+			...(typeof value.wire === 'string' && value.wire ? { wire: value.wire } : {}),
 			...(typeof value.model === 'string' && value.model ? { model: value.model } : {}),
 			...(keyEnv !== undefined ? { keyEnv } : {}),
 			...(value.keySource === 'keychain' || value.keySource === 'env' ? { keySource: value.keySource } : {}),

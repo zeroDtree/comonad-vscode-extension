@@ -24,11 +24,12 @@ interface ProviderRow {
 const DEFINITIONS = MODEL_DEFINITIONS.map((definition) => ({
 	id: definition.id,
 	label: providerLabel(definition.id),
-	base: definition.defaults?.baseURL ?? '',
-	protocol: definition.protocol,
+	base: definition.baseURL ?? '',
+	wire: definition.defaultWire,
+	wires: Object.keys(definition.wires),
 	models: definition.modelCatalog?.map((model) => model.id) ?? [],
 }));
-const PROTOCOLS = MODEL_PROTOCOLS.map((protocol) => protocol.id);
+const WIRES = [...new Set(MODEL_DEFINITIONS.flatMap((definition) => Object.keys(definition.wires)))];
 
 /**
  * Local Provider Manager. The webview owns the form; this host owns the file,
@@ -82,7 +83,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 			entry: entry ?? null,
 			isNew: !entry?.id || selected !== entry.id,
 			definitions: DEFINITIONS,
-			protocols: PROTOCOLS,
+			wires: WIRES,
 			key,
 			errors,
 		});
@@ -119,7 +120,7 @@ export function showModelSettings(context: vscode.ExtensionContext, settings: Lo
 					selected = undefined;
 					await postDraft({
 						id: definition?.id ?? 'custom',
-						...(definition ? { provider: definition.id, protocol: definition.protocol, base: definition.base, model: definition.models[0] ?? '' } : { base: '' }),
+						...(definition ? { provider: definition.id, wire: definition.wire, base: definition.base, model: definition.models[0] ?? '' } : { base: '' }),
 					});
 					break;
 				}

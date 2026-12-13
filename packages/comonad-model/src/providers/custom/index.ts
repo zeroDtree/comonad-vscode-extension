@@ -9,6 +9,15 @@ import type { ProviderDefinition } from '../../config/schema';
 export const customProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'custom',
-	protocol: 'openai-chat',
-	defaults: {},
+	// A custom endpoint may speak any wire the build supports; the entry pins one with
+	// `wire`, and the catalog family selects it when the endpoint publishes families.
+	wires: {
+		'chat-completions': { protocol: 'openai-chat' },
+		messages: { protocol: 'anthropic-messages' },
+		'generate-content': { protocol: 'gemini' },
+	},
+	defaultWire: 'chat-completions',
+	familyOrder: ['chat-completions', 'messages', 'generate-content'],
+	// A gateway may publish `api` families; a plain endpoint that does not is unaffected.
+	routeFromCatalog: true,
 };

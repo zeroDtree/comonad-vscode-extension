@@ -28,6 +28,10 @@ export interface OpenAiStreamEvent {
 		delta?: {
 			content?: string | null;
 			reasoning_content?: string | null;
+			/** OpenRouter and some proxies call it `reasoning`. */
+			reasoning?: string | null;
+			/** The structured spelling: one entry per reasoning fragment. */
+			reasoning_details?: { type?: string; text?: string | null }[] | null;
 			tool_calls?: {
 				index?: number;
 				id?: string;

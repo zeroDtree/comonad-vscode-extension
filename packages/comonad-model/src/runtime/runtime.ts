@@ -9,7 +9,7 @@
  */
 import { assertApiVersion } from '../api-version';
 import { ModelError } from '../errors';
-import { mergeWire, protocolIdFor } from '../config/merge';
+import { mergeWire, wireKeyFor, wireOf } from '../config/merge';
 import { definitionIdOf } from '../config/schema';
 import { resolveProvider } from '../config/resolve';
 import type {
@@ -81,6 +81,8 @@ export interface ModelRuntimeDeps {
 	/** The configured providers, in menu order; the first one is `auto`. */
 	entries: () => ProviderEntry[];
 	catalogTtlMs?: number;
+	/** One line per resolved call (`wire=… protocol=…`); never contains key material. */
+	log?(line: string): void;
 }
 
 export interface ResolvedCall {
@@ -106,6 +108,12 @@ export interface Disposable {
 	dispose(): void;
 }
 
+/** A route without credentials: what the menus need to decide whether a model is runnable. */
+export interface ModelRoute {
+	wireKey: string;
+	protocolId: string;
+}
+
 export class ModelRuntime {
 	private readonly protocols = new Map<string, ProtocolDefinition>();
 	private readonly definitions = new Map<string, ProviderDefinition>();
@@ -125,13 +133,22 @@ export class ModelRuntime {
 	/** Registers a provider definition. The definition's apiVersion is checked against this build. */
 	registerDefinition(def: ProviderDefinition): Disposable {
 		assertApiVersion(def.apiVersion, `provider "${def.id}"`);
+		if (!def.wires || typeof def.wires !== 'object' || !def.defaultWire) {
+			throw new ModelError(
+				'invalid_request',
+				`provider "${def.id}" uses the retired protocol/defaults shape; declare "baseURL" and "wires" instead`,
+			);
+		}
+		if (!def.wires[def.defaultWire]) {
+			throw new ModelError('invalid_request', `provider "${def.id}" names no default wire "${def.defaultWire}"`);
+		}
 		this.definitions.set(def.id, def);
 		return { dispose: () => this.definitions.delete(def.id) };
 	}
 
 	/** One attempt over one provider: the conformance primitive and the retry engine's body. */
 	async stream(request: ChatRequest): Promise<ChatResult> {
-		const call = await this.resolveCall(parseModelRef(request.model));
+		const call = await this.resolveCall(parseModelRef(request.model), request.ctx);
 		const result = await this.attemptOne(call, request);
 		return {
 			...result,
@@ -142,7 +159,7 @@ export class ModelRuntime {
 	/** The full pipeline: resolve → retry → fallback → usage, notices on the event stream. */
 	async chat(request: ChatRequest): Promise<ChatResult> {
 		const parsed = parseModelRef(request.model);
-		const start = await this.resolveCall(parsed);
+		const start = await this.resolveCall(parsed, request.ctx);
 		const attempts: AttemptRecord[] = [];
 		let visible = 0;
 		const counting: ChatRequest = {
@@ -159,7 +176,7 @@ export class ModelRuntime {
 		let hop: ResolvedCall;
 		for (const [index, providerId] of chain.entries()) {
 			try {
-				hop = index === 0 ? start : await this.resolveCall({ providerId, model: parsed.model });
+				hop = index === 0 ? start : await this.resolveCall({ providerId, model: parsed.model }, request.ctx);
 			} catch (error) {
 				lastError = error;
 				continue;
@@ -217,7 +234,12 @@ export class ModelRuntime {
 			options: request.options,
 		});
 		if (signal.aborted) {
-			throw signal.reason ?? new ModelError('aborted', 'the request was stopped');
+			// The caller's signal means "stopped"; the deadline means "timed out". The two are
+			// different errors everywhere above this line, so they stay different here.
+			if (request.ctx.signal.aborted) {
+				throw request.ctx.signal.reason ?? new ModelError('aborted', 'the request was stopped');
+			}
+			throw new ModelError('timeout', `the model call exceeded ${request.timeoutMs}ms`, { phase: 'progress' });
 		}
 		if (result.usage) {
 			request.onUsage?.(result.usage);
@@ -236,10 +258,10 @@ export class ModelRuntime {
 		return text;
 	}
 
-/** The shaped, fact-merged models a provider offers, cached briefly. */
+	/** The shaped, fact-merged models a provider offers, cached briefly. The catalog is account-level. */
 	async listModels(modelRef: string, ctx: InvocationContext): Promise<ModelInfo[]> {
-		const call = await this.resolveCall(parseModelRef(modelRef));
-		return this.catalog.list(call.provider.providerId, call.provider, () => call.impl.listModels(ctx));
+		const { entry, definition } = this.locate(parseModelRef(modelRef));
+		return this.fetchCatalog(entry, definition, ctx);
 	}
 
 	/**
@@ -255,46 +277,220 @@ export class ModelRuntime {
 		if (!definition) {
 			throw new ModelError('invalid_request', `provider "${entry.id}" names unknown definition "${definitionIdOf(entry)}"`);
 		}
-		const protocolId = protocolIdFor(entry, definition);
-		const protocol = this.protocols.get(protocolId);
-		if (!protocol) {
-			throw new ModelError('invalid_request', `provider "${entry.id}" names unknown protocol "${protocolId}"`);
-		}
 		const keys: KeyProvider =
 			keyOverride === undefined
 				? this.deps.keys
 				: { keyFor: async () => keyOverride, env: () => undefined };
-		const provider = await resolveProvider(protocol, definition, entry, keys);
-		const impl = protocol.create(this.deps.transport, provider);
-		return this.catalog.list(`${entry.id}#probe`, provider, () => impl.listModels(ctx));
+		const call = await this.resolveOn(entry, definition, definition.defaultWire, keys);
+		return this.catalog.list(`${entry.id}#probe`, call.provider, () => call.impl.listModels(ctx));
 	}
 
 	invalidateCatalog(providerId?: string): void {
 		this.catalog.invalidate(providerId);
 	}
 
+	/** The cached catalog's facts for one model, without a fetch. */
+	modelInfo(entry: ProviderEntry, model: string): ModelInfo | undefined {
+		return this.catalog.peek(entry.id)?.find((row) => row.id === model);
+	}
+
+	/**
+	 * Which wire an entry would use for a model, from catalog facts when they are cached.
+	 * `undefined` means unroutable: the definition declares no wire for any family the model
+	 * speaks, so the menu hides it and a direct call refuses with the same explanation.
+	 */
+	routeOf(entry: ProviderEntry, info?: ModelInfo): ModelRoute | undefined {
+		const definition = this.definitions.get(definitionIdOf(entry));
+		if (!definition) {
+			return undefined;
+		}
+		const wireKey = wireKeyFor(entry, definition, info);
+		const wire = wireKey ? definition.wires[wireKey] : undefined;
+		if (!wireKey || !wire || !this.protocols.has(wire.protocol)) {
+			return undefined;
+		}
+		return { wireKey, protocolId: wire.protocol };
+	}
+
 	/** Resolves a model ref to a runnable call: provider, protocol impl, and concrete model id. */
-	async resolveCall(ref: ModelRef): Promise<ResolvedCall> {
-		const preview = this.previewCall(ref);
-		const provider = await resolveProvider(preview.protocol, preview.definition, preview.entry, this.deps.keys);
-		return {
-			provider,
-			impl: preview.protocol.create(this.deps.transport, provider),
-			model: preview.model,
-		};
+	async resolveCall(ref: ModelRef, ctx?: InvocationContext): Promise<ResolvedCall> {
+		const { entry, definition, model } = this.locate(ref);
+		let info = this.modelInfo(entry, model);
+		let wireKey = wireKeyFor(entry, definition, info);
+		// A gateway with several wires can only be routed from its catalog. Fetch it once when
+		// the cache is cold; a failed listing degrades to the definition's default wire, never
+		// to a blocked call. `wireKeyFor` already answers `defaultWire` for a model without
+		// facts, so "no info" — not "no wire" — is what marks the cache cold.
+		if (definition.routeFromCatalog && !entry.wire && !info && Object.keys(definition.wires).length > 1) {
+			try {
+				await this.fetchCatalog(entry, definition, ctx ?? ephemeralContext());
+				info = this.modelInfo(entry, model);
+				wireKey = wireKeyFor(entry, definition, info);
+			} catch (error) {
+				// A stopped turn must not be turned into a routing fallback.
+				if (ctx?.signal.aborted) {
+					throw error;
+				}
+				this.deps.log?.(`${entry.id}: catalog fetch failed (${errorMessage(error)}); using wire "${definition.defaultWire}"`);
+			}
+		}
+		if (!wireKey) {
+			const families = info?.families?.length ? info.families.join(', ') : 'no declared family';
+			throw new ModelError(
+				'invalid_request',
+				`model "${model}" speaks ${families}; provider "${entry.id}" declares no such wire`,
+			);
+		}
+		const call = await this.resolveOn(entry, definition, wireKey, this.deps.keys);
+		this.deps.log?.(`model call ${entry.id}:${model} wire=${wireKey} protocol=${call.provider.protocolId}`);
+		return { ...call, model };
 	}
 
 	/**
 	 * The merged wire and concrete model for a ref, without touching credentials. Sync: the
-	 * host's effort ceiling and context-window reads must not wait on a key lookup.
+	 * host's effort ceiling and context-window reads must not wait on a key lookup. An
+	 * unroutable model previews on the default wire; `resolveCall` is what refuses it.
 	 */
 	previewCall(ref: ModelRef): {
 		wire: ResolvedWire;
+		wireKey: string;
 		model: string;
 		entry: ProviderEntry;
 		definition: ProviderDefinition;
 		protocol: ProtocolDefinition;
 	} {
+		const { entry, definition, model } = this.locate(ref);
+		const wireKey = wireKeyFor(entry, definition, this.modelInfo(entry, model)) ?? definition.defaultWire;
+		const wire = wireOf(definition, wireKey);
+		const protocol = this.protocols.get(wire.protocol);
+		if (!protocol) {
+			throw new ModelError('invalid_request', `provider "${entry.id}" wire "${wireKey}" names unknown protocol "${wire.protocol}"`);
+		}
+		return { wire: mergeWire(protocol, definition, wire, wireKey, entry), wireKey, model, entry, definition, protocol };
+	}
+
+	/** One attempt. Failures throw; an aborted stream returns its partial with finish `aborted`. */
+	private async attemptOne(call: ResolvedCall, request: ChatRequest): Promise<ChatResult> {
+		const options: OptionValues = { ...call.provider.options, ...(request.options as OptionValues | undefined) };
+		const userSignal = request.ctx.signal;
+		const controller = new AbortController();
+		const forward = () => controller.abort(userSignal.reason);
+		const listening = !userSignal.aborted;
+		if (listening) {
+			userSignal.addEventListener('abort', forward, { once: true });
+		} else {
+			forward();
+		}
+		let phase: 'progress' | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const arm = () => {
+			if (timer) {
+				clearTimeout(timer);
+			}
+			timer = setTimeout(() => {
+				phase = 'progress';
+				controller.abort();
+			}, call.provider.timeouts.progressMs);
+		};
+		arm();
+		const emit = (event: ProviderStreamEvent) => {
+			// A deadline is a failure, not a finish: do not let the protocol's abort-shaped
+			// partial masquerade as a stopped turn.
+			if (phase && event.type === 'finish') {
+				return;
+			}
+			arm();
+			request.onEvent?.(event);
+		};
+		const progressTimeout = (): ModelError =>
+			new ModelError('timeout', `the model produced no events for ${call.provider.timeouts.progressMs}ms`, {
+				phase: 'progress',
+			});
+		const run = async () => {
+			try {
+				return await call.impl.chat(
+					{
+						model: call.model,
+						messages: request.messages,
+						tools: request.tools,
+						options,
+						ctx: { ...request.ctx, signal: controller.signal },
+					},
+					emit,
+				);
+			} catch (error) {
+				// A protocol that propagates its abort instead of returning a partial still owes
+				// the caller the real cause: the deadline fired.
+				throw phase ? progressTimeout() : error;
+			}
+		};
+		try {
+			const outcome = await run();
+			if (phase) {
+				throw progressTimeout();
+			}
+			if (userSignal.aborted) {
+				// A stop returns what the reader already saw; the host keeps it as a partial.
+				return { ...outcome, attempts: [] };
+			}
+			const hasText = Boolean(outcome.message.content.trim());
+			const hasCalls = outcome.toolCalls.length > 0;
+			// A refusal is an answer: the endpoint deliberately produced no text.
+			if (!hasText && !hasCalls && outcome.finish !== 'content_filter') {
+				const spent = typeof outcome.usage?.output === 'number' ? `${outcome.usage.output} output tokens` : '';
+				const detail = [spent, outcome.finish === 'length' ? 'finish: length' : ''].filter(Boolean).join(', ');
+				// The endpoint was told to stop thinking; saying so turns "empty answer" into a
+				// diagnosis the caller can act on (switch model, raise the output budget).
+				const ignored =
+					options.reasoningEffort === 'none' ? '; this endpoint did not honor reasoningEffort "none"' : '';
+				throw new ModelError(
+					'empty_response',
+					outcome.message.reasoning?.trim()
+						? `the model produced reasoning but no text or tool calls${detail ? ` (${detail})` : ''}; the output budget was spent thinking${ignored}`
+						: `the model completed without text or tool calls${detail ? ` (${detail})` : ''}`,
+				);
+			}
+			return {
+				message: outcome.message,
+				toolCalls: outcome.toolCalls,
+				usage: outcome.usage,
+				finish: outcome.finish,
+				attempts: [],
+			};
+		} finally {
+			if (timer) {
+				clearTimeout(timer);
+			}
+			if (listening) {
+				userSignal.removeEventListener('abort', forward);
+			}
+		}
+	}
+
+	/** Fetches and caches the account-level catalog under the entry's own id. */
+	private async fetchCatalog(entry: ProviderEntry, definition: ProviderDefinition, ctx: InvocationContext): Promise<ModelInfo[]> {
+		const call = await this.resolveOn(entry, definition, definition.defaultWire, this.deps.keys);
+		return this.catalog.list(entry.id, call.provider, () => call.impl.listModels(ctx));
+	}
+
+	/** Resolves one entry on one wire, with a specific key source. */
+	private async resolveOn(
+		entry: ProviderEntry,
+		definition: ProviderDefinition,
+		wireKey: string,
+		keys: KeyProvider,
+	): Promise<{ provider: ResolvedProvider; impl: ProtocolImpl }> {
+		const wire = wireOf(definition, wireKey);
+		const protocol = this.protocols.get(wire.protocol);
+		if (!protocol) {
+			throw new ModelError('invalid_request', `provider "${entry.id}" wire "${wireKey}" names unknown protocol "${wire.protocol}"`);
+		}
+		const provider = await resolveProvider(protocol, definition, wire, wireKey, entry, keys);
+		return { provider, impl: protocol.create(this.deps.transport, provider) };
+	}
+
+	/** The entry, definition and concrete model a ref names. No routing, no credentials. */
+	private locate(ref: ModelRef): { entry: ProviderEntry; definition: ProviderDefinition; model: string } {
 		const entries = this.deps.entries();
 		const entry = ref.providerId ? entries.find((row) => row.id === ref.providerId) : entries[0];
 		if (!entry) {
@@ -304,31 +500,24 @@ export class ModelRuntime {
 		if (!definition) {
 			throw new ModelError('invalid_request', `provider "${entry.id}" names unknown definition "${definitionIdOf(entry)}"`);
 		}
-		const protocolId = protocolIdFor(entry, definition);
-		const protocol = this.protocols.get(protocolId);
-		if (!protocol) {
-			throw new ModelError('invalid_request', `provider "${entry.id}" names unknown protocol "${protocolId}"`);
-		}
 		const model = ref.model ?? entry.model;
 		if (!model) {
 			throw new ModelError('invalid_request', `provider "${entry.id}" names no model`);
 		}
-		return { wire: mergeWire(protocol, definition, entry), model, entry, definition, protocol };
+		return { entry, definition, model };
 	}
+}
 
-	/** One attempt. Failures throw; an aborted stream returns its partial with finish `aborted`. */
-	private async attemptOne(call: ResolvedCall, request: ChatRequest): Promise<ChatResult> {
-		const options: OptionValues = { ...call.provider.options, ...(request.options as OptionValues | undefined) };
-		const outcome = await call.impl.chat(
-			{ model: call.model, messages: request.messages, tools: request.tools, options, ctx: request.ctx },
-			(event: ProviderStreamEvent) => request.onEvent?.(event),
-		);
-		return {
-			message: outcome.message,
-			toolCalls: outcome.toolCalls,
-			usage: outcome.usage,
-			finish: outcome.finish,
-			attempts: [],
-		};
-	}
+/** A context for routing-time catalog fetches the caller did not supply one for. */
+function ephemeralContext(): InvocationContext {
+	return {
+		conversationId: 'model-route',
+		turnId: 'model-route',
+		requestId: 'model-route',
+		signal: AbortSignal.timeout(15_000),
+	};
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }

@@ -5,6 +5,7 @@ import { abortable } from '../lib/cancel';
 import { capabilityAllowed, writesWorkspace } from '../lib/policy';
 import { mergeToolLayout } from '../lib/prompt-layout';
 import { sandboxAllowsWrites } from '../lib/sandbox';
+import { validateToolArguments } from '../lib/tool-schema';
 import { hasWorkspace, type SessionPolicy, type ToolCall, type ToolContext, type ToolImage, type ToolSpec } from '../lib/types';
 
 export interface ToolFilter {
@@ -221,6 +222,14 @@ export class Tools extends Service {
 				ctx.traceDenied?.(reason);
 				return { content: `Error: ${reason}`, isError: true };
 			}
+		}
+		// Defense in depth: the gate already refused malformed calls, but the executor is also
+		// reachable from a resumed cursor, a plugin, or a custom graph.
+		const checked = validateToolArguments(tool.parameters, args);
+		if (!checked.ok) {
+			const reason = `arguments for ${call.name} do not match its schema: ${checked.reason}`;
+			ctx.traceDenied?.(reason);
+			return { content: `Error: ${reason}`, isError: true };
 		}
 		// The policy pipeline, named and shaped as the harness names and shapes it: a plugin may
 		// refuse the call before it runs, wrap the dispatch, reshape the result, or just watch.

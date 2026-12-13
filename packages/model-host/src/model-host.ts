@@ -79,6 +79,7 @@ export class ModelHost {
 			transport: options.transport ?? new HttpTransport(),
 			keys: options.keys,
 			entries: options.entries,
+			log: (line) => this.options.log?.(line),
 		});
 		for (const protocol of protocols) {
 			this.runtime.registerProtocol(protocol);
@@ -137,9 +138,10 @@ export class ModelHost {
 		const choices: ModelChoiceWire[] = [];
 		let position = 0;
 		for (const entry of entries) {
+			const ctx = this.ctxOf(`menu-${position++}`);
 			let resolved;
 			try {
-				resolved = await this.runtime.resolveCall({ providerId: entry.id });
+				resolved = await this.runtime.resolveCall({ providerId: entry.id }, ctx);
 			} catch {
 				continue;
 			}
@@ -152,12 +154,18 @@ export class ModelHost {
 				if (options.refresh) {
 					this.runtime.invalidateCatalog(entry.id);
 				}
-				listed = await this.runtime.listModels(entry.id, this.ctxOf(`menu-${position++}`));
+				listed = await this.runtime.listModels(entry.id, ctx);
 			} catch {
 				failed = true;
 			}
 			const models = listed.length ? listed : this.catalogModels(entry);
 			for (const info of models) {
+				// A model whose family this provider does not speak is not offered: sending it
+				// would hit a wire that cannot serve it.
+				const route = this.runtime.routeOf(entry, info);
+				if (!route) {
+					continue;
+				}
 				const label = info.label?.trim() || info.id;
 				const ref = `${entry.id}:${info.id}`;
 				this.labels.set(ref, label);
@@ -170,6 +178,7 @@ export class ModelHost {
 					definitionId: definitionIdOf(entry),
 					providerLabel: providerLabel(definitionIdOf(entry)),
 					default: entry.model === info.id,
+					family: route.wireKey,
 				});
 			}
 		}
@@ -186,7 +195,7 @@ export class ModelHost {
 			if (configured.some((entry) => definitionIdOf(entry) === definition.id)) {
 				continue;
 			}
-			const base = definition.defaults?.baseURL?.trim();
+			const base = definition.baseURL?.trim();
 			if (!base) {
 				continue;
 			}
@@ -224,7 +233,7 @@ export class ModelHost {
 			} catch {
 				continue;
 			}
-			const info = preview.wire.models.get(preview.model);
+			const info = this.runtime.modelInfo(entry, preview.model) ?? preview.wire.models.get(preview.model);
 			const profile: ModelProfileWire = {
 				providerId: entry.id,
 				providerLabel: providerLabel(definitionIdOf(entry)),
@@ -234,6 +243,7 @@ export class ModelHost {
 				...(typeof preview.wire.options.maxTokens === 'number' ? { maxTokens: preview.wire.options.maxTokens } : {}),
 				...(typeof preview.wire.options.topEffort === 'string' ? { effortTop: preview.wire.options.topEffort } : {}),
 				needsKey: false,
+				family: preview.wireKey,
 			};
 			profiles[`${entry.id}:${preview.model}`] = profile;
 		}

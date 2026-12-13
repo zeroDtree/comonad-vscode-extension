@@ -4,6 +4,13 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [Unreleased]
+
+- fix(model): a provider may speak several API families from one origin, and the model catalog's family now selects the wire. OpenCode Go's `claude-*` models go through the Anthropic Messages API (streaming thinking, native tool calls) instead of the OpenAI-compatible translation layer; `deepseek-*` stays on Chat Completions. A model whose family the provider does not declare is hidden from the menu and refused with a clear error. A provider entry may pin one wire with `wire` (custom gateways).
+- fix(model): every request now has explicit liveness clocks — connect, idle, progress. A silent stream fails with `timeout` naming the phase instead of looking like a hang; only the user's Stop produces `aborted`. An empty completion is `empty_response`, `[DONE]` and `message_stop` end the stream immediately, and the agent's separate 180-second watchdog is gone.
+- fix(tools): tool calls are validated against the offered tool's schema before they run or reach the transcript. A malformed call is rejected with a tool result explaining what was wrong, so the model can retry instead of poisoning the session with a 400 on replay.
+- breaking: a provider entry's `protocol` field is now `wire`, and provider definitions declare `baseURL` + `wires` instead of `defaults`. Entries that never set `protocol` need no change.
+
 ## [0.7.9] — 2026-12-11
 
 - feat(chat): the model menu only lists providers that can run. Unconfigured vendors (the setup rows for Kimi, OpenRouter, Qwen…) and providers without a key (`missing`) are no longer offered there; Settings → Models keeps them for repair, and the "⚙ Configure a provider…" row remains the one setup entry.

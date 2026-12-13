@@ -12,12 +12,15 @@ import type { ProviderDefinition } from '../../config/schema';
 export const deepseekProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'deepseek',
-	protocol: 'openai-chat',
 	keyEnv: 'DEEPSEEK_API_KEY',
-	defaults: {
-		baseURL: 'https://api.deepseek.com',
-		options: { thinkingOff: 'thinking', topEffort: 'max', includeUsage: true },
+	baseURL: 'https://api.deepseek.com',
+	wires: {
+		'chat-completions': {
+			protocol: 'openai-chat',
+			options: { thinkingOff: 'thinking', topEffort: 'max', includeUsage: true },
+		},
 	},
+	defaultWire: 'chat-completions',
 	modelCatalog: [
 		{
 			id: 'deepseek-flash',

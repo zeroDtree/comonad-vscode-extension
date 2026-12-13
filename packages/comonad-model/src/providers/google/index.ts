@@ -14,15 +14,26 @@ export { SKIP_SIGNATURE, demandsSignature, googleSignatures } from './signatures
 export const googleProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'google',
-	protocol: 'gemini',
 	keyEnv: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-	defaults: {
-		baseURL: 'https://generativelanguage.googleapis.com/v1beta',
-		// Gemini 3's ladder stops at high (minimal/low/medium/high). Wire-specific knobs
-		// (`thinkingOff`, `includeUsage`) belong to an instance that re-points at the
-		// OpenAI-compatible layer, where the openai-chat schema validates them.
-		options: { topEffort: 'high' },
+	baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+	wires: {
+		'generate-content': {
+			protocol: 'gemini',
+			// Gemini 3's ladder stops at high (minimal/low/medium/high). Wire-specific knobs
+			// (`thinkingOff`, `includeUsage`) belong to the compatible wire, where the
+			// openai-chat schema validates them.
+			options: { topEffort: 'high' },
+		},
+		'chat-completions': {
+			protocol: 'openai-chat',
+			// The OpenAI-compatible layer lives under the same origin as the native API.
+			chatPath: '/openai/chat/completions',
+			modelsPath: '/openai/models',
+			options: { topEffort: 'high' },
+		},
 	},
+	defaultWire: 'generate-content',
+	familyOrder: ['generate-content', 'chat-completions'],
 	// Gemini reports its native `models/<id>` form, and lists image, computer-use, research and
 	// embedding models that cannot run a chat turn — both are data, so edit them freely.
 	modelRules: {

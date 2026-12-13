@@ -14,12 +14,12 @@ function mimoReasoning(body: Record<string, unknown>): void {
 export const mimoProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'mimo',
-	protocol: 'openai-chat',
 	keyEnv: 'MIMO_API_KEY',
-	defaults: {
-		baseURL: 'https://api.xiaomimimo.com/v1',
-		options: { thinkingOff: 'thinking' },
+	baseURL: 'https://api.xiaomimimo.com/v1',
+	wires: {
+		'chat-completions': { protocol: 'openai-chat', options: { thinkingOff: 'thinking' } },
 	},
+	defaultWire: 'chat-completions',
 	modelCatalog: [
 		{ id: 'mimo-v2.6-pro', label: 'MiMo-V2.6-Pro', contextWindow: 1_048_576, maxOutput: 131_072 },
 		{ id: 'mimo-v2.6-flash', label: 'MiMo-V2.6-Flash', contextWindow: 1_048_576, maxOutput: 131_072 },

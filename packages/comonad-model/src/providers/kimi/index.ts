@@ -43,12 +43,15 @@ function kimiReasoning(body: Record<string, unknown>): void {
 export const kimiProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'kimi',
-	protocol: 'openai-chat',
 	keyEnv: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
-	defaults: {
-		baseURL: 'https://api.moonshot.cn/v1',
-		options: { thinkingOff: 'thinking', includeUsage: true },
+	baseURL: 'https://api.moonshot.cn/v1',
+	wires: {
+		'chat-completions': {
+			protocol: 'openai-chat',
+			options: { thinkingOff: 'thinking', includeUsage: true },
+		},
 	},
+	defaultWire: 'chat-completions',
 	modelCatalog: [
 		{ id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro', contextWindow: 1_048_576 },
 		{ id: 'kimi-k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed', contextWindow: 1_048_576 },

@@ -62,6 +62,14 @@ export interface ModelInfo {
 	contextWindow?: number;
 	maxOutput?: number;
 	pricing?: Pricing;
+	/**
+	 * The API families the endpoint says this model speaks, in the endpoint's own order
+	 * (`chat-completions`, `messages`, `responses`, …). A gateway publishes one catalog for
+	 * several wires; this is the field that says which wire a model belongs to.
+	 */
+	families?: string[];
+	/** The family the endpoint recommends when a model offers several. */
+	recommendedFamily?: string;
 }
 
 /**
@@ -94,6 +102,13 @@ export interface ToolCall {
 	 * Gemini 3 refuses the next request without it; no other endpoint reads the field at all.
 	 */
 	extraContent?: Record<string, unknown>;
+	/**
+	 * Why this call cannot run: a missing name, arguments that are not a JSON object, or a shape the
+	 * offered tool does not accept. A call is model output, not a fact; the host marks it here before
+	 * it can reach the transcript, so a malformed call is rejected and retried instead of persisted
+	 * and replayed. Never serialized on the wire.
+	 */
+	invalid?: string;
 }
 
 /**

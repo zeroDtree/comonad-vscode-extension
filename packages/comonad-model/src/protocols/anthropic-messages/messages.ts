@@ -57,7 +57,8 @@ export function toAnthropicMessages(messages: readonly Message[]): {
 					type: 'tool_use',
 					id: call.id,
 					name: call.name,
-					input: parseArguments(call.arguments),
+					// A call the host marked malformed replays as `{}`; its tool result explains why.
+					input: call.invalid ? {} : parseArguments(call.arguments),
 				});
 			}
 			out.push({ role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] });

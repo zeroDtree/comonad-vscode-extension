@@ -6,13 +6,15 @@ import {
 	mergeHeaders,
 	mergeModels,
 	mergeRetry,
+	mergeTimeouts,
 	mergeWire,
-	protocolIdFor,
 	validateOptions,
+	wireKeyFor,
 } from '../src/config/merge';
 import { keyEnvNames, resolveProvider } from '../src/config/resolve';
 import type {
 	ProviderDefinition,
+	ProviderWire,
 	KeyProvider,
 	OptionSchema,
 	ProtocolDefinition,
@@ -52,16 +54,22 @@ function makeProtocol(overrides: Partial<ProtocolDefinition> = {}): ProtocolDefi
 	};
 }
 
+function makeWire(overrides: Partial<ProviderWire> = {}): ProviderWire {
+	return {
+		protocol: 'openai-chat',
+		headers: { 'x-layer': 'vendor', 'x-brand': 'deepseek' },
+		options: { thinkingOff: 'thinking' },
+		...overrides,
+	};
+}
+
 function makeProvider(overrides: Partial<ProviderDefinition> = {}): ProviderDefinition {
 	return {
 		apiVersion: 1,
 		id: 'deepseek',
-		protocol: 'openai-chat',
-		defaults: {
-			baseURL: 'https://api.deepseek.com',
-			headers: { 'x-layer': 'vendor', 'x-brand': 'deepseek' },
-			options: { thinkingOff: 'thinking' },
-		},
+		baseURL: 'https://api.deepseek.com',
+		wires: { 'chat-completions': makeWire() },
+		defaultWire: 'chat-completions',
 		...overrides,
 	};
 }
@@ -80,8 +88,12 @@ function wireOf(
 	entry: Partial<ProviderEntry> = {},
 	definition: Partial<ProviderDefinition> = {},
 	protocol: Partial<ProtocolDefinition> = {},
+	wire: Partial<ProviderWire> = {},
 ): ResolvedWire {
-	return mergeWire(makeProtocol(protocol), makeProvider(definition), makeEntry(entry));
+	const mergedDefinition = makeProvider(definition);
+	const wireKey = mergedDefinition.defaultWire;
+	const mergedWire = { ...mergedDefinition.wires[wireKey], ...wire };
+	return mergeWire(makeProtocol(protocol), mergedDefinition, mergedWire, wireKey, makeEntry(entry));
 }
 
 function keysOf(overrides: Partial<KeyProvider> = {}): KeyProvider {
@@ -104,7 +116,7 @@ suite('merge rules', () => {
 		assert.deepStrictEqual(
 			MERGE_RULES.map((row) => row.field),
 			[
-				'protocol',
+				'wire',
 				'baseURL',
 				'auth',
 				'keyEnv',
@@ -117,6 +129,7 @@ suite('merge rules', () => {
 				'models',
 				'modelRules',
 				'retry',
+				'timeouts',
 				'fallback',
 				'create()',
 			],
@@ -126,15 +139,42 @@ suite('merge rules', () => {
 		}
 	});
 
-	suite('protocol (override)', () => {
-		test('the instance re-points the vendor protocol', () => {
-			assert.strictEqual(protocolIdFor(makeEntry({ protocol: 'gemini' }), makeProvider()), 'gemini');
+	suite('wire (catalog family → wire, entry may pin)', () => {
+		const definition = makeProvider({
+			wires: {
+				'chat-completions': makeWire(),
+				messages: { protocol: 'anthropic-messages' },
+			},
+			defaultWire: 'chat-completions',
+			familyOrder: ['chat-completions', 'messages'],
 		});
-		test('the vendor protocol is the default', () => {
-			assert.strictEqual(protocolIdFor(makeEntry(), makeProvider()), 'openai-chat');
+		test('a pinned entry wire wins over the catalog', () => {
+			assert.strictEqual(wireKeyFor(makeEntry({ wire: 'messages' }), definition, { id: 'm', families: ['chat-completions'] }), 'messages');
 		});
-		test('an explicit nullish instance value does not re-point', () => {
-			assert.strictEqual(protocolIdFor(makeEntry({ protocol: undefined }), makeProvider({ protocol: 'anthropic-messages' })), 'anthropic-messages');
+		test('an unknown pinned wire is unroutable, not a silent fallback', () => {
+			assert.strictEqual(wireKeyFor(makeEntry({ wire: 'responses' }), definition), undefined);
+		});
+		test('the catalog family selects the wire', () => {
+			assert.strictEqual(wireKeyFor(makeEntry(), definition, { id: 'm', families: ['messages'] }), 'messages');
+		});
+		test('recommendedFamily wins when the model offers several', () => {
+			assert.strictEqual(
+				wireKeyFor(makeEntry(), definition, { id: 'm', families: ['chat-completions', 'messages'], recommendedFamily: 'messages' }),
+				'messages',
+			);
+		});
+		test('familyOrder decides when the endpoint recommends nothing', () => {
+			const reversed = { ...definition, familyOrder: ['messages', 'chat-completions'] as const };
+			assert.strictEqual(
+				wireKeyFor(makeEntry(), reversed, { id: 'm', families: ['chat-completions', 'messages'] }),
+				'messages',
+			);
+		});
+		test('a model without family facts uses the default wire', () => {
+			assert.strictEqual(wireKeyFor(makeEntry(), definition, { id: 'm' }), 'chat-completions');
+		});
+		test('a family the definition does not declare is unroutable', () => {
+			assert.strictEqual(wireKeyFor(makeEntry(), definition, { id: 'm', families: ['responses'] }), undefined);
 		});
 	});
 
@@ -150,19 +190,19 @@ suite('merge rules', () => {
 		});
 		test('no base anywhere is a refusal', () => {
 			assert.throws(
-				() => wireOf({ base: '' }, { defaults: { headers: {}, options: {} } }),
+				() => wireOf({ base: '' }, { baseURL: undefined, wires: { 'chat-completions': { protocol: 'openai-chat' } } }),
 				(error: unknown) => error instanceof ModelError && error.code === 'invalid_request',
 			);
 		});
 	});
 
 	suite('auth (replace)', () => {
-		test('the instance scheme replaces the vendor one wholesale', () => {
-			const wire = wireOf({ auth: { kind: 'header', name: 'x-api-key' } }, { defaults: { baseURL: 'https://b', auth: { kind: 'query', name: 'key' } } });
+		test('the instance scheme replaces the wire one wholesale', () => {
+			const wire = wireOf({ auth: { kind: 'header', name: 'x-api-key' } }, {}, {}, { auth: { kind: 'query', name: 'key' } });
 			assert.deepStrictEqual(wire.auth, { kind: 'header', name: 'x-api-key' });
 		});
-		test('the vendor scheme replaces the protocol default', () => {
-			const wire = wireOf({}, { defaults: { baseURL: 'https://b', auth: { kind: 'query', name: 'key' } } });
+		test('the wire scheme replaces the protocol default', () => {
+			const wire = wireOf({}, {}, {}, { auth: { kind: 'query', name: 'key' } });
 			assert.deepStrictEqual(wire.auth, { kind: 'query', name: 'key' });
 		});
 		test('bearer is the last resort', () => {
@@ -194,7 +234,7 @@ suite('merge rules', () => {
 			assert.strictEqual(wire.headers['x-brand'], 'deepseek');
 			assert.strictEqual(wire.headers['content-type'], 'application/json');
 		});
-		test('the vendor wins over the protocol', () => {
+		test('the wire wins over the protocol', () => {
 			assert.strictEqual(wireOf().headers['x-layer'], 'vendor');
 		});
 		test('nothing is merged field-wise inside a header value', () => {
@@ -242,13 +282,15 @@ suite('merge rules', () => {
 		test('independent paths override per layer', () => {
 			const wire = wireOf(
 				{ chatPath: '/inference/go/openai/v1/chat/completions', modelsPath: '/inference/go/v1/models' },
-				{ defaults: { baseURL: 'https://b', chatPath: '/vendor/chat', modelsPath: '/vendor/models' } },
+				{},
+				{},
+				{ chatPath: '/vendor/chat', modelsPath: '/vendor/models' },
 			);
 			assert.strictEqual(wire.chatPath, '/inference/go/openai/v1/chat/completions');
 			assert.strictEqual(wire.modelsPath, '/inference/go/v1/models');
 		});
-		test('vendor paths win over protocol defaults', () => {
-			const wire = wireOf({}, { defaults: { baseURL: 'https://b', chatPath: '/vendor/chat', modelsPath: '/vendor/models' } });
+		test('wire paths win over protocol defaults', () => {
+			const wire = wireOf({}, {}, {}, { chatPath: '/vendor/chat', modelsPath: '/vendor/models' });
 			assert.strictEqual(wire.chatPath, '/vendor/chat');
 			assert.strictEqual(wire.modelsPath, '/vendor/models');
 		});
@@ -259,7 +301,7 @@ suite('merge rules', () => {
 		});
 		test('a path outside the base origin is refused at resolve', async () => {
 			await assert.rejects(
-				resolveProvider(makeProtocol(), makeProvider(), makeEntry({ modelsPath: 'https://evil.example/models' }), keysOf()),
+				resolveProvider(makeProtocol(), makeProvider(), makeWire(), 'chat-completions', makeEntry({ modelsPath: 'https://evil.example/models' }), keysOf()),
 				(error: unknown) => error instanceof ModelError && error.code === 'invalid_request',
 			);
 		});
@@ -267,7 +309,7 @@ suite('merge rules', () => {
 
 	suite('options (shallow fold + schema validation)', () => {
 		test('the deepest layer wins per key', () => {
-			const wire = wireOf({ options: { temperature: 0.2 } }, { defaults: { baseURL: 'https://b', options: { temperature: 0.7, thinkingOff: 'effort' } } });
+			const wire = wireOf({ options: { temperature: 0.2 } }, {}, {}, { options: { temperature: 0.7, thinkingOff: 'effort' } });
 			assert.strictEqual(wire.options.temperature, 0.2);
 			assert.strictEqual(wire.options.thinkingOff, 'effort');
 			assert.strictEqual(wire.options.includeUsage, true);
@@ -367,6 +409,21 @@ suite('merge rules', () => {
 		});
 	});
 
+	suite('timeouts (scalars over defaults)', () => {
+		test('the defaults fill an instance without overrides', () => {
+			assert.deepStrictEqual(mergeTimeouts(undefined), { connectMs: 60_000, idleMs: 120_000, progressMs: 180_000 });
+		});
+		test('one clock overrides without disturbing the others', () => {
+			assert.deepStrictEqual(mergeTimeouts({ idleMs: 5_000 }), { connectMs: 60_000, idleMs: 5_000, progressMs: 180_000 });
+		});
+		test('a non-positive clock is refused', () => {
+			assert.throws(
+				() => mergeTimeouts({ connectMs: 0 }),
+				(error: unknown) => error instanceof ModelError && error.code === 'invalid_request',
+			);
+		});
+	});
+
 	suite('fallback (override)', () => {
 		test('the instance list is the chain', () => {
 			assert.deepStrictEqual(wireOf({ fallback: ['backup'] }).fallback, ['backup']);
@@ -392,7 +449,7 @@ suite('merge rules', () => {
 		test('mergeWire returns the protocol its caller passed, untouched', () => {
 			const protocol = makeProtocol();
 			const before = protocol.create;
-			mergeWire(protocol, makeProvider(), makeEntry());
+			mergeWire(protocol, makeProvider(), makeWire(), 'chat-completions', makeEntry());
 			assert.strictEqual(protocol.create, before);
 		});
 	});
@@ -403,6 +460,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ keyEnv: ['KEY_A', 'KEY_B'] }),
 			keysOf({ keyFor: async () => 'stored-key', env: () => 'env-key' }),
 		);
@@ -415,6 +474,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ keyEnv: ['KEY_A', 'KEY_B'] }),
 			keysOf({
 				env: (name) => {
@@ -429,7 +490,7 @@ suite('resolveProvider', () => {
 	});
 
 	test('a keyless provider resolves with keySource none', async () => {
-		const resolved = await resolveProvider(makeProtocol(), makeProvider(), makeEntry(), keysOf());
+		const resolved = await resolveProvider(makeProtocol(), makeProvider(), makeWire(), 'chat-completions', makeEntry(), keysOf());
 		assert.strictEqual(resolved.key, undefined);
 		assert.strictEqual(resolved.keySource, 'none');
 	});
@@ -438,6 +499,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ keyEnv: ['KEY_A'], keySource: 'env' }),
 			keysOf({ keyFor: async () => 'stored-key', env: () => 'env-key' }),
 		);
@@ -449,6 +512,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ keyEnv: ['KEY_A'], keySource: 'env' }),
 			keysOf({ keyFor: async () => 'stored-key', env: () => undefined }),
 		);
@@ -460,6 +525,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ keyEnv: ['KEY_A'], keySource: 'keychain' }),
 			keysOf({ keyFor: async () => 'stored-key', env: () => 'env-key' }),
 		);
@@ -471,6 +538,8 @@ suite('resolveProvider', () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),
 			makeProvider(),
+			makeWire(),
+			'chat-completions',
 			makeEntry({ base: 'https://api.opencode.ai/inference/go', chatPath: 'openai/v1/chat/completions', modelsPath: 'v1/models' }),
 			keysOf(),
 		);
@@ -479,9 +548,10 @@ suite('resolveProvider', () => {
 	});
 
 	test('identity rides along for logs and retries', async () => {
-		const resolved = await resolveProvider(makeProtocol(), makeProvider(), makeEntry(), keysOf());
+		const resolved = await resolveProvider(makeProtocol(), makeProvider(), makeWire(), 'chat-completions', makeEntry(), keysOf());
 		assert.strictEqual(resolved.providerId, 'deepseek');
 		assert.strictEqual(resolved.definitionId, 'deepseek');
 		assert.strictEqual(resolved.protocolId, 'openai-chat');
+		assert.strictEqual(resolved.wire, 'chat-completions');
 	});
 });

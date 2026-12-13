@@ -87,31 +87,40 @@ suite('opencode-go session header', () => {
 
 suite('vendor data', () => {
 	test('deepseek switches thinking off through its own field and prices its models', () => {
-		assert.deepStrictEqual(deepseekProvider.defaults.options?.thinkingOff, 'thinking');
+		assert.deepStrictEqual(deepseekProvider.wires['chat-completions']?.options?.thinkingOff, 'thinking');
 		assert.strictEqual(deepseekProvider.modelCatalog?.length, 2);
 		assert.strictEqual(deepseekProvider.modelCatalog?.[0]?.pricing?.cachedInPerM, 0.006);
 	});
 
-	test('the custom vendor contributes nothing but the wire', () => {
-		assert.deepStrictEqual(customProvider.defaults, {});
-		assert.strictEqual(customProvider.protocol, 'openai-chat');
+	test('the custom vendor contributes wires but no defaults', () => {
+		assert.deepStrictEqual(Object.keys(customProvider.wires).sort(), ['chat-completions', 'generate-content', 'messages']);
+		assert.strictEqual(customProvider.defaultWire, 'chat-completions');
+		assert.strictEqual(customProvider.baseURL, undefined);
 	});
 
 	test('opencode-go ships the console origin and its key env', () => {
-		assert.strictEqual(opencodeGoProvider.defaults.baseURL, 'https://opencode.ai');
+		assert.strictEqual(opencodeGoProvider.baseURL, 'https://opencode.ai');
 		assert.strictEqual(opencodeGoProvider.keyEnv, 'OPENCODE_API_KEY');
 	});
 
+	test('opencode-go speaks both families from one origin', () => {
+		assert.deepStrictEqual(Object.keys(opencodeGoProvider.wires).sort(), ['chat-completions', 'messages']);
+		assert.strictEqual(opencodeGoProvider.wires.messages?.protocol, 'anthropic-messages');
+		assert.strictEqual(opencodeGoProvider.wires.messages?.chatPath, '/inference/go/anthropic/v1/messages');
+		assert.strictEqual(opencodeGoProvider.wires['chat-completions']?.protocol, 'openai-chat');
+		assert.strictEqual(opencodeGoProvider.defaultWire, 'chat-completions');
+	});
+
 	test('the new OpenAI-compatible providers carry their origins and key envs', () => {
-		assert.strictEqual(glmProvider.defaults.baseURL, 'https://open.bigmodel.cn/api/paas/v4');
+		assert.strictEqual(glmProvider.baseURL, 'https://open.bigmodel.cn/api/paas/v4');
 		assert.deepStrictEqual(glmProvider.keyEnv, ['ZAI_API_KEY', 'ZHIPUAI_API_KEY', 'GLM_API_KEY']);
-		assert.strictEqual(kimiProvider.defaults.baseURL, 'https://api.moonshot.cn/v1');
+		assert.strictEqual(kimiProvider.baseURL, 'https://api.moonshot.cn/v1');
 		assert.deepStrictEqual(kimiProvider.keyEnv, ['MOONSHOT_API_KEY', 'KIMI_API_KEY']);
-		assert.strictEqual(mimoProvider.defaults.baseURL, 'https://api.xiaomimimo.com/v1');
+		assert.strictEqual(mimoProvider.baseURL, 'https://api.xiaomimimo.com/v1');
 		assert.strictEqual(mimoProvider.keyEnv, 'MIMO_API_KEY');
-		assert.strictEqual(openrouterProvider.defaults.baseURL, 'https://openrouter.ai/api/v1');
-		assert.strictEqual(openrouterProvider.defaults.headers?.['X-OpenRouter-Title'], 'Comonad');
-		assert.strictEqual(qwenProvider.defaults.baseURL, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+		assert.strictEqual(openrouterProvider.baseURL, 'https://openrouter.ai/api/v1');
+		assert.strictEqual(openrouterProvider.wires['chat-completions']?.headers?.['X-OpenRouter-Title'], 'Comonad');
+		assert.strictEqual(qwenProvider.baseURL, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
 		assert.strictEqual(qwenProvider.keyEnv, 'DASHSCOPE_API_KEY');
 	});
 
@@ -184,7 +193,7 @@ suite('vendor data', () => {
 	});
 
 	test('openai is the reference vendor; google carries its rules as data', () => {
-		assert.strictEqual(openaiProvider.defaults.baseURL, 'https://api.openai.com/v1');
+		assert.strictEqual(openaiProvider.baseURL, 'https://api.openai.com/v1');
 		assert.ok(openaiProvider.modelRules === undefined);
 		assert.strictEqual(deepseekProvider.modelRules === undefined, true);
 	});

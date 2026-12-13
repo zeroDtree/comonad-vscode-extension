@@ -62,7 +62,9 @@ const MAX_PROVIDER_INSTANCES = 64;
 const PROVIDER_FIELDS = new Set([
 	'id',
 	'provider',
+	// Retired: parsed only to report the rename to `wire`.
 	'protocol',
+	'wire',
 	'base',
 	'model',
 	'keyEnv',
@@ -74,6 +76,7 @@ const PROVIDER_FIELDS = new Set([
 	'models',
 	'modelRules',
 	'retry',
+	'timeouts',
 	'fallback',
 	'keySource',
 	// Runtime-only; accepted and stripped so a round-trip cannot persist it.
@@ -138,7 +141,11 @@ function providerEntry(
 	}
 	const protocol = optionalString(raw.protocol, `${path}.protocol`, errors);
 	if (protocol) {
-		instance.protocol = protocol;
+		errors.push(`${path}.protocol: renamed to "wire" (one of the provider's declared wires, e.g. "chat-completions" or "messages")`);
+	}
+	const wire = optionalString(raw.wire, `${path}.wire`, errors);
+	if (wire) {
+		instance.wire = wire;
 	}
 	const chatPath = optionalString(raw.chatPath, `${path}.chatPath`, errors);
 	if (chatPath) {
@@ -237,6 +244,27 @@ function providerEntry(
 			const retry = sanitizeRetry(raw.retry);
 			if (retry) {
 				instance.retry = retry;
+			}
+		}
+	}
+	if (raw.timeouts !== undefined) {
+		if (!raw.timeouts || typeof raw.timeouts !== 'object' || Array.isArray(raw.timeouts)) {
+			errors.push(`${path}.timeouts: expected an object of millisecond clocks`);
+		} else {
+			const timeouts: { connectMs?: number; idleMs?: number; progressMs?: number } = {};
+			for (const clock of ['connectMs', 'idleMs', 'progressMs'] as const) {
+				const value = (raw.timeouts as Record<string, unknown>)[clock];
+				if (value === undefined) {
+					continue;
+				}
+				if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+					errors.push(`${path}.timeouts.${clock}: expected a positive number of milliseconds`);
+				} else {
+					timeouts[clock] = value;
+				}
+			}
+			if (Object.keys(timeouts).length) {
+				instance.timeouts = timeouts;
 			}
 		}
 	}

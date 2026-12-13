@@ -20,6 +20,7 @@ import type {
 	UsageRecord,
 } from '../../types';
 import { toToolCall, type AnthropicCallPiece } from './messages';
+import { validateToolCall } from '../tool-call';
 import {
 	ANTHROPIC_MESSAGES_OPTIONS,
 	chatBody,
@@ -161,6 +162,9 @@ async function runChat(
 				default:
 					break;
 			}
+			if (event.type === 'message_stop') {
+				break;
+			}
 		}
 	} catch (error) {
 		if (!request.ctx.signal.aborted) {
@@ -177,7 +181,9 @@ async function runChat(
 		};
 	}
 
-	const calls = [...pieces.entries()].sort(([left], [right]) => left - right).map(([, piece]) => toToolCall(piece));
+	const calls = [...pieces.entries()]
+		.sort(([left], [right]) => left - right)
+		.map(([, piece]) => validateToolCall(toToolCall(piece)));
 	const usage = foldUsage(usageStart, outputTokens);
 	if (usage) {
 		emit({ type: 'usage', usage });

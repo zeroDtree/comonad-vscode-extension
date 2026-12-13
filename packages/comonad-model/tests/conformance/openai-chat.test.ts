@@ -21,11 +21,14 @@ import googleSignature from '../fixtures/openai-chat/google-signature.json';
 const DEEPSEEK_BRAND: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'deepseek',
-	protocol: 'openai-chat',
-	defaults: {
-		baseURL: 'https://api.deepseek.com',
-		options: { thinkingOff: 'thinking', includeUsage: true },
+	baseURL: 'https://api.deepseek.com',
+	wires: {
+		'chat-completions': {
+			protocol: 'openai-chat',
+			options: { thinkingOff: 'thinking', includeUsage: true },
+		},
 	},
+	defaultWire: 'chat-completions',
 };
 
 function ctxOf(signal = new AbortController().signal): InvocationContext {
@@ -37,7 +40,7 @@ function setup(envelopes: FixtureEnvelope[], vendor: ProviderDefinition = DEEPSE
 	const runtime = new ModelRuntime({
 		transport,
 		keys: { keyFor: async () => 'sk-test', env: () => undefined },
-		entries: () => [makeFakeEntry({ id: 'deepseek', provider: vendor.id, base: vendor.defaults.baseURL ?? 'https://api.deepseek.com', model: 'deepseek-chat' })],
+		entries: () => [makeFakeEntry({ id: 'deepseek', provider: vendor.id, base: vendor.baseURL ?? 'https://api.deepseek.com', model: 'deepseek-chat' })],
 	});
 	runtime.registerProtocol(openaiChatProtocol);
 	runtime.registerDefinition(vendor);
@@ -245,8 +248,11 @@ suite('openai-chat conformance', () => {
 			const gemini: ProviderDefinition = {
 				apiVersion: 1,
 				id: 'google',
-				protocol: 'openai-chat',
-				defaults: { baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai', options: { thinkingOff: 'effort' } },
+				baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+				wires: {
+					'chat-completions': { protocol: 'openai-chat', options: { thinkingOff: 'effort' } },
+				},
+				defaultWire: 'chat-completions',
 			};
 			const { runtime, transport } = setup([textUsage], gemini);
 			await runtime.stream({
@@ -267,8 +273,9 @@ suite('openai-chat conformance', () => {
 			const blank: ProviderDefinition = {
 				apiVersion: 1,
 				id: 'custom',
-				protocol: 'openai-chat',
-				defaults: { baseURL: 'https://gateway.example/v1' },
+				baseURL: 'https://gateway.example/v1',
+				wires: { 'chat-completions': { protocol: 'openai-chat' } },
+				defaultWire: 'chat-completions',
 			};
 			const { runtime, transport } = setup([textUsage], blank);
 			await runtime.stream({

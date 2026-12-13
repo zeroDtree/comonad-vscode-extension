@@ -96,4 +96,9 @@ export class ModelCatalog {
 			this.cache.delete(providerId);
 		}
 	}
+
+	/** The last listing without a fetch: a synchronous preview for menus and estimates. */
+	peek(providerId: string): ModelInfo[] | undefined {
+		return this.cache.get(providerId)?.models;
+	}
 }

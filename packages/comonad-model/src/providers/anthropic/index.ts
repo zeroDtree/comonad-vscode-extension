@@ -11,14 +11,18 @@ import type { ProviderDefinition } from '../../config/schema';
 export const anthropicProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'anthropic',
-	protocol: 'anthropic-messages',
-	defaults: {
-		baseURL: 'https://api.anthropic.com',
-		auth: { kind: 'header', name: 'x-api-key' },
-		headers: { 'anthropic-version': '2026-10-21' },
-		// The effort ladder runs low…max on this wire.
-		options: { topEffort: 'max', promptCaching: 'auto', promptCacheTtl: '5m' },
+	baseURL: 'https://api.anthropic.com',
+	wires: {
+		messages: {
+			protocol: 'anthropic-messages',
+			auth: { kind: 'header', name: 'x-api-key' },
+			headers: { 'anthropic-version': '2026-10-21' },
+			// The effort ladder runs low…max on this wire.
+			options: { topEffort: 'max', promptCaching: 'auto', promptCacheTtl: '5m' },
+		},
 	},
+	defaultWire: 'messages',
+	familyOrder: ['messages'],
 	modelCatalog: [
 		{
 			id: 'claude-opus-5-5',

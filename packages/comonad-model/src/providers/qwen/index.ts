@@ -35,12 +35,15 @@ function qwenReasoning(body: Record<string, unknown>): void {
 export const qwenProvider: ProviderDefinition = {
 	apiVersion: 1,
 	id: 'qwen',
-	protocol: 'openai-chat',
 	keyEnv: 'DASHSCOPE_API_KEY',
-	defaults: {
-		baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-		options: { thinkingOff: 'thinking', includeUsage: true },
+	baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+	wires: {
+		'chat-completions': {
+			protocol: 'openai-chat',
+			options: { thinkingOff: 'thinking', includeUsage: true },
+		},
 	},
+	defaultWire: 'chat-completions',
 	// The compatible listing also contains embedding, speech, image and video models.
 	modelRules: { skip: 'embedding|tts|asr|ocr|image|video|wanx|rerank|caption|audio' },
 	requestHooks: [(body) => qwenReasoning(body)],

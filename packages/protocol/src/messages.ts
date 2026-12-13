@@ -21,6 +21,8 @@ export interface ModelChoiceWire {
 	providerLabel: string;
 	scope?: 'local' | 'remote';
 	default?: boolean;
+	/** The catalog family (and therefore the wire) this model runs on. */
+	family?: string;
 }
 
 export interface ModelSetupChoiceWire {
@@ -42,6 +44,8 @@ export interface ModelProfileWire {
 	effortTop?: string;
 	needsKey: boolean;
 	pricing?: Pricing;
+	/** The wire this model resolves to (`messages`, `chat-completions`, …). */
+	family?: string;
 }
 
 export interface ModelCatalogResult {

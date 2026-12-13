@@ -91,15 +91,42 @@ export interface ProtocolImpl {
 	listModels(ctx: InvocationContext): Promise<ModelInfo[]>;
 }
 
+/**
+ * One dialect a provider can speak: the protocol plus how this account reaches it. A gateway
+ * that serves several API families from one origin declares one wire per family; the catalog
+ * says which family a model belongs to, so the wire is a property of the model, not of the
+ * vendor. Options are validated against the wire's own protocol schema, which is what keeps
+ * a chat-only knob (`includeUsage`) out of a Messages request.
+ */
+export interface ProviderWire {
+	protocol: string;
+	chatPath?: string;
+	modelsPath?: string;
+	auth?: AuthScheme;
+	headers?: Record<string, string>;
+	options?: OptionValues;
+}
+
 /** A provider definition: everything one vendor does differently, as data and hooks. */
 export interface ProviderDefinition {
 	apiVersion: number;
 	id: string;
-	/** The protocol this provider speaks by default; an entry may re-point it. */
-	protocol: string;
 	/** Environment variable(s) holding the key; an entry's `keyEnv` replaces this list wholesale. */
 	keyEnv?: string | string[];
-	defaults: ProviderDefaults;
+	/** The account's origin. Every wire is same-origin with it, and the key is scoped by it. */
+	baseURL?: string;
+	/** Catalog family key → the wire that speaks it (`chat-completions`, `messages`, …). */
+	wires: Record<string, ProviderWire>;
+	/** The wire for models whose family the catalog does not name. Must exist in `wires`. */
+	defaultWire: string;
+	/** When a model offers several families, the order to prefer. */
+	familyOrder?: readonly string[];
+	/**
+	 * Whether this endpoint's catalog names model families (an `api` map). Only such a
+	 * definition pays for a catalog fetch before routing a cold call; the others route on
+	 * `defaultWire`/`entry.wire` and never make an extra request.
+	 */
+	routeFromCatalog?: boolean;
 	/** Catalog filtering rules, kept data-driven (prefix stripping, id skip-list). */
 	modelRules?: { prefix?: string; skip?: string };
 	/** Shipped model facts (pricing, windows), merged by model id. */
@@ -110,15 +137,21 @@ export interface ProviderDefinition {
 	usageMap?(raw: unknown): Partial<UsageRecord>;
 }
 
-/** The provider's default wire shape. Every field is optional; entries may override. */
-export interface ProviderDefaults {
-	baseURL?: string;
-	chatPath?: string;
-	modelsPath?: string;
-	auth?: AuthScheme;
-	headers?: Record<string, string>;
-	options?: OptionValues;
+/** The three liveness clocks. See `transport/http.ts`, `transport/sse.ts` and `runtime/runtime.ts`. */
+export interface Liveness {
+	/** From send to response headers. */
+	connectMs: number;
+	/** Between body chunks, while a stream is open. */
+	idleMs: number;
+	/** Between recognized provider events, while a call is running. */
+	progressMs: number;
 }
+
+export const DEFAULT_LIVENESS: Liveness = {
+	connectMs: 60_000,
+	idleMs: 120_000,
+	progressMs: 180_000,
+};
 
 /** Which settings layer supplied an effective provider. */
 export type ProviderOrigin = 'user' | 'workspace';
@@ -134,8 +167,11 @@ export interface ProviderEntry {
 	id: string;
 	/** The `ProviderDefinition` this entry speaks for. Defaults to the map key (`id`). */
 	provider?: string;
-	/** Re-points the provider's protocol (e.g. google via openai-chat vs native gemini). */
-	protocol?: string;
+	/**
+	 * Pins one of the definition's wires (a custom gateway, or a model whose catalog family is
+	 * missing). Absent means the catalog family selects it, falling back to `defaultWire`.
+	 */
+	wire?: string;
 	base: string;
 	/** The model a bare `providerId` ref runs; `providerId:model` names one explicitly. */
 	model?: string;
@@ -150,6 +186,8 @@ export interface ProviderEntry {
 	models?: Record<string, Partial<ModelInfo>>;
 	modelRules?: { prefix?: string; skip?: string };
 	retry?: Partial<RetryPolicy>;
+	/** Per-clock overrides of DEFAULT_LIVENESS. */
+	timeouts?: Partial<Liveness>;
 	/** Provider ids to walk when this one fails for good; empty = none. */
 	fallback?: string[];
 	/** Which credential wins when both a stored key and `keyEnv` hold one. Default: keychain. */
@@ -169,6 +207,8 @@ export function definitionIdOf(entry: Pick<ProviderEntry, 'id' | 'provider'>): s
  * base origin and fills the key.
  */
 export interface ResolvedWire {
+	/** The definition's wire key this call resolved to. */
+	wire: string;
 	baseURL: string;
 	chatPath: string;
 	modelsPath: string;
@@ -180,6 +220,7 @@ export interface ResolvedWire {
 	models: Map<string, ModelInfo>;
 	modelRules: { prefix: string; skip?: RegExp };
 	retry: RetryPolicy;
+	timeouts: Liveness;
 	fallback: string[];
 }
 

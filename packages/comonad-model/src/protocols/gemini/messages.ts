@@ -69,7 +69,8 @@ export function toGeminiContents(messages: readonly Message[]): {
 				parts.push({ text: message.content });
 			}
 			for (const call of message.toolCalls ?? []) {
-				parts.push({ functionCall: { name: call.name, args: parseArguments(call.arguments), ...signatureOf(call) } });
+				// A call the host marked malformed replays as `{}`; its tool result explains why.
+				parts.push({ functionCall: { name: call.name, args: call.invalid ? {} : parseArguments(call.arguments), ...signatureOf(call) } });
 			}
 			contents.push({ role: 'model', parts: parts.length ? parts : [{ text: '' }] });
 			continue;

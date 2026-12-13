@@ -777,6 +777,13 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
 			return rejectAll(`tool ${unavailable.name} is not available to this subagent`, 'subagent');
 		}
 	}
+	// A malformed call is model output, not a fact: it never runs and never reaches the executor.
+	// The turn-level switches above are checked first so a quiet turn's un-offered call is
+	// explained as "not offered" and a switched-off tool as "switched off", not as bad JSON.
+	const malformed = input.calls.find((call) => call.invalid);
+	if (malformed) {
+		return rejectAll(`tool call ${malformed.name || malformed.id} was malformed: ${malformed.invalid}`, 'invalid-call');
+	}
 	const batch = gateCalls(input.calls, input.lookup, input.policy, input.rules, input.env);
 	const calls = input.calls.map((call, index): PolicyCallResult => ({
 		callId: call.id,

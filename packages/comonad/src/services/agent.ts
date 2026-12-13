@@ -38,7 +38,15 @@ import {
 	type SoftRequest,
 } from '../lib/graph';
 import { instructionBody, loadInstructions, memoryDir, readMemory } from '../lib/instructions';
-import { isContextOverflow, isImageUnsupported, isTransportFailure, type ChatResult, type InvocationContext, type UsageRecord } from '@comonad/model';
+import {
+	isContextOverflow,
+	isImageUnsupported,
+	isTransportFailure,
+	parseArguments as parseToolArguments,
+	type ChatResult,
+	type InvocationContext,
+	type UsageRecord,
+} from '@comonad/model';
 import { freshRequestId, makeCtx } from '../lib/invocation';
 import {
 	ALL_CAPABILITIES,
@@ -67,6 +75,7 @@ import {
 	type DelegationConstraints,
 } from '../lib/subagent';
 import { policyRevision, policySnapshot, type CallTrace, type PolicySnapshot, type TraceContext } from '../lib/trace';
+import { validateToolArguments } from '../lib/tool-schema';
 import { creationTargets, directoryTargets, rmTargets } from '../lib/shell';
 import {
 	COMONAD_BLOCK,
@@ -145,8 +154,6 @@ const SUMMARY_TIMEOUT_MS = 60_000;
  * the provider refuses it. Each fold frees most of the window, so four is a backstop, not a cadence.
  */
 const MAX_COMPACTIONS_PER_TURN = 4;
-/** A provider that accepts the request but stops emitting anything must not freeze the turn. */
-const MODEL_STALL_MS = 180_000;
 
 /** Room held back for the summary a compaction adds, so the fit it plans survives its own output. */
 const SUMMARY_RESERVE = SUMMARY_MAX_TOKENS + 512;
@@ -1685,6 +1692,31 @@ export class Agent extends Service {
 	}
 
 	/**
+	 * A call the transcript may keep: a tool this turn offered, arguments that are a JSON object,
+	 * and a shape that tool's schema accepts. Anything else is marked `invalid` and its arguments
+	 * are normalized to `{}` so the message stays replayable; the gate turns the mark into a
+	 * rejection and a tool result the model can act on.
+	 */
+	private checkedToolCall(call: ToolCall, tools: readonly ToolSpec[]): ToolCall {
+		if (call.invalid) {
+			return { ...call, arguments: '{}' };
+		}
+		const tool = tools.find((row) => row.name === call.name);
+		if (!tool) {
+			return { ...call, arguments: '{}', invalid: `unknown tool "${call.name}"` };
+		}
+		const parsed = parseToolArguments(call.arguments);
+		if (!parsed.value) {
+			return { ...call, arguments: '{}', invalid: `arguments are not a JSON object: ${parsed.error ?? 'invalid JSON'}` };
+		}
+		const check = validateToolArguments(tool.parameters, parsed.value);
+		if (!check.ok) {
+			return { ...call, arguments: '{}', invalid: check.reason };
+		}
+		return call;
+	}
+
+	/**
 	 * One model round trip, with the usage it reported recorded against the session. Its `input` is the
 	 * real size of the prompt — the one measurement of the context that is not an estimate — so it is
 	 * kept for the panels and for judging whether the next request needs to shrink.
@@ -1702,22 +1734,10 @@ export class Agent extends Service {
 		// Whether this attempt already reached the screen. A failure after tokens were streamed must not
 		// retry: the reader would see the answer twice.
 		let streamed = false;
-		// A request that connects and then goes silent is indistinguishable from a freeze. The timer
-		// resets on every visible delta, so long reasoning is fine; three silent minutes are not.
-		let stall: ReturnType<typeof setTimeout> | undefined;
-		const watchdog = new AbortController();
-		const arm = (): void => {
-			if (stall) {
-				clearTimeout(stall);
-			}
-			stall = setTimeout(
-				() => watchdog.abort(new Error(`the model sent no output for ${Math.round(MODEL_STALL_MS / 1_000)} seconds`)),
-				MODEL_STALL_MS,
-			);
-		};
-		const callSignal = AbortSignal.any([signal, watchdog.signal]);
+		// Liveness belongs to the model runtime: connect/idle/progress clocks turn silence into a
+		// `timeout` error, and only this signal can mean the user stopped the turn.
 		// One invocation context per request; a semantic retry below mints a fresh requestId.
-		const callCtx = makeCtx(state.sessionId, state.turn, 'chat', callSignal, {
+		const callCtx = makeCtx(state.sessionId, state.turn, 'chat', signal, {
 			...(state.ref.surface ? { surface: state.ref.surface } : {}),
 			...(state.agentName ? { agentName: state.agentName } : {}),
 		});
@@ -1739,15 +1759,12 @@ export class Agent extends Service {
 				onEvent: (event) => {
 					if (event.type === 'text') {
 						streamed = true;
-						arm();
 						this.ctx.emit('agent/token', state.ref, event.text);
 					} else if (event.type === 'reasoning') {
 						streamed = true;
-						arm();
 						this.ctx.emit('agent/reasoning', state.ref, event.text);
 					} else if (event.type === 'tool-call') {
 						streamed = true;
-						arm();
 						this.ctx.emit('agent/tool-delta', state.ref, event.call);
 					} else if (event.type === 'notice') {
 						this.notice(state.ref, event.message);
@@ -1755,7 +1772,6 @@ export class Agent extends Service {
 				},
 			});
 		};
-		arm();
 		const attempt = (messages: Message[]): Promise<ChatResult> => {
 			streamed = false;
 			return call(messages);
@@ -1807,10 +1823,6 @@ export class Agent extends Service {
 				}
 				messages = shrunk;
 				completion = await attempt(messages);
-			}
-		} finally {
-			if (stall) {
-				clearTimeout(stall);
 			}
 		}
 		// The run budget counts real spend; without a provider usage event, estimate rather than
@@ -2557,10 +2569,19 @@ export class Agent extends Service {
 			}
 			const completion = sent.completion;
 			const raw = completion.message;
+			// Tool calls are model output, not facts. Validate them against the tools this turn
+			// actually offered before they can reach the transcript; a malformed call is kept
+			// (with replayable `{}` arguments) and marked, so the gate rejects it and the model
+			// gets a tool result explaining what to fix.
+			const checkedCalls = completion.toolCalls.map((call) => this.checkedToolCall(call, visible));
 			// The transcript's assistant message must carry the calls: a later resume or a budget seal
 			// reads them from there. Some test/plugin adapters return them only on the completion.
 			const message =
-				completion.toolCalls.length && !raw.toolCalls?.length ? { ...raw, toolCalls: completion.toolCalls } : raw;
+				completion.toolCalls.length && !raw.toolCalls?.length
+					? { ...raw, toolCalls: checkedCalls }
+					: raw.toolCalls?.length
+						? { ...raw, toolCalls: checkedCalls }
+						: raw;
 			if (message.content || message.toolCalls?.length) {
 				this.ctx.audit.write(state.sessionId, {
 					kind: 'assistant',
@@ -2572,7 +2593,7 @@ export class Agent extends Service {
 			// A turn budget stops the next model round, not the tools this round asked for; token and
 			// time spend, however, can end the current round before any tool runs.
 			const stop = state.budget?.check(Date.now(), ['milliseconds', 'tokens']);
-			const toolCalls = stop ? [] : completion.toolCalls;
+			const toolCalls = stop ? [] : checkedCalls;
 			if (message.content || message.toolCalls?.length || message.reasoning) {
 				return {
 					...state,
@@ -4062,11 +4083,12 @@ function insideRealWorkspace(workspace: string, target: string): boolean {
 	}
 }
 
+/** Trace-only parsing: a bad payload stays as the raw text it was, so a trace can show it. */
 function parseArguments(text: string): unknown {
 	try {
 		return JSON.parse(text) as unknown;
 	} catch {
-		return {};
+		return text;
 	}
 }
 
