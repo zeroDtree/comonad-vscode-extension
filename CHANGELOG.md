@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.7.10] — 2026-12-13
+
+- feat: enhance tool call validation and schema enforcement
+
 ## [Unreleased]
 
 - fix(model): a provider may speak several API families from one origin, and the model catalog's family now selects the wire. OpenCode Go's `claude-*` models go through the Anthropic Messages API (streaming thinking, native tool calls) instead of the OpenAI-compatible translation layer; `deepseek-*` stays on Chat Completions. A model whose family the provider does not declare is hidden from the menu and refused with a clear error. A provider entry may pin one wire with `wire` (custom gateways).
