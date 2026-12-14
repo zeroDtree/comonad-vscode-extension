@@ -4,6 +4,13 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.8.0] — 2026-12-14
+
+- feat(chat): update context-window menu to read model's catalog window and enhance thinking ladder declaration
+- feat(sandbox): update scratch cleanup process and UI hints
+- feat: remove scratch usage features and related UI elements
+- feat: add scratch management features and integrate into UI
+
 ## [0.7.10] — 2026-12-13
 
 - feat: enhance tool call validation and schema enforcement
