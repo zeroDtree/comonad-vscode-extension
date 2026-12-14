@@ -323,6 +323,8 @@ export interface ToolSpec extends ToolDeclaration {
 	 * therefore not delegated.
 	 */
 	trackedWrite?: boolean;
+	/** Where the tool came from when it is not one of Comonad's own: an MCP server's tool is `'mcp'`. */
+	origin?: 'mcp';
 	execute(args: unknown, ctx: ToolContext): Promise<string | ToolResult>;
 }
 

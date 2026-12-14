@@ -9,6 +9,7 @@ import {
 } from '@comonad/model';
 import { BUILTIN_ROLES, READ_ONLY_GRANT, type AgentRole, type SubagentGrant } from '../lib/agents';
 import { normalizeBudget, type BudgetLimits, type SubagentBudgetMode } from '../lib/budget';
+import { asReasoningEffort } from '../lib/effort';
 import { asApproval, asApprovalResponse, asDangerPolicy, asStoredWorkMode, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
 import {
 	DEFAULT_COMPACTION_HEADROOM,
@@ -50,6 +51,13 @@ export const DEFAULT_ORCHESTRATION_MODE: OrchestrationMode = 'model';
 
 
 export const DEFAULT_BACKGROUND_NOTIFICATIONS = true;
+
+/** What happens to old session scratch trees when the extension starts. */
+export type ScratchCleanupMode = 'manual' | 'on-open';
+export const SCRATCH_CLEANUP_MODES: readonly ScratchCleanupMode[] = ['manual', 'on-open'];
+export const DEFAULT_SCRATCH_CLEANUP: ScratchCleanupMode = 'on-open';
+export const DEFAULT_SCRATCH_RETAIN_DAYS = 7;
+export const MAX_SCRATCH_RETAIN_DAYS = 365;
 
 /**
  * A provider layer is one settings scope's `providers` object: complete provider entries, or
@@ -556,6 +564,10 @@ export interface Config {
 	network: boolean;
 	/** The OS-enforced read and write range for every call. */
 	sandboxMode: SandboxMode;
+	/** When stale session scratch trees are swept: only by hand, or once at startup too. */
+	scratchCleanup: ScratchCleanupMode;
+	/** Days a scratch tree may sit unused before a sweep removes it; `0` removes every tree. */
+	scratchRetainDays: number;
 	workingDirectory: string;
 	commandTimeout: number;
 	/** Pin every foreground shell call to `commandTimeout` instead of letting the model choose. */
@@ -634,6 +646,8 @@ export const CONFIG_KEYS = [
 	'approvalResponse',
 	'network',
 	'sandboxMode',
+	'scratchCleanup',
+	'scratchRetainDays',
 	'workingDirectory',
 	'commandTimeout',
 	'commandTimeoutOverride',
@@ -723,7 +737,19 @@ export type AgentConfig = Pick<Config, (typeof AGENT_KEYS)[number]>;
 export function normalizeAgentPatch(
 	patch: Record<string, unknown>,
 	current: AgentConfig &
-		Partial<Pick<Config, 'budget' | 'subagentBudget' | 'subagentBudgetMode' | 'subagentConcurrency' | 'orchestrationMode' | 'backgroundNotifications'>>,
+		Partial<
+			Pick<
+				Config,
+				| 'budget'
+				| 'subagentBudget'
+				| 'subagentBudgetMode'
+				| 'subagentConcurrency'
+				| 'orchestrationMode'
+				| 'backgroundNotifications'
+				| 'scratchCleanup'
+				| 'scratchRetainDays'
+			>
+		>,
 ): Partial<Config> {
 	const next: Partial<Config> = {};
 	const budgetOf = (value: unknown, fallback: BudgetLimits): BudgetLimits =>
@@ -754,6 +780,19 @@ export function normalizeAgentPatch(
 	}
 	if (has('sandboxMode')) {
 		next.sandboxMode = asSandboxMode(patch.sandboxMode, current.sandboxMode);
+	}
+	if (has('scratchCleanup')) {
+		const value = patch.scratchCleanup;
+		next.scratchCleanup =
+			typeof value === 'string' && (SCRATCH_CLEANUP_MODES as readonly string[]).includes(value)
+				? (value as ScratchCleanupMode)
+				: current.scratchCleanup;
+	}
+	if (has('scratchRetainDays')) {
+		const value = Number(patch.scratchRetainDays);
+		next.scratchRetainDays = Number.isFinite(value)
+			? Math.min(MAX_SCRATCH_RETAIN_DAYS, Math.max(0, Math.round(value)))
+			: current.scratchRetainDays;
 	}
 	if (has('displayForm')) {
 		next.displayForm = form('displayForm');
@@ -935,6 +974,8 @@ export class Settings extends Service {
 			approvalResponse: oneOf('approvalResponse', APPROVAL_RESPONSES, 'ask'),
 			network: flag('network', false),
 			sandboxMode: asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE),
+			scratchCleanup: oneOf('scratchCleanup', SCRATCH_CLEANUP_MODES, DEFAULT_SCRATCH_CLEANUP),
+			scratchRetainDays: range('scratchRetainDays', DEFAULT_SCRATCH_RETAIN_DAYS, 0, MAX_SCRATCH_RETAIN_DAYS),
 			workingDirectory: (typeof raw.workingDirectory === 'string' ? raw.workingDirectory : '') || folder,
 			commandTimeout: count('commandTimeout', 60, 1),
 			commandTimeoutOverride: flag('commandTimeoutOverride', false),
@@ -974,7 +1015,7 @@ export class Settings extends Service {
 			displayForm: oneOf('displayForm', CONTEXT_FORMS, 'rendered'),
 			toolCard: oneOf('toolCard', TOOL_CARD_MODES, 'collapsed'),
 			promptFoldLines: range('promptFoldLines', DEFAULT_PROMPT_FOLD_LINES, MIN_PROMPT_FOLD_LINES, MAX_PROMPT_FOLD_LINES),
-			reasoningEffort: oneOf('reasoningEffort', REASONING_EFFORTS, 'auto'),
+			reasoningEffort: asReasoningEffort(raw.reasoningEffort),
 			contextWindow: count('contextWindow', 0, 0),
 			compactionHeadroom: range('compactionHeadroom', DEFAULT_COMPACTION_HEADROOM, 0, MAX_COMPACTION_HEADROOM),
 			compactionRetainPercent: range(
@@ -1065,5 +1106,4 @@ export const settingsPlugin = Settings;
 
 /** The remaining value sets a `get()` may fall back within — a settings file is untrusted input. */
 const CONTEXT_FORMS: readonly ContextForm[] = ['rendered', 'token', 'raw'];
-const REASONING_EFFORTS: readonly ReasoningEffort[] = ['auto', 'none', 'low', 'medium', 'high', 'max'];
 const APPROVAL_RESPONSES: readonly ApprovalResponse[] = ['ask', 'never'];

@@ -80,6 +80,8 @@ export type { MergeRule, MergeRuleRow } from './config/merge';
 export { keyEnvNames, resolveProvider } from './config/resolve';
 export { resolveProviderLayers } from './config/provider-layers';
 export type { ResolvedProviderLayers } from './config/provider-layers';
+export { EFFORT_ORDER, resolveThinking, thinkingLadder } from './config/thinking';
+export type { ResolvedThinking, ThinkingInput, ThinkingView } from './config/thinking';
 export { DEFAULT_LIVENESS, DEFAULT_RETRY_POLICY, definitionIdOf } from './config/schema';
 export type {
 	Liveness,
@@ -100,6 +102,7 @@ export type {
 	ResolvedWire,
 	RetryPolicy,
 	HeaderHook,
+	ThinkingEncoding,
 } from './config/schema';
 export { parseArguments, validateToolCall } from './protocols/tool-call';
 export { costFor, isPriced } from './pricing/cost';
@@ -132,6 +135,7 @@ export type {
 	ChatRequest,
 	ChatResult,
 	DocumentAttachment,
+	EffortLevel,
 	FinishReason,
 	ImageAttachment,
 	ImageMime,
@@ -151,6 +155,7 @@ export type {
 	SourceRange,
 	SwipeInfo,
 	TextAttachment,
+	ThinkingCapability,
 	ToolCall,
 	ToolCallDelta,
 	ToolDeclaration,

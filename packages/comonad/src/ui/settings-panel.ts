@@ -400,6 +400,8 @@ export function settingsPanel(ctx: Context): void {
 				approvalResponse: config.approvalResponse,
 				network: config.network,
 				sandboxMode: config.sandboxMode,
+				scratchCleanup: config.scratchCleanup,
+				scratchRetainDays: config.scratchRetainDays,
 				workingDirectory: config.workingDirectory,
 				commandTimeout: config.commandTimeout,
 				commandTimeoutOverride: config.commandTimeoutOverride,
@@ -467,6 +469,7 @@ export function settingsPanel(ctx: Context): void {
 				dangerous: DANGER_LABELS,
 				approvalResponses: APPROVAL_RESPONSE_LABELS,
 				sandboxes: SANDBOX_LABELS,
+				scratchCleanups: { manual: 'Manual', 'on-open': 'On open' },
 				displays: DISPLAY_LABELS,
 				toolCards: TOOL_CARD_LABELS,
 				contexts: CONTEXT_LABELS,
@@ -705,6 +708,18 @@ export function settingsPanel(ctx: Context): void {
 					// No `ok`: the state push after the write redraws the live controls.
 					await apply((message.config ?? {}) as Record<string, unknown>, panelScope(message.scope));
 					break;
+				case 'scratchUsage':
+					void panel.webview.postMessage({ type: 'scratchUsage', usage: ctx.scratch.usage() });
+					break;
+				case 'cleanScratch': {
+					const result = ctx.scratch.clean();
+					const trees = `${result.removed} scratch tree${result.removed === 1 ? '' : 's'}`;
+					void panel.webview.postMessage({
+						type: 'ok',
+						message: `Removed ${trees}${result.skipped ? ` (skipped ${result.skipped})` : ''}.`,
+					});
+					break;
+				}
 				case 'saveSubagents':
 					await ctx.settings.update(
 						'subagents',
@@ -1045,7 +1060,7 @@ export function settingsPanel(ctx: Context): void {
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
-settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog'];
+settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions', 'agent', 'catalog', 'scratch'];
 
 export async function pickModel(
 	ctx: Context,
@@ -1506,7 +1521,7 @@ ${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent c
 ${tabButton('mcp', 'MCP', 'MCP — servers and their status', TAB_ICONS.mcp)}
 ${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
 ${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
-${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow and plugin dependencies', TAB_ICONS.inspect)}
+${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and scratch usage', TAB_ICONS.inspect)}
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
     </nav>
     <div id="side-foot">
@@ -1754,11 +1769,26 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <select id="sandbox-mode" class="control" data-key="sandboxMode"></select>
       </div>
       <div class="field">
+        <label for="scratch-cleanup">Scratch cleanup</label>
+        <p class="hint">When old session scratch trees are swept. <code>on-open</code> sweeps once when the extension starts; <code>manual</code> leaves it to <code>/clean</code> or the button below.</p>
+        <select id="scratch-cleanup" class="control" data-key="scratchCleanup"></select>
+      </div>
+      <div class="field">
+        <label for="scratch-retain-days">Retain days</label>
+        <p class="hint">A scratch tree unused for this many days is swept; <code>0</code> removes every stale tree.</p>
+        <input id="scratch-retain-days" class="control" type="number" min="0" max="365" step="1" data-key="scratchRetainDays" />
+      </div>
+      <div class="field">
+        <label>Clean now</label>
+        <p class="hint">Removes the old workspace temp and every scratch tree past the retain window.</p>
+        <button id="scratch-clean" class="control" type="button">Clean now</button>
+      </div>
+      <div class="field">
         <label for="deny">Deny read paths</label>
         <p class="hint">One workspace-relative path or basename per line — file and shell tools refuse to read or write them.</p>
         <textarea id="deny" class="control" data-key="denyReadPaths" spellcheck="false" rows="3"></textarea>
       </div>
-      <p class="group-note">A Workspace write shell gets a temporary directory at <code>.comonad/tmp</code>. The test shell (<code>run_shell_test</code>) writes only a short private directory outside the workspace, exposed as <code>$COMONAD_SCRATCH</code> with <code>TMPDIR</code>, <code>HOME</code> and <code>XDG_CACHE_HOME</code> pointing there. Workspace read also hides files like <code>~/.gitconfig</code> and <code>~/.npmrc</code> from git and npm. Changes on this tab apply immediately; a running turn keeps its policy, so they take effect from the next message.</p>
+      <p class="group-note">Workspace-write and test shells share the session scratch: <code>TMPDIR</code> points at <code>&lt;scratch&gt;/tmp</code>, with <code>$COMONAD_SCRATCH</code> exposing the short private tree. Old trees are swept according to Scratch cleanup, or on demand with <code>/clean</code>. Workspace read also hides files like <code>~/.gitconfig</code> and <code>~/.npmrc</code> from git and npm. Changes on this tab apply immediately; a running turn keeps its policy, so they take effect from the next message.</p>
       <p class="group-note" id="environment-note"></p>
     </div>
   </section>
@@ -1902,6 +1932,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <nav id="inspect-tabs" role="tablist" aria-label="Inspect">
       <button class="subtab" type="button" role="tab" data-inspect="flow" title="Tool Policy Flow — how one tool call is gated">Tool Policy Flow (TPF)</button>
       <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired: what each plugin provides, and what needs it">Plugins</button>
+      <button class="subtab" type="button" role="tab" data-inspect="scratch" title="Scratch — disk used by session and test temporary trees">Scratch</button>
     </nav>
 
     <div data-inspect-pane="flow">
@@ -1925,6 +1956,21 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <div class="field" id="pg-detail-wrap" hidden>
           <label id="pg-detail-title">Dependency tree</label>
           <pre id="pg-detail" class="pr-view"></pre>
+        </div>
+      </div>
+    </div>
+
+    <div data-inspect-pane="scratch" hidden>
+      <div class="group">
+        <div class="field">
+          <label>Scratch usage</label>
+          <p class="hint">Every session and test scratch tree under the short temp base. The total excludes the legacy workspace temp; that directory is shown separately when it still exists.</p>
+          <div class="row">
+            <button class="secondary" id="scratch-usage-refresh" type="button">Refresh</button>
+            <span id="scratch-usage-total" class="hint">Loading…</span>
+          </div>
+          <table id="scratch-usage"></table>
+          <p id="scratch-usage-legacy" class="hint" hidden></p>
         </div>
       </div>
     </div>

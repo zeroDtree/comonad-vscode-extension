@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
 import { RunBudget } from '../lib/budget';
+import { sanitizeContextSnapshot, type ContextSnapshot } from '../lib/context-card';
 import { asReasoningEffort } from '../lib/effort';
 import { hasActiveWork } from '../lib/runs';
 import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
@@ -258,6 +259,11 @@ export interface Session {
 	lastEstimateTokens?: number;
 	/** The model that produced those measurements; a different tokenizer makes the ratio stale. */
 	lastInputModel?: string;
+	/**
+	 * The rows of the request that produced `lastInputTokens`: the context card splits the measured total
+	 * across them. Kept with the measurement, so a reload still shows the breakdown.
+	 */
+	lastContext?: ContextSnapshot;
 	/** Instruction files loaded into the last system prompt. */
 	instructions?: string[];
 }
@@ -778,6 +784,8 @@ export class SessionStore {
 			lastInputTokens: storedCount(session.lastInputTokens),
 			lastEstimateTokens: storedCount(session.lastEstimateTokens),
 			lastInputModel: typeof session.lastInputModel === 'string' && session.lastInputModel ? session.lastInputModel : undefined,
+			// The breakdown travels with the measurement it explains; a hand-edited row is dropped, not repaired.
+			lastContext: sanitizeContextSnapshot(session.lastContext),
 			instructions: session.instructions ?? [],
 			// The `...rest` above carried any raw value; this is the only quiet field the panel may draw.
 			quietReplies: sanitizeQuietReplies(session.quietReplies, transcript.length, _legacyQuiet),
@@ -1635,6 +1643,7 @@ export class Sessions extends Service {
 		session.lastInputTokens = undefined;
 		session.lastEstimateTokens = undefined;
 		session.lastInputModel = undefined;
+		session.lastContext = undefined;
 
 		this.save(session);
 		try {

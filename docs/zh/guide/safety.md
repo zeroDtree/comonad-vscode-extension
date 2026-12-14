@@ -129,10 +129,12 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 
 ### 工作区边界细节
 
-- `workspace-write` 的 shell 会得到 `<working directory>/.comonad/tmp` 作为临时目录，`TMPDIR` 指向它。
-- 测试 shell 使用工作区之外的短私有目录（macOS 为 `/private/tmp/comonad-<session>`，Linux 为
-  `/tmp/...`），暴露为 `$COMONAD_SCRATCH`；`TMPDIR`、`TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和
-  `PYTHONPYCACHEPREFIX` 都指向其中。工作区的其余部分保持只读。
+- `workspace-write` 的 shell 与测试 shell 共用会话 scratch：`TMPDIR` 指向 `<scratch>/tmp`。测试
+  shell 还会把 `TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和 `PYTHONPYCACHEPREFIX` 指向其短私有树，
+  通过 `$COMONAD_SCRATCH` 暴露；工作区其余部分保持只读。Linux 两者都使用 bwrap 的私有 `/tmp`，不会
+  往工作区写临时目录。
+- **Inspect → Scratch** 显示所有会话与测试 scratch 树的总占用；旧 `<workspace>/.comonad/tmp` 仍存在时
+  单独列出。`/clean` 与设置按钮会删除旧目录以及超过保留期的树。
 - 嵌套的 Comonad 不能自己再套一层 seatbelt；它通过 extension host 的 capability broker 请求，
   broker 只能收紧外层权限，超出外层沙箱的请求会以 `BrokerCapabilityDenied` 拒绝。
 - `.env` 读写都被拒绝；文件工具永远不能写 `.git`。
@@ -221,8 +223,8 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 该设置只作用于危险检查：`manual`、`whitelist_accept` 和 `universal_reject` 行为不变；
 `blacklist_reject` 仍会先拒绝黑名单能力，根本到不了危险检查。
 
-当目标是本会话写过的文件、本会话创建的目录下的路径（整个子树），或只有本会话可写的树 —— 测试 shell 的
-scratch 和工作区 `.comonad/tmp` —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定前缀是自有目录。
+当目标是本会话写过的文件、本会话创建的目录下的路径（整个子树），或只有本会话可写的树 —— 会话
+scratch —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定前缀是自有目录。
 扫描器无法归入自有根的一切仍会询问。
 
 ## 预设

@@ -11,7 +11,7 @@ import { issueAuthorization } from '../lib/authorization';
 import { parsePlanResult, planPathForRecorded, planTargetFor } from '../lib/plan-files';
 import { compileGraphs, runGraph, type GraphRuntime } from '../lib/graph';
 import { DEFAULT_GRAPH_SOURCE, parseGraphSource } from '../lib/mermaid';
-import { limitEffort } from '../lib/effort';
+import { asReasoningEffort } from '../lib/effort';
 import { isLoopbackBase, normalizeEndpoint } from '../lib/endpoint';
 import {
 	APPROVAL_LABELS,
@@ -154,6 +154,7 @@ import {
 	clampLineRange,
 	repaintsAfterForeignTurn,
 	sanitizeQuestionAnswers,
+	sessionDetail,
 	statusDetail,
 } from '../ui/chat-panel';
 import { parseSetupRef, providerStatusRow, settingsDocument, settingsPanel } from '../ui/settings-panel';
@@ -989,10 +990,9 @@ suite('Comonad domain', () => {
 			const confined = bwrapArguments('bwrap', ['ls'], '/ws', base).join(' ');
 			assert.ok(confined.includes('--ro-bind / /'), 'workspace-write reads anywhere');
 			assert.ok(confined.includes('--bind /ws /ws'));
-			// Writes confined: /tmp is private and read-only, remounted only after the workspace bind.
+			// Writes confined: /tmp is a private, writable tmpfs, so the shell's TMPDIR works.
 			assert.ok(confined.includes('--tmpfs /tmp'));
-			assert.ok(confined.includes('--remount-ro /tmp'));
-			assert.ok(confined.indexOf('--bind /ws /ws') < confined.indexOf('--remount-ro /tmp'));
+			assert.ok(!confined.includes('--remount-ro /tmp'));
 
 			// A full shell is not given a separate read-only scratch mount: the workspace mount already
 			// makes its own scratch writable under workspace-write.
@@ -1086,14 +1086,15 @@ suite('Comonad domain', () => {
 		const root = mkdtempSync(join(tmpdir(), 'comonad-env-'));
 		const ws = join(root, 'ws');
 		mkdirSync(ws, { recursive: true });
-		const workspaceScratch = join(realpathSync(ws), '.comonad', 'tmp');
-		const base: SandboxOptions = { sandboxMode: 'workspace-write' as const, network: false, denyReadPaths: [], timeoutMs: 1_000 };
+		const scratch = join(realpathSync(ws), 'scratch');
+		const base: SandboxOptions = { sandboxMode: 'workspace-write' as const, network: false, denyReadPaths: [], timeoutMs: 1_000, scratch };
 
 		const bwrap = sandboxEnv(base, 'bwrap', '/login/bin:/usr/bin', ws);
-		assert.strictEqual(bwrap?.TMPDIR, workspaceScratch, 'a write-confined bwrap shell writes temp files inside the workspace');
-		assert.ok(existsSync(workspaceScratch), 'the scratch directory exists before the command starts');
+		assert.strictEqual(bwrap?.TMPDIR, '/tmp', 'bwrap keeps its private per-command tmpfs');
+		assert.ok(!existsSync(join(scratch, 'tmp')), 'bwrap does not create a workspace scratch');
 		assert.ok(bwrap?.PATH?.startsWith('/login/bin:/usr/bin'), bwrap?.PATH);
-		assert.strictEqual(sandboxEnv(base, 'macos', '/login/bin', ws)?.TMPDIR, workspaceScratch, 'macOS uses the same workspace scratch directory');
+		assert.strictEqual(sandboxEnv(base, 'macos', '/login/bin', ws)?.TMPDIR, join(scratch, 'tmp'), 'macOS points TMPDIR at the session scratch');
+		assert.ok(existsSync(join(scratch, 'tmp')), 'the scratch tmp exists before the command starts');
 
 		const open: SandboxOptions = { ...base, sandboxMode: 'danger-full-access' as const };
 		assert.strictEqual(sandboxEnv(open, 'bwrap', '/login/bin', ws)?.TMPDIR, '/tmp', 'bwrap keeps its private /tmp when writes are open');
@@ -2520,21 +2521,19 @@ suite('Comonad domain', () => {
 		assert.ok(!isProtectedPath('/tmp/ws', '/tmp/ws/src/git.ts'));
 	});
 
-	test('a thinking level above the endpoint ceiling runs at the ceiling', async () => {
+	test('a thinking pick is trimmed to the ladder the model and wire actually offer', async () => {
 		const kernel = await createTestKernel();
 		try {
-			// The shipped vendors declare how deep their provider goes: DeepSeek reaches max, Gemini
-			// stops at high (Gemini 3 has no xhigh or max).
-			assert.strictEqual(kernel.ctx.model.effortFor('deepseek', 'max'), 'max');
-			assert.strictEqual(kernel.ctx.model.effortFor('google', 'max'), 'high');
-			assert.strictEqual(kernel.ctx.model.effortFor('google', 'medium'), 'medium');
-			// `auto` and `none` are modes, not depths: no ceiling applies to either.
-			assert.strictEqual(kernel.ctx.model.effortFor('google', 'auto'), 'auto');
-			assert.strictEqual(kernel.ctx.model.effortFor('google', 'none'), 'none');
-			// A profile between high and max keeps its own ceiling, and no ceiling sends the pick as-is.
-			assert.strictEqual(limitEffort('max', 'xhigh'), 'xhigh');
-			assert.strictEqual(limitEffort('high', 'xhigh'), 'high');
-			assert.strictEqual(limitEffort('max', undefined), 'max');
+			// Without catalog facts, the wire's own ladder applies: Gemini takes a budget for every
+			// rung, so a deep pick survives instead of being pinned to a vendor constant.
+			assert.strictEqual(kernel.ctx.model.thinkingFor('google', 'max').level, 'max');
+			assert.strictEqual(kernel.ctx.model.thinkingFor('google', 'medium').level, 'medium');
+			// `auto` sends nothing and `none` disables; neither is a depth.
+			assert.strictEqual(kernel.ctx.model.thinkingFor('google', 'auto').mode, 'provider');
+			assert.strictEqual(kernel.ctx.model.thinkingFor('google', 'none').mode, 'off');
+			// A model whose catalog declares a shorter ladder reports the trim out loud.
+			const view = kernel.ctx.model.thinkingFor('deepseek', 'max');
+			assert.deepStrictEqual(view.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
 
 			let seen: string | undefined;
 			useFakeModel(kernel, {
@@ -2544,15 +2543,19 @@ suite('Comonad domain', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			// The caller resolves the level before the call, so no endpoint ever sees a value above its top.
+			// The runtime resolves the pick once, against the model it is actually calling.
 			await kernel.ctx.model.chat({
 				model: 'google',
 				messages: [{ role: 'user', content: 'hi' }],
 				tools: [],
 				ctx: makeCtx('test', 0, 'chat', new AbortController().signal),
-				options: { reasoningEffort: kernel.ctx.model.effortFor('google', 'max') },
+				options: { reasoningEffort: 'max' },
 			});
-			assert.strictEqual(seen, 'high');
+			assert.strictEqual(seen, 'max');
+			// The window the model menu offers comes from the model's own entry, not from a constant.
+			assert.strictEqual(kernel.ctx.model.modelInfo('google')?.contextWindow, 1_048_576);
+			// A provider that publishes no row for a model still answers from its own table.
+			assert.strictEqual(kernel.ctx.model.modelInfo('deepseek')?.contextWindow, 1_048_576);
 		} finally {
 			await kernel.dispose();
 		}
@@ -5608,6 +5611,7 @@ suite('Cordis kernel', () => {
 			'id="jump-latest"',
 			'<div id="input" class="composer-input" role="textbox" aria-multiline="true"',
 			'data-placeholder="Ask Comonad…  @ to reference context · / for commands · $ for skills"',
+			'modelWindow',
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(panel.includes(needle), needle);
@@ -5731,6 +5735,18 @@ suite('Cordis kernel', () => {
 		assert.strictEqual(statusDetail(undefined, window), '', 'no chat, no line');
 	});
 
+	test('the session segments leave the context share to the ring', () => {
+		const usage = { inputTokens: 1_048_576, outputTokens: 0, requests: 2, cost: 0.012, cachedTokens: 524_288 };
+		assert.strictEqual(
+			sessionDetail({ usage, turnIndex: 5 }),
+			'1M tokens · $0.012  ·  cache 512K (50%)  ·  turn 5',
+			'the footer keeps the session totals and drops the context segment',
+		);
+		const silent = { inputTokens: 100, outputTokens: 20, requests: 1, cost: 0 };
+		assert.strictEqual(sessionDetail({ usage: silent, turnIndex: 1 }), '120 tokens · $0.000  ·  turn 1');
+		assert.strictEqual(sessionDetail(undefined), '', 'no chat, no line');
+	});
+
 	test('every completed model round trip publishes the usage it charged', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -5767,8 +5783,8 @@ suite('Cordis kernel', () => {
 				]),
 			);
 			const order: string[] = [];
-			const measured: Array<{ sessionId: string; turnIndex: number; lastInputTokens?: number; window: number; usage: SessionUsage }> = [];
-			const estimates: Array<{ sessionId: string; turnIndex: number; estimateTokens: number; window: number; requests: number }> = [];
+			const measured: Array<{ sessionId: string; turnIndex: number; lastInputTokens?: number; window: number; usage: SessionUsage; context: Record<string, number>; windowSource: string }> = [];
+			const estimates: Array<{ sessionId: string; turnIndex: number; estimateTokens: number; window: number; requests: number; context: Record<string, number> }> = [];
 			kernel.ctx.on('agent/usage', (ref, snapshot) => {
 				order.push('usage');
 				measured.push({ sessionId: ref.sessionId, ...snapshot });
@@ -5781,6 +5797,7 @@ suite('Cordis kernel', () => {
 					estimateTokens: snapshot.estimateTokens,
 					window: snapshot.window,
 					requests: snapshot.usage.requests,
+					context: snapshot.context,
 				});
 			});
 			kernel.ctx.on('agent/tool-start', () => order.push('tool-start'));
@@ -5798,6 +5815,8 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(estimates[0]!.requests, 0, 'painted before the provider charged anything');
 			assert.strictEqual(estimates[0]!.window, kernel.ctx.agent.windowFor(session));
 			assert.ok(estimates[0]!.estimateTokens > 0);
+			assert.ok((estimates[0]!.context.identity ?? 0) > 0, 'the provisional card carries the system-prompt rows');
+			assert.ok((estimates[0]!.context.conversation ?? 0) > 0, 'and the conversation row');
 			for (const event of measured) {
 				assert.strictEqual(event.sessionId, result.sessionId);
 				assert.strictEqual(event.window, kernel.ctx.agent.windowFor(session));
@@ -5818,6 +5837,9 @@ suite('Cordis kernel', () => {
 			);
 			assert.strictEqual(measured[1]!.usage.cost, session.usage.cost, 'the last event carries the settled cost');
 			assert.strictEqual(measured[0]!.usage.inputTokens, 100, 'the event carries a snapshot, not the live object');
+			assert.ok((measured[0]!.context.identity ?? 0) > 0, 'a measured event carries the breakdown');
+			assert.ok(['chat', 'model', 'fallback'].includes(measured[0]!.windowSource), 'and where its window came from');
+			assert.deepStrictEqual(session.lastContext, measured[1]!.context, 'the session keeps the last measured breakdown');
 			assert.strictEqual(session.turnIndex, 1);
 		} finally {
 			await kernel.dispose();

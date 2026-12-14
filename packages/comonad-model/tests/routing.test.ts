@@ -5,12 +5,13 @@
  */
 import * as assert from 'node:assert';
 import { ModelError } from '../src/errors';
+import { wireKeyFor } from '../src/config/merge';
 import { anthropicMessagesProtocol } from '../src/protocols/anthropic-messages';
 import { openaiChatProtocol } from '../src/protocols/openai-chat';
 import { opencodeGoProvider } from '../src/providers/opencode-go';
 import { ModelRuntime } from '../src/runtime/runtime';
 import { parseSse } from '../src/transport/sse';
-import type { ProviderEntry } from '../src/config/schema';
+import type { ProviderEntry, ProviderDefinition } from '../src/config/schema';
 import type { SseEvent, Transport, TransportRequest, TransportResponse } from '../src/transport/transport';
 import type { InvocationContext } from '../src/types';
 
@@ -68,6 +69,18 @@ const CATALOG = {
 			api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/go/openai/v1' } },
 			recommended_api: 'chat-completions',
 			limit: { context: 1_000_000, output: 384_000 },
+			capabilities: { reasoning: { supported: true, toggle: true, effort: ['max', 'low', 'high'] } },
+		},
+		{
+			id: 'muse-minimal',
+			api: { 'chat-completions': {} },
+			recommended_api: 'chat-completions',
+			capabilities: { reasoning: { supported: true, effort: ['minimal', 'low', 'medium', 'high', 'xhigh'] } },
+		},
+		{
+			id: 'decider',
+			api: { 'chat-completions': {} },
+			capabilities: { reasoning: { supported: true, effort: ['none', 'high'] } },
 		},
 		{
 			id: 'embed-only',
@@ -202,6 +215,34 @@ suite('wire routing', () => {
 		assert.strictEqual(call.provider.wire, 'chat-completions');
 	});
 
+	// Selection must consider only the families this provider declares. Picking first and
+	// validating second hides a model that speaks a family we serve.
+	const chatOnly: ProviderDefinition = {
+		apiVersion: 1,
+		id: 'chat-only',
+		wires: { 'chat-completions': { protocol: 'openai-chat' } },
+		defaultWire: 'chat-completions',
+	};
+	const bare = { id: 'x', base: 'https://x' } as ProviderEntry;
+
+	test('a second, served family rescues a model whose first family is not declared', () => {
+		const key = wireKeyFor(bare, chatOnly, { id: 'm', families: ['responses', 'chat-completions'] });
+		assert.strictEqual(key, 'chat-completions');
+	});
+
+	test('a model that lists only undeclared families stays unroutable', () => {
+		assert.strictEqual(wireKeyFor(bare, chatOnly, { id: 'm', families: ['responses'] }), undefined);
+	});
+
+	test('an undeclared recommended family falls through to a served one', () => {
+		const key = wireKeyFor(bare, opencodeGoProvider, {
+			id: 'm',
+			families: ['generate-content', 'chat-completions'],
+			recommendedFamily: 'generate-content',
+		});
+		assert.strictEqual(key, 'chat-completions');
+	});
+
 	test('a failed catalog fetch degrades to the default wire instead of blocking', async () => {
 		const { runtime } = setup({ catalogStatus: 500, catalog: { error: 'nope' } });
 		const call = await runtime.resolveCall({ providerId: 'opencode-go', model: 'claude-haiku-5-5' }, ctxOf());
@@ -211,13 +252,23 @@ suite('wire routing', () => {
 	test('the catalog is account-level: listModels always uses the default wire', async () => {
 		const { runtime, transport } = setup();
 		const models = await runtime.listModels('opencode-go', ctxOf());
-		assert.deepStrictEqual(models.map((model) => model.id), ['claude-haiku-5-5', 'deepseek-v4.1-flash', 'embed-only']);
+		assert.deepStrictEqual(models.map((model) => model.id), ['claude-haiku-5-5', 'decider', 'deepseek-v4.1-flash', 'embed-only', 'muse-minimal']);
 		assert.strictEqual(transport.requests[0]!.url, 'https://opencode.ai/inference/go/v1/models');
 		const haiku = models.find((model) => model.id === 'claude-haiku-5-5');
 		assert.deepStrictEqual(haiku?.families, ['messages']);
 		assert.strictEqual(haiku?.recommendedFamily, 'messages');
 		assert.strictEqual(haiku?.contextWindow, 1_000_000);
 		assert.strictEqual(haiku?.maxOutput, 128_000);
+		// The catalog's thinking words survive the read, sorted by the shared ranking.
+		const deepseek = models.find((model) => model.id === 'deepseek-v4.1-flash');
+		assert.deepStrictEqual(deepseek?.thinking, { supported: true, toggle: true, efforts: ['low', 'high', 'max'] });
+		assert.strictEqual(haiku?.thinking, undefined, 'a listing without capabilities adds no facts');
+		// A word we never shipped is a rung like any other, and `none` becomes the off switch.
+		const muse = models.find((model) => model.id === 'muse-minimal');
+		assert.deepStrictEqual(muse?.thinking?.efforts, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+		const decider = models.find((model) => model.id === 'decider');
+		assert.deepStrictEqual(decider?.thinking?.efforts, ['high']);
+		assert.strictEqual(decider?.thinking?.toggle, true, '`none` in the ladder means it can be turned off');
 	});
 
 	test('preview follows the cached catalog once it is warm', async () => {

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, type Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 /**
- * The test shell's scratch tree. It is deliberately *outside* the workspace and as short as the OS
- * allows: a test runner puts Unix sockets (VS Code's instance socket, for one) below its user-data
- * directory, and macOS rejects a `sun_path` longer than 103 bytes. Keeping the tree in
- * `.comonad/scratch/<session>` made every such socket fail with EINVAL.
+ * The session scratch tree, shared by the test shell and a workspace-writable shell. It is
+ * deliberately *outside* the workspace and as short as the OS allows: a test runner puts Unix sockets
+ * (VS Code's instance socket, for one) below its user-data directory, and macOS rejects a `sun_path`
+ * longer than 103 bytes. Keeping the tree in `.comonad/scratch/<session>` made every such socket fail
+ * with EINVAL.
  *
  * The directory is private (0700), deterministic per root session, and created by the unsandboxed
  * extension host before any command runs. A child only ever sees the canonical path; the broker and
@@ -186,4 +187,219 @@ export function cleanupScratch(workspace: string, rootSessionId: string, session
 /** A short scratch root for callers that only need the base (tests, documentation). */
 export function shortScratchBase(): string {
 	return shortBase() ?? realPathFor(tmpdir());
+}
+
+export interface ScratchSweepResult {
+	removed: number;
+	skipped: number;
+}
+
+export interface ScratchSweepOptions {
+	/** Trees whose mtime is older than this many days are removed; 0 removes everything. */
+	retainDays: number;
+	/** Ignore mtime and remove every matching tree. */
+	all?: boolean;
+	/** Report what would be removed without touching the filesystem. */
+	dryRun?: boolean;
+	/** Test seam: the directory to scan; the short temp base by default. */
+	base?: string;
+}
+
+/** Every scratch tree this process is still using; a sweep must not remove one of these. */
+export function scratchPathsInUse(): Set<string> {
+	return new Set([...chosen.values()].map((path) => realPathFor(path)));
+}
+
+/**
+ * Removes stale `comonad-*` trees below the short temp base. Only a real directory owned by this
+ * user, with a canonical path still inside the base, is removed. `comonad-test-*` roots belong to
+ * a running test launcher and are left alone even when old.
+ */
+const SESSION_SCRATCH = /^comonad-(?:[0-9a-f]{12}|[A-Za-z0-9]{6})$/;
+const TEST_SCRATCH = /^comonad-test-[A-Za-z0-9]{6,}$/;
+
+export interface ScratchTreeUsage {
+	name: string;
+	path: string;
+	bytes: number;
+	modifiedAt: number;
+	inUse: boolean;
+	test: boolean;
+}
+
+export interface ScratchUsage {
+	trees: ScratchTreeUsage[];
+	totalBytes: number;
+	/** The legacy `<workspace>/.comonad/tmp`, still on disk; shown separately, never counted as scratch. */
+	legacy?: { path: string; bytes: number };
+}
+
+/** The disk used by one tree; symlinks are not followed and unreadable entries are skipped. */
+function treeBytes(root: string): number {
+	let total = 0;
+	let entries;
+	try {
+		entries = readdirSync(root, { withFileTypes: true });
+	} catch {
+		return total;
+	}
+	for (const entry of entries) {
+		const path = join(root, entry.name);
+		try {
+			if (entry.isSymbolicLink()) {
+				continue;
+			}
+			if (entry.isDirectory()) {
+				total += treeBytes(path);
+			} else if (entry.isFile()) {
+				total += lstatSync(path).size;
+			}
+		} catch {
+			// A file removed while the tree is being measured is simply not counted.
+		}
+	}
+	return total;
+}
+
+/**
+ * Every scratch tree the extension may create: session trees and the test launcher's roots. The
+ * local model host's `comonad-local-*` directories are not scratch and are excluded.
+ */
+export function scratchUsage(options: { base?: string; workspace?: string } = {}): ScratchUsage {
+	const base = options.base ?? shortBase();
+	const trees: ScratchTreeUsage[] = [];
+	const inUse = scratchPathsInUse();
+	let entries: Dirent<string>[] = [];
+	if (base) {
+		try {
+			entries = readdirSync(base, { withFileTypes: true });
+		} catch {
+			// An absent base still reports the legacy workspace temp below.
+		}
+	}
+	for (const entry of entries) {
+		if (!base || !entry.isDirectory()) {
+			continue;
+		}
+		const test = TEST_SCRATCH.test(entry.name);
+		if (!test && !SESSION_SCRATCH.test(entry.name)) {
+			continue;
+		}
+		const target = join(base, entry.name);
+		try {
+			const stat = lstatSync(target);
+			if (stat.isSymbolicLink() || !stat.isDirectory()) {
+				continue;
+			}
+			if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+				continue;
+			}
+			const real = realpathSync(target);
+			if (!isInsideReal(base, real)) {
+				continue;
+			}
+			trees.push({
+				name: entry.name,
+				path: real,
+				bytes: treeBytes(real),
+				modifiedAt: stat.mtimeMs,
+				inUse: inUse.has(real),
+				test,
+			});
+		} catch {
+			// A tree that disappears mid-scan is not reported.
+		}
+	}
+	trees.sort((left, right) => right.modifiedAt - left.modifiedAt);
+	const totalBytes = trees.reduce((total, tree) => total + tree.bytes, 0);
+	const legacyPath = options.workspace?.trim() ? join(realPathFor(options.workspace), '.comonad', 'tmp') : '';
+	const legacy = legacyPath
+		? (() => {
+				try {
+					const stat = lstatSync(legacyPath);
+					if (stat.isSymbolicLink() || !stat.isDirectory()) {
+						return undefined;
+					}
+					return { path: legacyPath, bytes: treeBytes(legacyPath) };
+				} catch {
+					return undefined;
+				}
+			})()
+		: undefined;
+	return { trees, totalBytes, ...(legacy ? { legacy } : {}) };
+}
+
+export function sweepScratch(options: ScratchSweepOptions): ScratchSweepResult {
+	const result: ScratchSweepResult = { removed: 0, skipped: 0 };
+	const base = options.base ?? shortBase();
+	if (!base) {
+		return result;
+	}
+	let entries;
+	try {
+		entries = readdirSync(base, { withFileTypes: true });
+	} catch {
+		return result;
+	}
+	const inUse = scratchPathsInUse();
+	const cutoff =
+		options.all || options.retainDays <= 0 ? undefined : Date.now() - options.retainDays * 86_400_000;
+	for (const entry of entries) {
+		if (!entry.isDirectory() || !SESSION_SCRATCH.test(entry.name)) {
+			continue;
+		}
+		const target = join(base, entry.name);
+		try {
+			const stat = lstatSync(target);
+			if (stat.isSymbolicLink() || !stat.isDirectory()) {
+				result.skipped += 1;
+				continue;
+			}
+			if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+				result.skipped += 1;
+				continue;
+			}
+			const real = realpathSync(target);
+			if (!isInsideReal(base, real) || inUse.has(real)) {
+				result.skipped += 1;
+				continue;
+			}
+			if (cutoff !== undefined && stat.mtimeMs >= cutoff) {
+				result.skipped += 1;
+				continue;
+			}
+			if (!options.dryRun) {
+				rmSync(real, { recursive: true, force: true });
+			}
+			result.removed += 1;
+		} catch {
+			result.skipped += 1;
+		}
+	}
+	return result;
+}
+
+/** Removes the legacy `<workspace>/.comonad/tmp` tree. Used only by an explicit clean. */
+export function cleanupWorkspaceTemp(workspace: string): boolean {
+	const root = workspace.trim() ? realPathFor(workspace) : '';
+	if (!root) {
+		return false;
+	}
+	const target = join(root, '.comonad', 'tmp');
+	try {
+		const stat = lstatSync(target);
+		if (stat.isSymbolicLink() || !stat.isDirectory()) {
+			return false;
+		}
+		if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+			return false;
+		}
+		if (!isInsideReal(root, target)) {
+			return false;
+		}
+		rmSync(target, { recursive: true, force: true });
+		return true;
+	} catch {
+		return false;
+	}
 }

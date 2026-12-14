@@ -64,6 +64,7 @@ function build(kernel: TestKernel, id: string): Session {
 	session.lastInputTokens = 1_000;
 	session.lastEstimateTokens = 1_200;
 	session.lastInputModel = session.policy.model;
+	session.lastContext = { identity: 100, conversation: 900 };
 	session.usage = { inputTokens: 100, outputTokens: 50, requests: 2, cost: 0.01 };
 	kernel.ctx.sessions.save(session);
 	return session;
@@ -100,6 +101,7 @@ suite('Chat message deletion', () => {
 			assert.strictEqual(stored.lastInputTokens, undefined);
 			assert.strictEqual(stored.lastEstimateTokens, undefined);
 			assert.strictEqual(stored.lastInputModel, undefined);
+			assert.strictEqual(stored.lastContext, undefined);
 			assert.strictEqual(stored.turnIndex, 3, 'turnIndex stays a monotonic sequence');
 			assert.deepStrictEqual(stored.usage, { inputTokens: 100, outputTokens: 50, requests: 2, cost: 0.01 });
 			assert.strictEqual(stored.title, session.title);

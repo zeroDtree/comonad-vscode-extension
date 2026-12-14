@@ -141,11 +141,14 @@ means the host has no `sandbox-exec`/`bwrap`.)
 
 ### Workspace boundary details
 
-- A workspace-write shell gets a temp directory at `<working directory>/.comonad/tmp` with
-  `TMPDIR` pointing at it.
-- The test shell uses a short private tree outside the workspace (`/private/tmp/comonad-<session>`
-  on macOS, `/tmp/...` on Linux), exposed as `$COMONAD_SCRATCH`; `TMPDIR`, `TMP`, `TEMP`, `HOME`,
-  `XDG_CACHE_HOME` and `PYTHONPYCACHEPREFIX` point into it. The rest of the workspace stays read-only.
+- A workspace-write shell and the test shell share the session scratch: `TMPDIR` points at
+  `<scratch>/tmp`. The test shell additionally redirects `TMP`, `TEMP`, `HOME`, `XDG_CACHE_HOME` and
+  `PYTHONPYCACHEPREFIX` into its short private tree, exposed as `$COMONAD_SCRATCH`; the rest of the
+  workspace stays read-only. Linux keeps bwrap's private `/tmp` for both cases; no temporary directory
+  is written into the workspace.
+- **Inspect → Scratch** shows the total disk used by every session and test scratch tree, and the
+  legacy `<workspace>/.comonad/tmp` separately when it still exists. `/clean` and the Settings button
+  remove the legacy directory and the trees past the retain window.
 - A nested Comonad cannot apply a second seatbelt. It asks the extension host's capability broker;
   the broker can only narrow the outer capability, and a request wider than the outer sandbox is
   refused with `BrokerCapabilityDenied`.
@@ -263,9 +266,9 @@ their behaviour, and `blacklist_reject` still rejects a blacklisted capability b
 check runs.
 
 A target is the session's own when it is a file the session wrote, lies under a directory the
-session created (the whole subtree), or lies under a tree only the session can write — the test
-shell's scratch and the workspace `.comonad/tmp`. A `*`/`?` glob needs only an owned directory as
-its fixed prefix. Everything the scanner cannot place under an owned root still prompts.
+session created (the whole subtree), or lies under a tree only the session can write — the session
+scratch. A `*`/`?` glob needs only an owned directory as its fixed prefix. Everything the scanner
+cannot place under an owned root still prompts.
 
 ## Presets
 

@@ -33,7 +33,21 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `model` | `auto` | `auto` 优先 key-ready 的本地 provider，其次远程 provider；也可写 scoped ref：`local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
 | `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family（自定义网关用）；否则由模型 catalog 的 family 选择——OpenCode Go 的 `claude-*` 因此走 Messages API。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[聊天](/zh/guide/chat) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 scoped ref 或 `auto`）。`local/...` route 走本地 host；缺省使用聊天自己的模型 |
-| `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off）、`low`、`medium`、`high`、`max`；受提供商的 `topEffort` 封顶 |
+| `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off），或模型目录条目声明的任意档位（`minimal`…`max`）；超出梯子的选择会被裁到最近一档，输入区显示裁剪结果（`Max → High`） |
+| `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商。输入区的菜单提供模型声明的窗口以及它以下的固定档位 |
+
+> 在会话中途修改这个值（或某个 provider 的 `thinkingDisplay`）会让端点的 prompt cache 在下一轮
+> 失效——换深度就要付一次 cache write。
+
+### 模型事实从哪来
+
+上下文窗口、输出上限、思考档位**不是在客户端手抄一份**，只要端点自己发布就用端点的。三层按**字段**合并，优先级从高到低：
+
+1. `providers.<id>.models.<model>` —— 你在条目上写的覆盖。
+2. 端点的模型列表 —— Anthropic 的 `/v1/models` 会返回窗口、输出上限、effort 档位和 thinking 类型；Gemini 的返回两个上限。
+3. provider 定义里的内置表 —— 兜底，只补列表没说到的部分（以及压根不提供列表的端点）。
+
+**缺失的字段等于"没说"**：端点只写了"支持思考"，不会抹掉表里列出的档位。端点与表不一致时端点优先，并把差异写进 `Comonad` 输出通道，而不是悄悄吞掉。两边都没描述过的模型没有事实——输入区这时显示文档里的回退窗口和本版本认识的档位，绝不编造数字。
 
 旧版 `profiles` 数组和旧 per-profile key id 不会被读取或迁移；provider 条目只来自 `providers`，key 按 endpoint 存储。
 
@@ -51,7 +65,6 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan 使用地区 base，可在条目中覆盖 |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 模型 ID 含 `/`，可能含 `:` 后缀；公共模型列表 |
 | Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | 也支持 workspace 地区 base；思考使用 `enable_thinking` |
-| `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商 |
 
 ## 上下文压缩
 
@@ -86,6 +99,8 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `approvalResponse` | `ask` | Approval response policy：`ask` 交给应答方并失败关闭；`never` 直接拒绝 |
 | `network` | `false` | Network access policy：网络工具与 shell 内网络；回环仍可用 |
 | `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`（Workspace read）、`read-only`（Read only）、`workspace-write`（Workspace write）、`danger-full-access`（No sandbox） |
+| `scratchCleanup` | `on-open` | 启动时清理过期会话 scratch（`on-open`），或只由 `/clean` / 设置按钮手动清理（`manual`） |
+| `scratchRetainDays` | `7` | scratch 树闲置多少天后清理；`0` 表示清理所有过期树 |
 | `workingDirectory` | 工作区根目录 | 文件与 shell 工具的工作目录 |
 | `planDirectory` | `.comonad/plans` | 计划文件的工作区相对目录 |
 | `allowFullAccess` | `true` | 提供 Unrestricted 预设 |

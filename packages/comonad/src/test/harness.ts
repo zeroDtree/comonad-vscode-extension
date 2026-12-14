@@ -27,6 +27,7 @@ import { referencesPlugin } from '../services/references';
 import { Checkpoints } from '../services/checkpoints';
 import { usagePlugin } from '../services/usage';
 import { tasksPlugin } from '../services/tasks';
+import { scratchPlugin } from '../services/scratch';
 import { toolsPlugin } from '../services/tools';
 import { catalogPlugin } from '../services/catalog';
 import { commandsPlugin } from '../services/commands';
@@ -250,6 +251,8 @@ export async function createTestKernel(
 		},
 		mcpServers: {},
 		permissions: { allow: [], ask: [], deny: [] },
+		scratchCleanup: 'manual',
+		scratchRetainDays: 7,
 		contextForm: 'rendered',
 		displayForm: 'rendered',
 		toolCard: 'collapsed',
@@ -293,6 +296,7 @@ export async function createTestKernel(
 		'usage',
 		'broker',
 		'tasks',
+		'scratch',
 		'approval',
 		'audit',
 		'decisions',
@@ -319,6 +323,7 @@ export async function createTestKernel(
 		child.plugin(usagePlugin);
 		child.plugin(brokerPlugin);
 		child.plugin(tasksPlugin);
+		child.plugin(scratchPlugin);
 		child.plugin(toolsPlugin);
 		child.plugin(catalogPlugin);
 		child.plugin(commandsPlugin);

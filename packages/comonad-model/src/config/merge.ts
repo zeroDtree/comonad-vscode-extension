@@ -8,6 +8,7 @@
 import { ModelError } from '../errors';
 import { BEARER } from '../transport/auth';
 import { normalizeEndpoint } from '../transport/security';
+import { mergeFacts } from './facts';
 import type { ModelInfo } from '../types';
 import {
 	DEFAULT_LIVENESS,
@@ -52,11 +53,13 @@ export const MERGE_RULES: readonly MergeRuleRow[] = [
 	{ field: 'chatPath', rule: 'override', note: 'entry / wire / protocol default; origin-locked at resolve' },
 	{ field: 'modelsPath', rule: 'override', note: 'entry / wire / protocol default; origin-locked at resolve' },
 	{ field: 'options', rule: 'options', note: 'shallow fold; validated by the selected wire protocol schema, unknown keys rejected' },
-	{ field: 'models', rule: 'models', note: 'merged by model id; per-field override, pricing per price key' },
+	{ field: 'models', rule: 'models', note: "the vendor's table only; an entry's overlay rides separately so the endpoint can outrank the table but never the user" },
+	{ field: 'overrides', rule: 'replace', note: "the entry's per-model fact overlay; applied last by the fact merge" },
 	{ field: 'modelRules', rule: 'scalars', note: 'prefix/skip last-wins; skip compiles to a RegExp' },
 	{ field: 'retry', rule: 'scalars', note: 'per-field over DEFAULT_RETRY_POLICY; retryableCodes replaces wholesale' },
 	{ field: 'timeouts', rule: 'scalars', note: 'per-clock over DEFAULT_LIVENESS; positive numbers only' },
 	{ field: 'fallback', rule: 'override', note: "entry's list; empty = none" },
+	{ field: 'thinking', rule: 'protocol-only', note: "the encoding is the protocol's; the wire folds in only its display preference" },
 	{ field: 'create()', rule: 'protocol-only', note: 'definitions and entries customize via data and hooks, never by swapping it' },
 ];
 
@@ -77,12 +80,17 @@ export function wireKeyFor(
 	if (!families.length) {
 		return definition.defaultWire;
 	}
-	const order = definition.familyOrder ?? families;
-	const preferred =
-		info?.recommendedFamily && families.includes(info.recommendedFamily)
-			? info.recommendedFamily
-			: order.find((family) => families.includes(family)) ?? families[0];
-	return preferred && definition.wires[preferred] ? preferred : undefined;
+	// Only families this provider actually declares compete. Picking first and validating second
+	// would hide a model that speaks a family we do serve because another family it also lists
+	// (a `responses` next to a `chat-completions`, say) is the one that won the ordering.
+	const declared = families.filter((family) => definition.wires[family]);
+	if (!declared.length) {
+		return undefined;
+	}
+	if (info?.recommendedFamily && declared.includes(info.recommendedFamily)) {
+		return info.recommendedFamily;
+	}
+	return (definition.familyOrder ?? declared).find((family) => declared.includes(family)) ?? declared[0];
 }
 
 /** The definition's wire, or a refusal that names the missing key. */
@@ -106,6 +114,13 @@ export function mergeWire(
 	if (!baseURL) {
 		throw new ModelError('invalid_request', `provider "${entry.id}" has no base URL`);
 	}
+	const options = validateOptions(protocol.defaults.optionsSchema, {
+		...protocol.defaults.options,
+		...wire.options,
+		...entry.options,
+	});
+	// The encoding is the protocol's; the wire decides only whether a summary is wanted.
+	const encoding = protocol.defaults.thinking;
 	return {
 		wire: wireKey,
 		baseURL,
@@ -115,12 +130,11 @@ export function mergeWire(
 		headers: mergeHeaders(protocol.defaults.headers, wire.headers, entry.headers),
 		headerHooks: concatHooks(protocol.headerHooks, definition.headerHooks),
 		requestHooks: concatHooks(protocol.requestHooks, definition.requestHooks),
-		options: validateOptions(protocol.defaults.optionsSchema, {
-			...protocol.defaults.options,
-			...wire.options,
-			...entry.options,
-		}),
-		models: mergeModels(definition.modelCatalog, entry.models),
+		options,
+		thinking: { ...encoding, canDisplay: encoding.canDisplay && options.thinkingDisplay !== 'omitted' },
+		// The vendor's table only: the entry's overlay is its own layer, applied last by `mergeFacts`.
+		models: mergeModels(definition.modelCatalog),
+		overrides: entry.models ?? {},
 		modelRules: compileModelRules(definition.modelRules, entry.modelRules),
 		retry: mergeRetry(entry.retry),
 		timeouts: mergeTimeouts(entry.timeouts),
@@ -191,22 +205,18 @@ function matchesField(field: OptionField, value: unknown): boolean {
 	}
 }
 
-/** Catalog facts seeded by the definition, adjusted per model id by the entry. */
+/** Catalog facts seeded by the definition; an entry's overlay is a separate, higher layer. */
 export function mergeModels(
 	catalog: readonly ModelInfo[] | undefined,
-	overrides: Record<string, Partial<ModelInfo>> | undefined,
+	overrides?: Record<string, Partial<ModelInfo>>,
 ): Map<string, ModelInfo> {
 	const models = new Map<string, ModelInfo>();
 	for (const info of catalog ?? []) {
-		models.set(info.id, { ...info });
+		models.set(info.id, mergeFacts(info.id, info) ?? { id: info.id });
 	}
 	for (const [id, patch] of Object.entries(overrides ?? {})) {
-		const current = models.get(id) ?? { id };
-		const merged: ModelInfo = { ...current, ...withoutUndefined(patch) };
-		const pricing = { ...(current.pricing ?? {}), ...withoutUndefined(patch.pricing ?? {}) };
-		merged.pricing = Object.keys(pricing).length ? (pricing as ModelInfo['pricing']) : undefined;
-		merged.id = id;
-		models.set(id, merged);
+		// The entry is the highest layer: an override of one field never erases its siblings.
+		models.set(id, mergeFacts(id, models.get(id), patch) ?? { id });
 	}
 	return models;
 }

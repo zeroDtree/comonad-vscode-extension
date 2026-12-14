@@ -26,6 +26,21 @@ import type {
 } from '@comonad/protocol';
 import { MODEL_DEFINITIONS, MODEL_PROTOCOLS, providerLabel } from './definitions';
 
+/** The ladder a menu may offer for one model, with the endpoint's own default when it names one. */
+function thinkingWire(view: {
+	efforts: readonly string[];
+	canDisable: boolean;
+	canDisplay: boolean;
+	defaultEffort?: string;
+}): { efforts: string[]; canDisable: boolean; canDisplay: boolean; defaultEffort?: string } {
+	return {
+		efforts: [...view.efforts],
+		canDisable: view.canDisable,
+		canDisplay: view.canDisplay,
+		...(view.defaultEffort ? { defaultEffort: view.defaultEffort } : {}),
+	};
+}
+
 export interface ModelHostOptions {
 	definitions?: ProviderDefinition[];
 	protocols?: ProtocolDefinition[];
@@ -109,7 +124,7 @@ export class ModelHost {
 					model: preview.model,
 					...(info ? { info } : {}),
 					...(typeof preview.wire.options.maxTokens === 'number' ? { maxTokens: preview.wire.options.maxTokens } : {}),
-					...(typeof preview.wire.options.topEffort === 'string' ? { effortTop: preview.wire.options.topEffort } : {}),
+					thinking: thinkingWire(this.runtime.thinkingFor({ providerId: preview.entry.id, model: preview.model }, 'auto')),
 					needsKey: choice.needsKey,
 				};
 			} catch {
@@ -241,7 +256,7 @@ export class ModelHost {
 				model: preview.model,
 				...(info ? { info } : {}),
 				...(typeof preview.wire.options.maxTokens === 'number' ? { maxTokens: preview.wire.options.maxTokens } : {}),
-				...(typeof preview.wire.options.topEffort === 'string' ? { effortTop: preview.wire.options.topEffort } : {}),
+				thinking: thinkingWire(this.runtime.thinkingFor({ providerId: entry.id, model: preview.model }, 'auto')),
 				needsKey: false,
 				family: preview.wireKey,
 			};
@@ -275,7 +290,7 @@ export class ModelHost {
 		const ref = `${entry.id}:${model}`;
 		const declared = typeof wire.options.thinkingOff === 'string' ? wire.options.thinkingOff : '';
 		const key = `${ref}|${declared}|${wire.baseURL}`;
-		const ceiling = wire.models.get(model)?.maxOutput ?? call.thinkingMaxTokens;
+		const ceiling = this.modelInfo(call.model)?.maxOutput ?? call.thinkingMaxTokens;
 		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
 		const attempt = (effort: string, maxTokens: number): Promise<string> =>
 			this.complete({
@@ -361,7 +376,8 @@ export class ModelHost {
 	modelInfo(ref: string): ModelInfo | undefined {
 		try {
 			const preview = this.preview(ref);
-			return preview.wire.models.get(preview.model);
+			// One merge, in the runtime: entry override > endpoint catalog > curated table.
+			return this.runtime.modelInfo(preview.entry, preview.model);
 		} catch {
 			return undefined;
 		}
@@ -369,19 +385,11 @@ export class ModelHost {
 
 	effortFor(ref: string, effort: string): string {
 		try {
-			const top = this.preview(ref).wire.options.topEffort;
-			if (typeof top === 'string') {
-				const order = ['none', 'low', 'medium', 'high', 'max'];
-				const index = order.indexOf(effort);
-				const cap = order.indexOf(top);
-				if (index >= 0 && cap >= 0 && index > cap) {
-					return top;
-				}
-			}
+			const view = this.runtime.thinkingFor(parseModelRef(ref), effort);
+			return view.mode === 'level' ? view.level ?? effort : effort;
 		} catch {
-			// fall through
+			return effort;
 		}
-		return effort;
 	}
 
 	costFor(ref: string, usage: UsageRecord): number | null {
@@ -391,7 +399,7 @@ export class ModelHost {
 	describe(ref: string): string {
 		try {
 			const preview = this.preview(ref);
-			return this.labels.get(`${preview.entry.id}:${preview.model}`) ?? preview.wire.models.get(preview.model)?.label ?? preview.model;
+			return this.labels.get(`${preview.entry.id}:${preview.model}`) ?? this.modelInfo(ref)?.label ?? preview.model;
 		} catch {
 			return ref;
 		}

@@ -20,15 +20,26 @@
 - 自动压缩的触发点、保留目标与当前估算压力；
 - 上一次请求的实际 prompt 大小与占比。
 
-输入框上方的状态行显示同样的占比，例如
-`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5 · context 80% · 204K/256K`。数字会按
-K/M/G 自动缩放；`cache` 是累计命中 provider prompt cache 的输入量及其占全部输入的比例，`last` 是
-最近一次主对话请求的同一比例。summary/compaction 请求在 `/cost` 中单独列出，不会拉低主对话的
-cache 比例；provider 不报告缓存统计时整段省略，而不是显示为 `0 (0%)`。
+Context usage 卡片的底部显示会话用量，例如
+`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5`。数字会按 K/M/G 自动缩放；`cache`
+是累计命中 provider prompt cache 的输入量及其占全部输入的比例，`last` 是最近一次主对话请求的同一
+比例。summary/compaction 请求在 `/cost` 中单独列出，不会拉低主对话的 cache 比例；provider 不报告
+缓存统计时整段省略，而不是显示为 `0 (0%)`。
 
-provider 尚未测量该聊天时，context 一段是本地估算，带 `~` 标记，例如
-`turn 0 · context ~27% · ~69K/256K`；首个完成的往返会替换为 provider 的精确计数。provider
-始终不上报 usage 时，该估算会一直保留。
+## 上下文卡片
+
+输入框右下角、**Generate** 左侧的小圆环显示上下文占比：弧长随上一次请求占窗口的比例“充能”。
+悬停显示 `Show context usage · 12% · 119K / 1M` 这样的提示；点击在输入框上方打开 **Context usage**
+卡片。
+
+卡片的分类沿用 Prompts 页的块名——Identity、Tools、Instructions、Memory、Skills、Orchestration——
+再加上 Runtime（历史中携带的每轮运行时快照）、Tool definitions、MCP tools 与 Conversation。总数是
+provider 对上一次请求的精确计数；各行按本地估算的比例分摊，因此合计恰好等于总数。占比不做截断：
+`117%` 表示上一次请求超出了配置的窗口，应修正 provider 的 `contextWindow`，而不是把 100% 当成硬上限。
+
+provider 尚未测量该聊天时，圆环与卡片都还是本地估算：卡片数字带 `~`，圆环半透明。首个完成的往返会
+替换为 provider 的精确计数；provider 始终不上报 usage 时，估算会一直保留。尚未发过请求的聊天显示空
+圆环，卡片会说明这一点。
 
 ## 压缩
 

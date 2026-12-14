@@ -7,6 +7,7 @@
  * layer: what the model sends comes back verbatim on the next request.
  */
 import type { ProtocolDefinition, ProtocolImpl, ResolvedProvider } from '../../config/schema';
+import type { ResolvedThinking } from '../../config/thinking';
 import { ModelError, classifyHttpRefusal, modelHttpError, toTransportError } from '../../errors';
 import { chatRequest, modelsRequest } from '../../runtime/request';
 import { resolveSameOrigin } from '../../transport/security';
@@ -37,6 +38,9 @@ export const geminiProtocol: ProtocolDefinition = {
 		headers: { 'content-type': 'application/json' },
 		auth: { kind: 'header', name: 'x-goog-api-key' },
 		optionsSchema: GEMINI_OPTIONS,
+		// A token budget covers the whole ladder: every level maps onto a number, and the endpoint
+		// clamps what it cannot spend. Model-specific caps arrive as catalog capability facts.
+		thinking: { efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], canDisable: true, canDisplay: true, requiresFacts: true },
 	},
 	create(transport: Transport, provider: ResolvedProvider): ProtocolImpl {
 		return {
@@ -51,6 +55,7 @@ interface ChatCall {
 	messages: Message[];
 	tools: ToolDeclaration[];
 	options: Record<string, unknown>;
+	thinking: ResolvedThinking;
 	ctx: InvocationContext;
 }
 
@@ -182,13 +187,23 @@ async function runListModels(
 	const models: ModelInfo[] = [];
 	const seen = new Set<string>();
 	for (const row of Array.isArray(rows) ? rows : []) {
-		const id = String((row as { name?: unknown })?.name ?? '').trim();
+		const record = row as { name?: unknown; displayName?: unknown; inputTokenLimit?: unknown; outputTokenLimit?: unknown };
+		const id = String(record.name ?? '').trim();
 		if (!id || seen.has(id)) {
 			continue;
 		}
 		seen.add(id);
-		const name = String((row as { displayName?: unknown }).displayName ?? '').trim();
-		models.push(name ? { id, label: name } : { id });
+		const name = String(record.displayName ?? '').trim();
+		// The listing carries the window and the output cap; the thinking shape is not documented
+		// well enough to read yet, and a guessed fact is worse than a missing one.
+		const contextWindow = typeof record.inputTokenLimit === 'number' && record.inputTokenLimit > 0 ? record.inputTokenLimit : undefined;
+		const maxOutput = typeof record.outputTokenLimit === 'number' && record.outputTokenLimit > 0 ? record.outputTokenLimit : undefined;
+		models.push({
+			id,
+			...(name ? { label: name } : {}),
+			...(contextWindow ? { contextWindow } : {}),
+			...(maxOutput ? { maxOutput } : {}),
+		});
 	}
 	// Reported ids keep their native `models/` prefix; the catalog's modelRules shape them.
 	return models;

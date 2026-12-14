@@ -6,6 +6,7 @@ import { Service, type Context } from 'cordis';
 import { abortable, linkAbort } from '../lib/cancel';
 import { cacheFingerprint, firstCacheChange, type CacheFingerprint } from '../lib/cache';
 import type { PromptNotice, RuntimeSnapshot, TurnRef } from '../lib/types';
+import { snapshotOf, systemRowsOf, toolDefinitionTokens, type ContextSnapshot, type ContextWindowSource } from '../lib/context-card';
 import {
 	DEFAULT_OUTPUT_RESERVE,
 	MIN_INPUT_BUDGET,
@@ -64,7 +65,7 @@ import {
 	type PolicyStep,
 } from '../lib/policy';
 import { issueAuthorization, verifyAuthorization, type ToolAuthorization } from '../lib/authorization';
-import { sandboxReads, workspaceTempDir, writeScopeFor } from '../lib/sandbox';
+import { sandboxReads, writeScopeFor } from '../lib/sandbox';
 import { scratchDirectory } from '../lib/scratch';
 import {
 	buildSubagentPolicy,
@@ -495,6 +496,8 @@ export class Agent extends Service {
 	private readonly systems = new Map<string, string>();
 	/** The blocks the last prompt build produced, so a pane can preview generated text synchronously. */
 	private readonly lastBlocks = new Map<string, readonly PromptBlock[]>();
+	/** The system prompt's rows as the last prompt build laid them out, so a measured request can be broken down. */
+	private readonly systemRows = new Map<string, ContextSnapshot>();
 	/** The last request's cacheable-prefix fingerprint, for a one-line miss diagnosis. */
 	private readonly cacheProbes = new Map<string, CacheFingerprint>();
 	/** Whether the last turn's request offered tools, which decides `/context`'s tool overhead. */
@@ -1161,6 +1164,7 @@ export class Agent extends Service {
 			const toolsEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.tools)?.enabled !== false;
 			// `/context` reads the system prompt and the tool overhead that were actually sent.
 			this.systems.set(session.id, system);
+			this.systemRows.set(session.id, systemRowsOf(laidOut));
 			this.toolModes.set(session.id, toolsEnabled);
 			const state: RunState = {
 				ref,
@@ -1361,6 +1365,14 @@ export class Agent extends Service {
 		return this.windowOf(session.policy, session.contextWindow);
 	}
 
+	/** Where the window a chat is measured against comes from; the context card names the source. */
+	windowSourceFor(session: Session): ContextWindowSource {
+		if (session.contextWindow) {
+			return 'chat';
+		}
+		return this.ctx.model.modelInfo(session.policy.model)?.contextWindow ? 'model' : 'fallback';
+	}
+
 	/**
 	 * The window before the reply's share and the fixed part come off: the chat's own override, else
 	 * the model profile's, else the documented fallback. A subagent passes its own policy and no
@@ -1376,9 +1388,17 @@ export class Agent extends Service {
 	 * never the amount of chat that fits.
 	 */
 	private toolTokens(tools: ToolSpec[]): number {
-		return estimateTokens(
-			JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))),
-		);
+		return toolDefinitionTokens(tools);
+	}
+
+	/** The rows of one request, measured against the system prompt the chat last sent. */
+	private contextOf(session: Session, messages: readonly Message[], tools: readonly ToolSpec[]): ContextSnapshot {
+		return snapshotOf({
+			systemRows: this.systemRows.get(session.id) ?? {},
+			messages,
+			runtime: session.runtime ?? [],
+			tools,
+		});
 	}
 
 	/** The provider count paired with the local estimate for the same request, when it is usable. */
@@ -1755,7 +1775,7 @@ export class Agent extends Service {
 				messages: this.ctx.attachments.resolveMessages(messages),
 				tools,
 				ctx: freshRequestId(callCtx),
-				options: { reasoningEffort: this.ctx.model.effortFor(state.policy.model, session?.reasoningEffort ?? 'auto') },
+				options: { reasoningEffort: session?.reasoningEffort ?? 'auto' },
 				onEvent: (event) => {
 					if (event.type === 'text') {
 						streamed = true;
@@ -1793,6 +1813,8 @@ export class Agent extends Service {
 				turnIndex: session.turnIndex,
 				estimateTokens: estimateMessages(messages) + this.toolTokens(tools),
 				window: this.windowFor(session),
+				windowSource: this.windowSourceFor(session),
+				context: this.contextOf(session, messages, tools),
 			});
 		}
 		try {
@@ -1855,6 +1877,12 @@ export class Agent extends Service {
 				model: state.policy.model,
 			};
 			session.lastInputTokens = completion.usage.input;
+			// The breakdown of the request whose size the provider just reported, kept with that count so that a
+			// reload still shows its rows. A child's request has no card.
+			const breakdown = session.parentId ? undefined : this.contextOf(session, messages, tools);
+			if (breakdown) {
+				session.lastContext = breakdown;
+			}
 			// The local estimate for the request whose size the provider just reported. Their ratio
 			// calibrates the next pressure check against the endpoint's own tokenizer.
 			session.lastEstimateTokens = estimateMessages(messages) + this.toolTokens(tools);
@@ -1880,12 +1908,14 @@ export class Agent extends Service {
 			// step hook: usage is in memory now, the transcript only reaches disk after the node
 			// returns, and a request completed just before a Stop never reaches the hook. A child's
 			// spend belongs to the child, not to any open chat.
-			if (!session.parentId) {
+			if (breakdown) {
 				this.ctx.emit('agent/usage', state.ref, {
 					usage: { ...session.usage },
 					turnIndex: session.turnIndex,
 					lastInputTokens: session.lastInputTokens,
 					window: this.windowFor(session),
+					windowSource: this.windowSourceFor(session),
+					context: breakdown,
 				});
 			}
 		}
@@ -2930,10 +2960,9 @@ export class Agent extends Service {
 					}
 				}
 			}
-			// The trees the session owns outright: the test scratch and the workspace temp dir are the
-			// AI's own, so a workspace-writable shell may delete under them without asking.
+			// The session scratch is the AI's own, so a workspace-writable shell may delete under it
+			// without asking.
 			const scratch = workspace.trim() ? scratchDirectory(workspace, state.rootSessionId) : undefined;
-			const temp = workspace.trim() ? workspaceTempDir(workspace) : undefined;
 			const inTree = (root: string | undefined, target: string): boolean =>
 				Boolean(root && (resolve(target) === resolve(root) || insideRealWorkspace(root, target)));
 			const result = evaluatePolicy({
@@ -2947,7 +2976,7 @@ export class Agent extends Service {
 					createdDirs: process.platform === 'win32' ? undefined : createdDirs,
 					deletionStaysInside:
 						process.platform === 'win32' ? undefined : (target) => insideRealWorkspace(workspace, target),
-					deletionScratch: process.platform === 'win32' ? undefined : (target) => inTree(scratch, target) || inTree(temp, target),
+					deletionScratch: process.platform === 'win32' ? undefined : (target) => inTree(scratch, target),
 				},
 				toolsEnabled: state.toolsEnabled !== false,
 				toolEnabled: (name) => this.ctx.tools.isEnabled(name),

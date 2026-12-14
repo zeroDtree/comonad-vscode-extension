@@ -119,6 +119,17 @@ export function slashCommands(ctx: Context): void {
 		return { done: true };
 	});
 
+	register('clean', 'Remove stale scratch trees', (args, surface) => {
+		const dryRun = /(^|\s)--dry-run(\s|$)/.test(args);
+		const all = /(^|\s)--all(\s|$)/.test(args);
+		const result = ctx.scratch.clean({ all, dryRun });
+		const trees = `${result.removed} scratch tree${result.removed === 1 ? '' : 's'}`;
+		surface.markdown(
+			`${dryRun ? 'Would remove' : 'Removed'} ${trees}${result.skipped ? ` (skipped ${result.skipped})` : ''}.`,
+		);
+		return { done: true };
+	}, '[--all] [--dry-run]');
+
 	register('cost', 'Show token usage', (_args, surface) => {
 		const session = ctx.sessions.active();
 		const lines = [`**Today:** ${formatUsage(ctx.usage.today())}`];
@@ -270,7 +281,7 @@ export function slashCommands(ctx: Context): void {
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'scratch'];
 
 /** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
 function skillListText(ctx: Context): string {

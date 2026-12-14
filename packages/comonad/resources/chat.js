@@ -110,8 +110,13 @@
 	});
 	document.addEventListener('mousedown', (event) => {
 		hideTip();
-		if (!event.target.closest?.('.pill') && !modelFlyout.contains(event.target)) {
+		if (!event.target.closest?.('.pill') && !modelFlyout.contains(event.target) && !event.target.closest?.('#context-ring') && !event.target.closest?.('#context-card')) {
 			closeMenus();
+		}
+		// The context card is a popover too: a click anywhere else folds it away. The ring itself is excluded so
+		// its own click can toggle the card instead of closing it first.
+		if (!event.target.closest?.('#context-ring') && !event.target.closest?.('#context-card')) {
+			closeContextCard();
 		}
 		if (planMenuState && !event.target.closest?.('.plan-menu') && !event.target.closest?.('.plan-trigger')) {
 			closePlanMenu(false);
@@ -226,25 +231,42 @@
 
 	/* The model pill: Reasoning effort, Context budget and Model, Cursor-style. */
 
-	const REASONING = [
-		{ id: 'auto', label: 'Auto', description: 'use the provider default' },
-		{ id: 'none', label: 'Off', description: 'answer without extra thinking, where the model allows it' },
-		{ id: 'low', label: 'Low', description: 'a quick pass of thinking' },
-		{ id: 'medium', label: 'Medium', description: 'balanced thinking' },
-		{ id: 'high', label: 'High', description: 'deep thinking for hard work' },
-		{ id: 'max', label: 'Max', description: 'the deepest thinking the endpoint offers, at the highest cost' },
-	];
+	/**
+	 * The rung's name, from the endpoint's own word. We do not keep a table of levels: the
+	 * catalog can say `minimal` or something no build has seen, and the menu must spell it the
+	 * way the endpoint does.
+	 */
+	function effortLabel(id) {
+		return id === 'xhigh' ? 'XHigh' : String(id).charAt(0).toUpperCase() + String(id).slice(1);
+	}
+
+	/** One line about a rung. Known words get a sentence; an unknown word says what it is. */
+	const EFFORT_NOTES = {
+		low: 'a quick pass of thinking',
+		medium: 'balanced thinking',
+		high: 'deep thinking for hard work',
+		xhigh: 'between high and max',
+		max: 'the deepest thinking the endpoint offers, at the highest cost',
+	};
+
+	function effortNote(id) {
+		return EFFORT_NOTES[id] || "the provider's own level";
+	}
+
+	// The fallback ladder, used only when a model published no facts: these are the words this
+	// build knows, which is all we can honestly offer without a catalog entry.
+	const EFFORT_FALLBACK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
 	// The window the model is treated as having. Auto takes the model's own, which is the only setting
 	// that stays right when the model changes; the rest override it for a model whose window is not what
 	// its provider documents. None of these cap the history — past the window, older turns are summarized.
 	const LIMITS = [
-		{ id: 0, label: 'Auto', description: "use the model's own window" },
-		{ id: 32768, label: '32K', description: 'treat the window as 32k tokens' },
-		{ id: 65536, label: '64K', description: 'treat the window as 64k tokens' },
-		{ id: 131072, label: '128K', description: 'treat the window as 128k tokens' },
-		{ id: 262144, label: '256K', description: 'treat the window as 256k tokens' },
-		{ id: 524288, label: '512K', description: 'treat the window as 512k tokens' },
-		{ id: 1048576, label: '1M', description: 'treat the window as 1m tokens' },
+		{ id: 32768, label: '32K' },
+		{ id: 65536, label: '64K' },
+		{ id: 131072, label: '128K' },
+		{ id: 262144, label: '256K' },
+		{ id: 524288, label: '512K' },
+		{ id: 1048576, label: '1M' },
 	];
 
 	const modelPill = setupPill('model', (value) => {
@@ -269,6 +291,8 @@
 		reasoningEffortResolved: '',
 		contextWindow: 0,
 		windowTokens: 0,
+		modelWindow: 0,
+		thinking: null,
 	};
 
 	// Hovering Reasoning / Context / Model expands the choices in a flyout on the right.
@@ -285,28 +309,76 @@
 
 	/** A token count the way a window is spoken about: 128K, 1M. */
 	function formatTokens(tokens) {
-		if (tokens >= 1048576) {
-			return Math.round((tokens / 1048576) * 10) / 10 + 'M';
+		if (tokens >= 1_000_000) {
+			return Math.round((tokens / 1_000_000) * 10) / 10 + 'M';
 		}
-		return Math.round(tokens / 1024) + 'K';
+		return Math.round(tokens / 1000) + 'K';
 	}
 
-	/** The Context row's value: the chat's override, or the window the model's profile supplied. */
+	/** The number the way this menu names it: the fixed label when it is a fixed size, else a rounded one. */
+	function windowLabel(tokens) {
+		const known = LIMITS.find((row) => row.id === tokens);
+		return known ? known.label : formatTokens(tokens);
+	}
+
+	/** The declared window, when the catalog published one; 0 means "we were not told". */
+	function modelWindow() {
+		return Number(modelState.modelWindow) || 0;
+	}
+
+	/** The Context row's value: the chat's override, or the window the model declared. */
 	function formatLimit(value) {
 		const tokens = Number(value) || 0;
 		if (tokens > 0) {
-			return formatTokens(tokens);
+			return windowLabel(tokens);
 		}
-		return modelState.windowTokens > 0 ? `Auto (${formatTokens(modelState.windowTokens)})` : 'Auto';
+		const own = modelWindow() || modelState.windowTokens;
+		return own > 0 ? `Auto (${windowLabel(own)})` : 'Auto';
+	}
+
+	/**
+	 * The context ladder, bounded by what the model declares. Every row is a number the provider
+	 * published: `Auto` is the model's own window, the fixed sizes stop at it, and a window that
+	 * is not one of the fixed sizes gets its own row. A pick above the declared window is kept —
+	 * it is a deliberate override — but it says so.
+	 */
+	function contextItems() {
+		const own = modelWindow();
+		const auto = {
+			id: 0,
+			label: 'Auto',
+			description: own > 0 ? `the model's own ${windowLabel(own)}` : 'the documented fallback window',
+		};
+		if (!own) {
+			return [auto, ...LIMITS.map((row) => ({ ...row, description: `treat the window as ${row.label} tokens` }))];
+		}
+		const items = [auto];
+		for (const row of LIMITS) {
+			if (row.id <= own) {
+				items.push({ ...row, description: `treat the window as ${row.label} tokens` });
+			}
+		}
+		if (!LIMITS.some((row) => row.id === own)) {
+			items.push({ id: own, label: windowLabel(own), description: "the model's own window" });
+		}
+		const picked = Number(modelState.contextWindow) || 0;
+		if (picked > own) {
+			items.push({
+				id: picked,
+				label: `${windowLabel(picked)} — above the model's ${windowLabel(own)}`,
+				description: 'the budget follows this number; the endpoint may refuse a conversation this long',
+			});
+		}
+		return items;
 	}
 
 
 	function pageItems(page) {
 		if (page === 'reasoning') {
-			return REASONING;
+			return reasoningItems();
 		}
 		if (page === 'context') {
-			return LIMITS;
+			return contextItems();
 		}
 		return modelState.models;
 	}
@@ -651,11 +723,34 @@
 		return row;
 	}
 
-	/** The Reasoning value, plus the endpoint's ceiling when the pick is above it. */
+	/**
+	 * The rungs this model offers, spelled the way the endpoint spells them. `Auto` is always a
+	 * choice and `Off` only appears where thinking can actually be turned off; the levels are the
+	 * model's own ladder, so a pick can never name a rung nobody accepts. With no facts, the
+	 * fallback is the words this build knows — and it says as much.
+	 */
+	function reasoningItems() {
+		const thinking = modelState.thinking;
+		const auto = {
+			id: 'auto',
+			label: 'Auto',
+			// The endpoint names the rung it runs when nobody picks; saying it is cheaper than guessing.
+			description: thinking && thinking.defaultEffort ? `the model's own default (${effortLabel(thinking.defaultEffort)})` : 'use the provider default',
+		};
+		const off = { id: 'none', label: 'Off', description: 'answer without extra thinking, where the model allows it' };
+		const rungs = (thinking && thinking.efforts && thinking.efforts.length ? thinking.efforts : EFFORT_FALLBACK).map((id) => ({
+			id,
+			label: effortLabel(id),
+			description: effortNote(id),
+		}));
+		return thinking && !thinking.canDisable ? [auto, ...rungs] : [auto, off, ...rungs];
+	}
+
+	/** The Reasoning value, plus the rung the endpoint actually runs when the pick was trimmed. */
 	function reasoningValue() {
-		const label = choiceLabel(REASONING, modelState.reasoningEffort);
+		const label = effortLabel(modelState.reasoningEffort);
 		const resolved = modelState.reasoningEffortResolved;
-		return resolved && resolved !== modelState.reasoningEffort && resolved !== 'auto' ? label + ' → ' + resolved : label;
+		return resolved && resolved !== modelState.reasoningEffort && resolved !== 'auto' ? label + ' → ' + effortLabel(resolved) : label;
 	}
 
 	function renderModelMenu() {
@@ -670,11 +765,17 @@
 		// The pill reads out the two things the menu picks at a glance: which model, and how hard
 		// it is asked to think. The effort is secondary, so it is dimmed rather than merged into
 		// the model name.
-		const effort = choiceLabel(REASONING, modelState.reasoningEffort);
+		const effort = effortLabel(modelState.reasoningEffort);
+		const resolved = modelState.reasoningEffortResolved;
+		// A trimmed pick says so on the pill, not only inside the menu.
+		const shown =
+			resolved && resolved !== modelState.reasoningEffort && resolved !== 'auto'
+				? effort + ' → ' + effortLabel(resolved)
+				: effort;
 		modelPill.trigger.querySelector('.pill-label').innerHTML =
-			esc(modelState.modelLabel) + '<span class="pill-effort">· ' + esc(effort) + '</span>';
+			esc(modelState.modelLabel) + '<span class="pill-effort">· ' + esc(shown) + '</span>';
 		modelPill.trigger.dataset.tip =
-			'Model — the model for new turns\nCurrent: ' + modelState.modelLabel + ' · Reasoning: ' + effort;
+			'Model — the model for new turns\nCurrent: ' + modelState.modelLabel + ' · Reasoning: ' + shown;
 		if (!modelPill.menu.hidden) {
 			renderModelMenu();
 		}
@@ -5631,15 +5732,15 @@
 	}
 
 	/**
-	 * The usage/context line above the composer. Recomposed from the snapshot so a status-only
-	 * message can update it without repainting anything else.
+	 * Only the notices that need an action: an approval wait and a disconnected local pick. The session
+	 * totals live in the Context usage card, not here.
 	 */
-	function renderStatus() {
+	function renderChatNotice() {
 		if (!state) {
 			return;
 		}
-		// A local pick whose bridge is down cannot run; the status line is the one place above the
-		// composer that is always visible, so it carries the why and the way out.
+		// A local pick whose bridge is down cannot run; this notice is the one place above the
+		// composer that carries the why and the way out without bringing back the old status line.
 		const local = state.localHost;
 		const current = String(state.sessionModel || state.model || '');
 		const localNote =
@@ -5653,9 +5754,177 @@
 					(local.error ? ' (' + local.error + ')' : '') +
 					' — run "Comonad: Reconnect Local Model Host"'
 				: '';
-		const detail = [state.detail, state.suspended ? '⏸ waiting for approval — send /resume' : '', localNote].filter(Boolean).join('  ·  ');
-		$('status').textContent = detail;
+		const notice = [state.suspended ? '⏸ waiting for approval — send /resume' : '', localNote].filter(Boolean).join('  ·  ');
+		const node = $('chat-notice');
+		if (node) {
+			node.textContent = notice;
+			node.hidden = !notice;
+		}
 	}
+
+	/* ------------------------------------------------------------------ context usage */
+
+	let contextCardOpen = false;
+	let contextCardSession = null;
+
+	/** The ring beside Generate: a charging circle whose share is the context the last request used. */
+	function renderContextRing() {
+		const ring = $('context-ring');
+		if (!ring) {
+			return;
+		}
+		const card = state && state.card;
+		if (!card) {
+			ring.hidden = true;
+			closeContextCard();
+			return;
+		}
+		if (contextCardOpen && contextCardSession !== state.sessionId) {
+			closeContextCard();
+		}
+		ring.hidden = false;
+		const percent = Number.isFinite(card.percent) ? Math.max(0, Math.min(100, card.percent)) : 0;
+		const value = ring.querySelector('.context-ring-value');
+		if (value) {
+			value.setAttribute('stroke-dasharray', percent + ' 100');
+		}
+		ring.classList.toggle('is-estimated', Boolean(card.estimated));
+		ring.classList.toggle('is-warning', card.percent >= 80 && card.percent < 100);
+		ring.classList.toggle('is-error', card.percent >= 100);
+		ring.dataset.tip = card.tip;
+		ring.setAttribute('aria-label', card.label);
+		ring.setAttribute('aria-expanded', contextCardOpen ? 'true' : 'false');
+		if (contextCardOpen) {
+			renderContextCard();
+		}
+	}
+
+	/** The card's contents, rebuilt from the snapshot: numbers and labels only, never HTML. */
+	function renderContextCard() {
+		const box = $('context-card');
+		const card = state && state.card;
+		if (!box || !card) {
+			return;
+		}
+		const header = document.createElement('div');
+		header.className = 'context-card-head';
+		const title = document.createElement('span');
+		title.id = 'context-card-title';
+		title.className = 'context-card-title';
+		title.tabIndex = -1;
+		title.textContent = 'Context usage';
+		const close = document.createElement('button');
+		close.type = 'button';
+		close.className = 'context-card-close';
+		close.setAttribute('aria-label', 'Close context usage');
+		close.textContent = '×';
+		close.addEventListener('click', () => closeContextCard(true));
+		header.append(title, close);
+
+		const summary = document.createElement('div');
+		summary.className = 'context-card-summary';
+		const percent = document.createElement('span');
+		percent.className = 'context-card-percent';
+		percent.textContent = card.empty ? 'No request yet' : card.percentText + ' full';
+		const numbers = document.createElement('span');
+		numbers.className = 'context-card-numbers';
+		numbers.textContent = card.empty ? '' : card.usedText + ' / ' + card.windowText + ' tokens';
+		summary.append(percent, numbers);
+
+		const bar = document.createElement('div');
+		bar.className = 'context-bar';
+		bar.setAttribute('aria-hidden', 'true');
+		if (!card.empty && card.window > 0) {
+			for (const row of card.rows) {
+				const segment = document.createElement('span');
+				segment.className = 'context-bar-segment row-' + row.id;
+				segment.style.width = Math.min(100, (row.tokens / card.window) * 100) + '%';
+				bar.append(segment);
+			}
+		}
+
+		const rows = document.createElement('div');
+		rows.className = 'context-rows';
+		if (card.empty) {
+			const empty = document.createElement('p');
+			empty.className = 'context-empty';
+			empty.textContent = card.note;
+			rows.append(empty);
+		} else {
+			for (const row of card.rows) {
+				const line = document.createElement('div');
+				line.className = 'context-row';
+				const swatch = document.createElement('span');
+				swatch.className = 'context-swatch row-' + row.id;
+				swatch.setAttribute('aria-hidden', 'true');
+				const label = document.createElement('span');
+				label.className = 'context-row-label';
+				label.textContent = row.label;
+				const value = document.createElement('span');
+				value.className = 'context-row-value';
+				value.textContent = row.text;
+				line.append(swatch, label, value);
+				rows.append(line);
+			}
+		}
+
+		const foot = document.createElement('div');
+		foot.className = 'context-card-foot';
+		const session = document.createElement('p');
+		session.className = 'context-card-session';
+		session.textContent = card.sessionDetail || 'No usage yet';
+		const windowLine = document.createElement('p');
+		windowLine.className = 'context-card-window';
+		windowLine.textContent = card.windowNote;
+		const note = document.createElement('p');
+		note.className = 'context-card-note';
+		note.textContent = card.note;
+		foot.append(session, windowLine, note);
+
+		box.replaceChildren(header, summary, bar, rows, foot);
+	}
+
+	function openContextCard() {
+		if (!state || !state.card) {
+			return;
+		}
+		closeMenus();
+		dismissMention();
+		contextCardOpen = true;
+		contextCardSession = state.sessionId;
+		const box = $('context-card');
+		if (box) {
+			box.hidden = false;
+		}
+		renderContextCard();
+		$('context-ring')?.setAttribute('aria-expanded', 'true');
+		$('context-card-title')?.focus();
+	}
+
+	function closeContextCard(focusRing = false) {
+		const box = $('context-card');
+		const wasOpen = contextCardOpen;
+		contextCardOpen = false;
+		contextCardSession = null;
+		if (box) {
+			box.hidden = true;
+		}
+		const ring = $('context-ring');
+		if (ring) {
+			ring.setAttribute('aria-expanded', 'false');
+			if (wasOpen && focusRing) {
+				ring.focus();
+			}
+		}
+	}
+
+	$('context-ring')?.addEventListener('click', () => {
+		if (contextCardOpen) {
+			closeContextCard();
+		} else {
+			openContextCard();
+		}
+	});
 
 	function renderState() {
 		if (!state) {
@@ -5672,9 +5941,10 @@
 			shownSession = state.sessionId;
 			closeMention();
 			closePlanMenu(false);
-			// The overlay and the task graph belong to the chat they were opened from.
+			// The overlay, the task graph and the context card belong to the chat they were opened from.
 			closeSubagentView();
 			closeTaskGraphView();
+			closeContextCard();
 		}
 		if (deleteMode && (state.suspended || taskWorkInFlight())) {
 			exitDeleteMode();
@@ -5714,6 +5984,9 @@
 		modelState.reasoningEffortResolved = state.reasoningEffortResolved || '';
 		modelState.contextWindow = Number(state.contextWindow) || 0;
 		modelState.windowTokens = Number(state.windowTokens) || 0;
+		// The model's own facts, so the two menus can speak in the provider's numbers.
+		modelState.modelWindow = Number(state.modelWindow) || 0;
+		modelState.thinking = state.thinking || null;
 		updateModelPill();
 		// The cards keep their own picks; a new model list or mode only relabels them.
 		syncPlanCards();
@@ -5728,7 +6001,8 @@
 				: 'No OS sandbox on this host — shell commands are refused.\nChoose No sandbox with network on to run them unconfined.'
 			: '';
 		refreshTip();
-		renderStatus();
+		renderChatNotice();
+		renderContextRing();
 		renderTaskGraphPill();
 		syncDelegations();
 		renderTodos();
@@ -5935,8 +6209,8 @@
 				// One model round trip finished: the host sends the line alone, so the transcript
 				// and the rest of the snapshot are not rebuilt mid-turn.
 				if (state && message.sessionId === state.sessionId) {
-					state.detail = typeof message.detail === 'string' ? message.detail : '';
-					renderStatus();
+					state.card = message.card || null;
+					renderContextRing();
 				}
 				break;
 			case 'models':
@@ -7394,6 +7668,11 @@
 		}
 		if (!modelFlyout.hidden) {
 			hideFlyout();
+			return;
+		}
+		if (contextCardOpen) {
+			event.preventDefault();
+			closeContextCard(true);
 			return;
 		}
 		if (closeToolMenus() || closeMenus()) {

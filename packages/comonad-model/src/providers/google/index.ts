@@ -19,17 +19,15 @@ export const googleProvider: ProviderDefinition = {
 	wires: {
 		'generate-content': {
 			protocol: 'gemini',
-			// Gemini 3's ladder stops at high (minimal/low/medium/high). Wire-specific knobs
-			// (`thinkingOff`, `includeUsage`) belong to the compatible wire, where the
-			// openai-chat schema validates them.
-			options: { topEffort: 'high' },
+			// Gemini's ladder stops at high; the protocol declares what the encoding can express.
+			// Wire-specific knobs (`thinkingOff`, `includeUsage`) belong to the compatible wire,
+			// where the openai-chat schema validates them.
 		},
 		'chat-completions': {
 			protocol: 'openai-chat',
 			// The OpenAI-compatible layer lives under the same origin as the native API.
 			chatPath: '/openai/chat/completions',
 			modelsPath: '/openai/models',
-			options: { topEffort: 'high' },
 		},
 	},
 	defaultWire: 'generate-content',
@@ -40,6 +38,12 @@ export const googleProvider: ProviderDefinition = {
 		prefix: 'models/',
 		skip: 'computer-use|deep-research|antigravity|aqa|-image|imagen|veo|embedding|-tts|live',
 	},
-	modelCatalog: [{ id: 'gemini-3.8-flash', contextWindow: 1_048_576 }],
+	modelCatalog: [
+		{
+			id: 'gemini-3.8-flash',
+			contextWindow: 1_048_576,
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
+		},
+	],
 	requestHooks: [googleSignatures],
 };

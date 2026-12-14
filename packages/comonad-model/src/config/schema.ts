@@ -8,7 +8,9 @@
  */
 import type { AuthScheme } from '../transport/auth';
 import type { Transport } from '../transport/transport';
+import type { ResolvedThinking } from './thinking';
 import type {
+	EffortLevel,
 	FinishReason,
 	InvocationContext,
 	Message,
@@ -56,6 +58,26 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
 };
 
 /**
+ * What one protocol can *express* about thinking, as opposed to what a model accepts.
+ * A model's ladder and this ladder are intersected before anything is sent.
+ */
+export interface ThinkingEncoding {
+	/** The ladder this encoding can send, ascending. */
+	efforts: readonly EffortLevel[];
+	/** This encoding has a real off switch. */
+	canDisable: boolean;
+	/** This encoding can return thinking text (a summary or the full chain). */
+	canDisplay: boolean;
+	/** The level to send alongside the off switch, when the endpoint wants one (Anthropic: `high`). */
+	offEffort?: EffortLevel;
+	/**
+	 * This encoding errors on a thinking field the model does not advertise. A model whose catalog
+	 * entry says nothing about thinking then gets no thinking field at all — silence, not a 400.
+	 */
+	requiresFacts?: boolean;
+}
+
+/**
  * A wire protocol: how to talk to a family of endpoints. `create()` is the protocol's
  * alone — definitions and entries customize the wire through data and hooks, never by
  * swapping the transport or the conversation encoder.
@@ -70,6 +92,8 @@ export interface ProtocolDefinition {
 		auth?: AuthScheme;
 		options?: OptionValues;
 		optionsSchema: OptionSchema;
+		/** Thinking this encoding can express. */
+		thinking: ThinkingEncoding;
 	};
 	headerHooks?: HeaderHook[];
 	requestHooks?: RequestHook[];
@@ -84,6 +108,8 @@ export interface ProtocolImpl {
 			messages: Message[];
 			tools: ToolDeclaration[];
 			options: OptionValues;
+			/** The pick after the model's ladder and this encoding's reach met. Already trimmed. */
+			thinking: ResolvedThinking;
 			ctx: InvocationContext;
 		},
 		emit: (event: ProviderStreamEvent) => void,
@@ -217,7 +243,11 @@ export interface ResolvedWire {
 	headerHooks: HeaderHook[];
 	requestHooks: RequestHook[];
 	options: OptionValues;
+	/** The thinking this wire can express, with the wire's display preference already folded in. */
+	thinking: ThinkingEncoding;
 	models: Map<string, ModelInfo>;
+	/** The entry's per-model fact overlay: the highest layer of the fact merge. */
+	overrides: Record<string, Partial<ModelInfo>>;
 	modelRules: { prefix: string; skip?: RegExp };
 	retry: RetryPolicy;
 	timeouts: Liveness;

@@ -17,7 +17,7 @@ export const deepseekProvider: ProviderDefinition = {
 	wires: {
 		'chat-completions': {
 			protocol: 'openai-chat',
-			options: { thinkingOff: 'thinking', topEffort: 'max', includeUsage: true },
+			options: { thinkingOff: 'thinking', includeUsage: true },
 		},
 	},
 	defaultWire: 'chat-completions',

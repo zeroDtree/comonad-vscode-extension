@@ -395,6 +395,7 @@ function mcpToolSpec(server: string, settings: McpServerSettings, connection: Mc
 		capability,
 		needsNetwork,
 		needsWorkspace: false,
+		origin: 'mcp',
 		execute: (args) => connection.callTool(tool.name, args),
 	};
 }

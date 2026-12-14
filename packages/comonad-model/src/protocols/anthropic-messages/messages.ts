@@ -2,9 +2,9 @@
 /**
  * Internal messages → Anthropic Messages shape. The wire wants `system` at the top,
  * `tool_use`/`tool_result` blocks paired across one assistant/user turn, and images as
- * base64 sources. A `reasoning` chain is display bookkeeping and is not sent back —
- * thinking blocks are bound to the conversation turn that produced them, so echoing
- * a stripped copy gains nothing and risks a signature refusal.
+ * base64 sources. A signed thinking block is replayed verbatim and first: current models
+ * keep prior turns' thinking in context and bill it as input, and the next request after a
+ * tool result is refused or degraded when the block that produced it is missing.
  */
 import { isImageAttachment, userText } from '../../messages/render';
 import type { ImagePart, Message, ToolCall, ToolDeclaration } from '../../types';
@@ -49,6 +49,11 @@ export function toAnthropicMessages(messages: readonly Message[]): {
 		}
 		if (message.role === 'assistant') {
 			const blocks: unknown[] = [];
+			// The signed block goes back exactly as it arrived, and first: the endpoint pairs it
+			// with the thinking it charged for. An unsigned reasoning string is ours, not theirs.
+			if (message.reasoningSignature) {
+				blocks.push({ type: 'thinking', thinking: message.reasoning ?? '', signature: message.reasoningSignature });
+			}
 			if (message.content) {
 				blocks.push({ type: 'text', text: message.content });
 			}

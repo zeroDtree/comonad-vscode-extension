@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { ContextSnapshot, ContextWindowSource } from './lib/context-card';
 import type { ApprovalDecision, ApprovalRequest, AttachmentPart, ImagePart, NoticeDetail, QuestionRequest, ToolCall, TurnRef } from './lib/types';
 import type { TaskBoard } from './lib/task-graph';
 import type { SessionUsage } from './services/sessions';
@@ -24,13 +25,13 @@ declare module 'cordis' {
 		 * A model round trip completed and its usage was charged to the chat. A surface repaints its
 		 * status line from this snapshot; the live chat is not on disk yet, so reading it back is stale.
 		 */
-		'agent/usage'(ref: TurnRef, measured: { usage: SessionUsage; turnIndex: number; lastInputTokens?: number; window: number }): void;
+		'agent/usage'(ref: TurnRef, measured: { usage: SessionUsage; turnIndex: number; lastInputTokens?: number; window: number; windowSource: ContextWindowSource; context: ContextSnapshot }): void;
 		/**
 		 * A chat with no provider measurement yet is about to send a request: its prompt size is a
 		 * local estimate, painted with `~` until `agent/usage` reports the exact count. Never for a
 		 * child request.
 		 */
-		'agent/estimate'(ref: TurnRef, estimated: { usage: SessionUsage; turnIndex: number; estimateTokens: number; window: number }): void;
+		'agent/estimate'(ref: TurnRef, estimated: { usage: SessionUsage; turnIndex: number; estimateTokens: number; window: number; windowSource: ContextWindowSource; context: ContextSnapshot }): void;
 		'agent/turn-end'(ref: TurnRef, detail?: { trigger?: string; stopped?: boolean }): void;
 		/** A subagent created its own conversation; the parent card links to it. */
 		'agent/subagent-start'(ref: TurnRef, info: { callId?: string; id: string; name: string; description?: string }): void;

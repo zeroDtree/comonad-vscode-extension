@@ -6,6 +6,7 @@
  * are dialects of this one wire — while genuinely odd usage shapes are a vendor's `usageMap`.
  */
 import type { OptionSchema, OptionValues, ResolvedProvider } from '../../config/schema';
+import type { ResolvedThinking } from '../../config/thinking';
 import type { FinishReason, Message, ToolDeclaration, UsageRecord } from '../../types';
 import { toOpenAiMessages } from './messages';
 
@@ -15,7 +16,6 @@ export const OPENAI_CHAT_OPTIONS: OptionSchema = {
 	topP: { type: 'number' },
 	maxTokens: { type: 'number' },
 	reasoningEffort: { type: 'string', enum: ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-	topEffort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
 	thinkingOff: { type: 'string', enum: ['thinking', 'effort'] },
 	includeUsage: { type: 'boolean' },
 	responseFormat: { type: 'object' },
@@ -53,7 +53,13 @@ export interface OpenAiStreamEvent {
 /** The Chat Completions request body for one chat call. */
 export function chatBody(
 	provider: ResolvedProvider,
-	request: { model: string; messages: readonly Message[]; tools: readonly ToolDeclaration[]; options: OptionValues },
+	request: {
+		model: string;
+		messages: readonly Message[];
+		tools: readonly ToolDeclaration[];
+		options: OptionValues;
+		thinking: ResolvedThinking;
+	},
 ): Record<string, unknown> {
 	const options = request.options;
 	const body: Record<string, unknown> = {
@@ -70,16 +76,19 @@ export function chatBody(
 	if (typeof options.maxTokens === 'number') {
 		body.max_tokens = options.maxTokens;
 	}
-	const effort = typeof options.reasoningEffort === 'string' ? options.reasoningEffort : undefined;
+	// The pick already met the model's ladder; this is only how this dialect spells each mode.
+	// DeepSeek turns thinking off through its own field, Gemini's compatible layer through
+	// `reasoning_effort: "none"`, and a provider that declares neither keeps its own default.
 	const thinkingOff = options.thinkingOff === 'thinking' || options.thinkingOff === 'effort' ? options.thinkingOff : undefined;
-	if (effort && effort !== 'auto') {
-		// DeepSeek enables thinking by default and only its own field turns it off; Gemini takes
-		// `reasoning_effort: "none"`. Providers that declare neither keep the provider default.
-		if (effort === 'none' && thinkingOff === 'thinking') {
+	const thinking = request.thinking;
+	if (thinking.mode === 'off') {
+		if (thinkingOff === 'thinking') {
 			body.thinking = { type: 'disabled' };
-		} else if (!(effort === 'none' && !thinkingOff)) {
-			body.reasoning_effort = effort;
+		} else if (thinkingOff === 'effort') {
+			body.reasoning_effort = 'none';
 		}
+	} else if (thinking.mode === 'level' && thinking.level) {
+		body.reasoning_effort = thinking.level;
 	}
 	if (request.tools.length) {
 		body.tools = request.tools.map((tool) => ({

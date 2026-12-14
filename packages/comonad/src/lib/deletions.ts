@@ -7,7 +7,7 @@ import { RM_PATTERN, rmInvocations, type RmOperand } from './shell';
  *
  * Ownership is coarse on purpose: a path is owned when this session wrote it, when it lies under a
  * directory this session created, or when it lies under a tree only this session can write (the
- * workspace `.comonad/tmp`). The whole subtree of an owned directory is owned, so build output
+ * session scratch). The whole subtree of an owned directory is owned, so build output
  * written there by later commands is removable without a prompt. The test shell does not reach this
  * check: its OS sandbox keeps every write in its own scratch, so its rm never needs an opinion.
  *

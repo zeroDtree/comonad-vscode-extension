@@ -6,6 +6,8 @@
  * of them: quirks are vendor data and hooks.
  */
 import type { ProtocolDefinition, ProtocolImpl, ResolvedProvider } from '../../config/schema';
+import { EFFORT_ORDER } from '../../config/thinking';
+import type { ResolvedThinking } from '../../config/thinking';
 import { ModelError, classifyHttpRefusal, modelHttpError, toTransportError } from '../../errors';
 import { chatRequest, modelsRequest } from '../../runtime/request';
 import type { Transport } from '../../transport/transport';
@@ -15,6 +17,7 @@ import type {
 	Message,
 	ModelInfo,
 	ProviderStreamEvent,
+	ThinkingCapability,
 	ToolCall,
 	ToolDeclaration,
 	UsageRecord,
@@ -36,6 +39,8 @@ export const openaiChatProtocol: ProtocolDefinition = {
 		headers: { 'content-type': 'application/json' },
 		auth: { kind: 'bearer' },
 		optionsSchema: OPENAI_CHAT_OPTIONS,
+		// The encoding can say every word the ecosystem uses; the model decides which ones it takes.
+		thinking: { efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], canDisable: true, canDisplay: true },
 	},
 	create(transport: Transport, provider: ResolvedProvider): ProtocolImpl {
 		return {
@@ -50,6 +55,7 @@ interface ChatCall {
 	messages: Message[];
 	tools: ToolDeclaration[];
 	options: Record<string, unknown>;
+	thinking: ResolvedThinking;
 	ctx: InvocationContext;
 }
 
@@ -81,6 +87,7 @@ async function runChat(
 		messages: request.messages,
 		tools: request.tools,
 		options: request.options,
+		thinking: request.thinking,
 	});
 	const response = await transport.send(chatRequest(provider, request.ctx, body));
 	if (response.status < 200 || response.status >= 300) {
@@ -240,6 +247,7 @@ async function runListModels(
 			api?: unknown;
 			recommended_api?: unknown;
 			limit?: { context?: unknown; output?: unknown };
+			capabilities?: { reasoning?: unknown };
 		};
 		const name = String(record.name ?? record.display_name ?? '').trim();
 		// A gateway publishes one catalog for every wire it serves; `api` names the families
@@ -252,6 +260,7 @@ async function runListModels(
 		const recommendedFamily = typeof record.recommended_api === 'string' ? record.recommended_api : undefined;
 		const contextWindow = typeof record.limit?.context === 'number' ? record.limit.context : undefined;
 		const maxOutput = typeof record.limit?.output === 'number' ? record.limit.output : undefined;
+		const thinking = thinkingOf(record.capabilities?.reasoning);
 		models.set(id, {
 			id,
 			...(name ? { label: name } : {}),
@@ -259,9 +268,53 @@ async function runListModels(
 			...(recommendedFamily ? { recommendedFamily } : {}),
 			...(contextWindow ? { contextWindow } : {}),
 			...(maxOutput ? { maxOutput } : {}),
+			...(thinking ? { thinking } : {}),
 		});
 	}
 	return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Ascending position of a rung in the shared ranking; a word outside it counts as the deepest. */
+function rankOf(level: string): number {
+	const index = EFFORT_ORDER.indexOf(level);
+	return index === -1 ? EFFORT_ORDER.length - 1 : index;
+}
+
+/**
+ * The catalog's `capabilities.reasoning`, as data. Words it declares are kept — including ones
+ * this build has never seen — because the endpoint's vocabulary is not ours to narrow.
+ */
+function thinkingOf(raw: unknown): ThinkingCapability | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		return undefined;
+	}
+	const record = raw as {
+		supported?: unknown;
+		toggle?: unknown;
+		effort?: unknown;
+		default_effort?: unknown;
+		display?: unknown;
+		budget?: { max?: unknown };
+	};
+	const words = Array.isArray(record.effort)
+		? [...new Set(record.effort.filter((word): word is string => typeof word === 'string' && word.trim() !== ''))]
+		: undefined;
+	// `none` in a ladder is the endpoint saying it can be turned off — a mode, not a rung.
+	const levels = words
+		?.filter((word) => word !== 'none')
+		// Ascending by the shared ranking; a word outside it keeps its declared place at the deep end.
+		.sort((left, right) => rankOf(left) - rankOf(right));
+	const canTurnOff = typeof record.toggle === 'boolean' ? record.toggle : words?.includes('none');
+	const defaultEffort = typeof record.default_effort === 'string' && record.default_effort.trim() ? record.default_effort : undefined;
+	const budgetMax = typeof record.budget?.max === 'number' && record.budget.max > 0 ? record.budget.max : undefined;
+	return {
+		supported: record.supported === true,
+		...(canTurnOff !== undefined ? { toggle: canTurnOff } : {}),
+		...(levels?.length ? { efforts: levels } : {}),
+		...(defaultEffort ? { defaultEffort } : {}),
+		...(typeof record.display === 'boolean' ? { display: record.display } : {}),
+		...(budgetMax ? { budgetMax } : {}),
+	};
 }
 
 function trim(text: string, limit: number): string {

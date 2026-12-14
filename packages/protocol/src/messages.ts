@@ -41,11 +41,12 @@ export interface ModelProfileWire {
 	model: string;
 	info?: ModelInfo;
 	maxTokens?: number;
-	effortTop?: string;
 	needsKey: boolean;
 	pricing?: Pricing;
 	/** The wire this model resolves to (`messages`, `chat-completions`, …). */
 	family?: string;
+	/** The thinking ladder this model offers on this wire, and whether it can be turned off. */
+	thinking?: { efforts: string[]; canDisable: boolean; canDisplay: boolean; defaultEffort?: string };
 }
 
 export interface ModelCatalogResult {

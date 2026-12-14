@@ -27,8 +27,8 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 
 | 控件 | 作用 |
 | --- | --- |
-| **Reasoning** | 思考强度：Auto、Off、Low、Medium、High、Max |
-| **Context window** | Auto 使用提供商；固定档位覆盖它 |
+| **Reasoning** | 思考强度：Auto、Off，以及模型目录条目自己声明的档位 |
+| **Context window** | Auto 就是模型自己的窗口；固定档位为这个聊天覆盖它 |
 | **Model** | 新一轮使用的模型；本地与远程目录合并展示 |
 
 模型行按 **Local** / **Remote** 分组，每行带 `local`/`remote` badge；provider 的
@@ -40,8 +40,14 @@ setup 行——远程 provider 用 **Comonad: Configure Model Provider**，本�
 
 provider 的本地/远程 **Default model** 只在该 provider 没有显式模型时使用，不会限制它的其他模型。
 
-**Max** 会用到端点支持的最深层级；提供商的 `topEffort` 会封顶——Gemini 最高只到 **High**，
-此时菜单会显示成 `Max → high`。
+**Max** 会请求该模型目录条目所接受的最深层级。档位和档位名都来自那条条目，而不是一张固定表：
+`minimal`、`xhigh` 都是真实档位；模型没有声明档位时只提供 **Auto**（以及在可关闭时提供 **Off**），
+模型达不到的选择会被裁到它支持的最近一档——菜单随后显示为 `Max → High`。带签名的 thinking 块会在
+下一次请求里原样回放，所以工具循环不会丢掉已经付过费的推理。
+
+**Context window** 提供模型声明的窗口以及它以下的固定档位；窗口不是整数的模型会得到自己的一行
+（`200K`）。选得比声明大时保留选择——那是刻意的覆盖——但菜单会写 `256K — above the model's 128K`。
+这个数只决定压缩的预算，从不发给端点。
 
 输入框下方：
 

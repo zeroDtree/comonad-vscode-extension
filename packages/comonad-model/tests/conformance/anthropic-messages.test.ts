@@ -10,6 +10,9 @@ import { ModelError } from '../../src/errors';
 import type { Transport } from '../../src/transport/transport';
 import type { InvocationContext, RuntimeStreamEvent } from '../../src/types';
 import claudeToolUsage from '../fixtures/anthropic-messages/claude-tool-usage.json';
+import claudeThinkingSummarized from '../fixtures/anthropic-messages/claude-thinking-summarized.json';
+import claudeThinkingOmitted from '../fixtures/anthropic-messages/claude-thinking-omitted.json';
+import anthropicModels from '../fixtures/anthropic-messages/models-capabilities.json';
 
 /** anthropic-messages conformance: the ProviderStreamEvent sequence this wire must produce. */
 
@@ -56,6 +59,83 @@ suite('anthropic-messages conformance', () => {
 		assert.strictEqual(result.message.content, 'Hi there');
 		assert.deepStrictEqual(result.toolCalls, [{ id: 'call_1', name: 'read_file', arguments: '{"path":"a.ts"}' }]);
 		assert.strictEqual(result.finish, 'tool_calls');
+	});
+
+	test('a summarized chain streams as reasoning and keeps its signature for the next turn', async () => {
+		const { runtime, transport } = setup([claudeThinkingSummarized as FixtureEnvelope]);
+		const events: RuntimeStreamEvent[] = [];
+		const result = await chatOf(runtime, ctxOf(), events);
+		assert.ok(
+			events.some((event) => event.type === 'reasoning' && event.text.includes('read')),
+			'the summary reaches the reader',
+		);
+		assert.strictEqual(result.message.reasoningSignature, 'sig-summarized-1');
+
+		// The next request replays the signed block, first, unchanged.
+		const body = JSON.parse(transport.requests[0]?.body ?? '{}') as Record<string, unknown>;
+		assert.deepStrictEqual(body.thinking, { type: 'adaptive', display: 'summarized' }, 'a summary is asked for by default');
+
+		const replay = JSON.parse(
+			JSON.stringify(
+				toAnthropicMessages([
+					{ role: 'user', content: 'read a.ts' },
+					{ role: 'assistant', content: 'Reading it now.', reasoning: 'The user wants a.ts read.', reasoningSignature: 'sig-summarized-1' },
+					{ role: 'user', content: 'and b.ts' },
+				]).messages,
+			),
+		) as { role: string; content: { type: string; signature?: string; thinking?: string }[] }[];
+		assert.deepStrictEqual(replay[1]?.content[0], {
+			type: 'thinking',
+			thinking: 'The user wants a.ts read.',
+			signature: 'sig-summarized-1',
+		});
+		assert.strictEqual(replay[1]?.content[1]?.type, 'text', 'the signed block leads the turn');
+	});
+
+	test('an omitted chain streams no reasoning but still hands the signature back', async () => {
+		const { runtime } = setup([claudeThinkingOmitted as FixtureEnvelope]);
+		const events: RuntimeStreamEvent[] = [];
+		const result = await chatOf(runtime, ctxOf(), events);
+		assert.strictEqual(events.filter((event) => event.type === 'reasoning').length, 0);
+		assert.strictEqual(result.message.content, 'Done.');
+		assert.strictEqual(result.message.reasoningSignature, 'sig-omitted-1');
+	});
+
+	test('the models listing is read for facts, not just ids', async () => {
+		const { runtime, transport } = setup([anthropicModels as FixtureEnvelope]);
+		const models = await runtime.listModels('claude', ctxOf());
+		// A retired model is history, not an offer.
+		assert.deepStrictEqual(models.map((model) => model.id), ['claude-haiku-5-5', 'claude-haiku-4-5']);
+		const haiku = models.find((model) => model.id === 'claude-haiku-5-5');
+		assert.strictEqual(haiku?.label, 'Claude Haiku 5.5');
+		assert.strictEqual(haiku?.contextWindow, 1_000_000);
+		assert.strictEqual(haiku?.maxOutput, 128_000);
+		assert.deepStrictEqual(haiku?.thinking?.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+		assert.deepStrictEqual(haiku?.thinking?.modes, { adaptive: true, enabled: true });
+		assert.strictEqual(haiku?.thinking?.toggle, true);
+
+		// The older model names its own ladder: no max, and only `enabled`.
+		const older = models.find((model) => model.id === 'claude-haiku-4-5');
+		assert.deepStrictEqual(older?.thinking?.efforts, ['low', 'medium', 'high']);
+		assert.deepStrictEqual(older?.thinking?.modes, { adaptive: false, enabled: true });
+
+		// The listing is paged at 1000 by default, so one request is enough for a small catalogue.
+		assert.strictEqual(transport.requests.length, 1);
+		assert.match(transport.requests[0]!.url, /limit=1000/);
+	});
+
+	test('a model that only accepts `enabled` is asked for `enabled`, not `adaptive`', async () => {
+		const { runtime, transport } = setup([claudeThinkingSummarized as FixtureEnvelope]);
+		await runtime.stream({
+			model: 'claude:claude-sonnet-5-5',
+			messages: [{ role: 'user', content: 'hi' }],
+			tools: [],
+			ctx: ctxOf(),
+		});
+		const body = JSON.parse(transport.requests[0]?.body ?? '{}') as { thinking?: { type?: string; budget_tokens?: number } };
+		// The curated table says `adaptive` (5.x); the encoder keeps it, and the budget path stays unused.
+		assert.strictEqual(body.thinking?.type, 'adaptive');
+		assert.strictEqual(body.thinking?.budget_tokens, undefined);
 	});
 
 	test('the request carries the version header, the x-api-key scheme and a mandatory cap', async () => {

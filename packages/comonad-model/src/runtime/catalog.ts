@@ -5,6 +5,7 @@
  * and a key change or TTL refreshes it. "Providers disagree on the shape" is handled
  * here, once, not in every vendor.
  */
+import { mergeFacts } from '../config/facts';
 import type { ResolvedProvider } from '../config/schema';
 import type { ModelInfo } from '../types';
 
@@ -82,8 +83,11 @@ export class ModelCatalog {
 		}
 		const listed = shapeModels(await fetchModels(), wire.modelRules);
 		const models = listed.map((entry) => {
-			const facts = wire.models.get(entry.id);
-			return { ...entry, ...facts, id: entry.id, label: facts?.label ?? entry.label ?? entry.id };
+			// The endpoint's own row wins over the shipped table, field by field: a vendor's facts
+			// fill the gaps the listing leaves, they do not overwrite what it measured.
+			const merged = mergeFacts(entry.id, wire.models.get(entry.id), entry, wire.overrides[entry.id]) ?? entry;
+			// A listing without a display name still displays something: its id.
+			return merged.label ? merged : { ...merged, label: merged.id };
 		});
 		this.cache.set(providerId, { models, at: now(), keyFingerprint });
 		return models;

@@ -38,8 +38,8 @@ The model pill opens one menu with three controls:
 
 | Control | What it does |
 | --- | --- |
-| **Reasoning** | Thinking effort: Auto, Off, Low, Medium, High or Max |
-| **Context window** | Auto uses the provider; fixed sizes override it |
+| **Reasoning** | Thinking effort: Auto, Off, and the rungs the model's catalogue entry declares |
+| **Context window** | Auto is the model's own window; a fixed size overrides it for this chat |
 | **Model** | The model for new turns; local and remote catalogues are merged |
 
 Model rows are grouped as **Local** and **Remote**; each row carries a `local`/`remote` badge and
@@ -53,8 +53,17 @@ the folder is trusted), matching the rest of the composer.
 A provider's local or remote **Default model** is used only when that provider is selected without
 an explicit model; it does not restrict the provider's other models.
 
-**Max** runs as deep as the endpoint goes. The provider's `topEffort` caps it — Gemini stops at
-**High** — and the menu then reads the pick as `Max → high`.
+**Max** asks for the deepest thinking the model's catalogue entry accepts. Both the rungs and
+their names come from that entry, not from a fixed list: `minimal` and `xhigh` are real rungs, a
+model that declares no ladder offers only **Auto** (and **Off**, where it can be turned off), and
+a pick the model cannot reach is trimmed to the nearest rung it can — the menu then reads the pick
+as `Max → High`. A signed thinking block is replayed on the next request, so a tool loop keeps the
+reasoning it already paid for.
+
+**Context window** offers the model's declared window and the fixed sizes below it; a model whose
+window is not a round number gets its own row (`200K`). A pick above the declared window is kept —
+it is a deliberate override — but the menu says `256K — above the model's 128K`. The window only
+sets the budget for compaction; it is never sent to the endpoint.
 
 Below the input:
 

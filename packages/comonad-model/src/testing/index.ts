@@ -81,6 +81,7 @@ export function makeFakeProtocol(options: FakeProtocolOptions = {}): FakeProtoco
 			modelsPath: '/models',
 			headers: {},
 			optionsSchema: options.optionsSchema ?? OPENAI_CHAT_OPTIONS,
+			thinking: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: true, canDisplay: true },
 		},
 		create(_transport: unknown, provider: ResolvedProvider): ProtocolImpl {
 			return {

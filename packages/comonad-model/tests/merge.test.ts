@@ -12,6 +12,7 @@ import {
 	wireKeyFor,
 } from '../src/config/merge';
 import { keyEnvNames, resolveProvider } from '../src/config/resolve';
+import { mergeFacts } from '../src/config/facts';
 import type {
 	ProviderDefinition,
 	ProviderWire,
@@ -44,6 +45,7 @@ function makeProtocol(overrides: Partial<ProtocolDefinition> = {}): ProtocolDefi
 			auth: { kind: 'bearer' },
 			options: { includeUsage: true },
 			optionsSchema: OPTIONS,
+			thinking: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: true, canDisplay: true },
 		},
 		headerHooks: [noopHook],
 		requestHooks: [noopHook],
@@ -127,10 +129,12 @@ suite('merge rules', () => {
 				'modelsPath',
 				'options',
 				'models',
+				'overrides',
 				'modelRules',
 				'retry',
 				'timeouts',
 				'fallback',
+				'thinking',
 				'create()',
 			],
 		);
@@ -339,18 +343,21 @@ suite('merge rules', () => {
 	});
 
 	suite('models (merge by id)', () => {
-		test('vendor catalog facts seed the map', () => {
+		test('vendor catalog facts seed the map, and the entry rides beside it', () => {
 			const wire = wireOf({}, {
 				modelCatalog: [{ id: 'deepseek-flash', contextWindow: 1048576, pricing: { inPerM: 0.3, outPerM: 1.2 } }],
 			});
 			assert.strictEqual(wire.models.get('deepseek-flash')?.contextWindow, 1048576);
+			assert.deepStrictEqual(wire.overrides, {});
 		});
 		test('the instance overrides per field, keeping the rest', () => {
 			const wire = wireOf(
 				{ models: { 'deepseek-flash': { contextWindow: 65536 } } },
 				{ modelCatalog: [{ id: 'deepseek-flash', contextWindow: 1048576, pricing: { inPerM: 0.3, outPerM: 1.2 } }] },
 			);
-			const model = wire.models.get('deepseek-flash');
+			// The table stays the vendor's; the overlay is its own layer and wins when folded.
+			assert.strictEqual(wire.models.get('deepseek-flash')?.contextWindow, 1048576);
+			const model = mergeFacts('deepseek-flash', wire.models.get('deepseek-flash'), wire.overrides['deepseek-flash']);
 			assert.strictEqual(model?.contextWindow, 65536);
 			assert.deepStrictEqual(model?.pricing, { inPerM: 0.3, outPerM: 1.2 });
 		});
@@ -359,11 +366,14 @@ suite('merge rules', () => {
 				{ models: { m: { pricing: { outPerM: 2 } } } },
 				{ modelCatalog: [{ id: 'm', pricing: { inPerM: 1, outPerM: 5 } }] },
 			);
-			assert.deepStrictEqual(wire.models.get('m')?.pricing, { inPerM: 1, outPerM: 2 });
+			assert.deepStrictEqual(mergeFacts('m', wire.models.get('m'), wire.overrides.m)?.pricing, { inPerM: 1, outPerM: 2 });
 		});
 		test('the instance may introduce a model the vendor catalog never listed', () => {
 			const wire = wireOf({ models: { custom: { contextWindow: 2048 } } });
-			assert.deepStrictEqual(wire.models.get('custom'), { id: 'custom', contextWindow: 2048, pricing: undefined });
+			assert.deepStrictEqual(mergeFacts('custom', wire.models.get('custom'), wire.overrides.custom), {
+				id: 'custom',
+				contextWindow: 2048,
+			});
 		});
 	});
 

@@ -5,6 +5,7 @@
  * tokens bill as output; a thinking model's call signature rides on the part itself.
  */
 import type { OptionSchema, OptionValues } from '../../config/schema';
+import type { ResolvedThinking } from '../../config/thinking';
 import type { FinishReason, UsageRecord } from '../../types';
 import { toGeminiContents, toGeminiTools, type GeminiPart } from './messages';
 import type { Message, ToolDeclaration } from '../../types';
@@ -15,14 +16,38 @@ export const GEMINI_OPTIONS: OptionSchema = {
 	temperature: { type: 'number' },
 	topP: { type: 'number' },
 	reasoningEffort: { type: 'string', enum: ['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-	// A host knob, not a wire one: the ceiling the effort picker may ask for.
-	topEffort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
+	// Ask the endpoint to include its thought summaries in the stream.
+	thinkingDisplay: { type: 'string', enum: ['summarized', 'omitted'] },
 	extraBody: { type: 'object' },
 };
 
+/** What the wire sends for one resolved thinking mode. */
+function thinkingConfig(thinking: ResolvedThinking): Record<string, unknown> | undefined {
+	if (thinking.mode === 'provider') {
+		return thinking.display ? { includeThoughts: true } : undefined;
+	}
+	if (thinking.mode === 'off') {
+		// The only off switch this wire has: a zero budget.
+		return { thinkingBudget: 0 };
+	}
+	// A budget is the one knob every generation of this wire understands; a level name is not, so
+	// the depth is spent as tokens. The numbers are a ladder, not a claim about any one model:
+	// the endpoint clamps what it will not spend, and a catalog capability trims what it cannot.
+	// A word outside the table is spent at the middle of the ladder rather than refused.
+	const BUDGETS: Record<string, number> = { minimal: 1_024, low: 2_048, medium: 8_192, high: 24_576, xhigh: 32_768, max: 65_536 };
+	const budget = BUDGETS[thinking.level ?? 'medium'] ?? BUDGETS.medium;
+	return { thinkingBudget: budget, ...(thinking.display ? { includeThoughts: true } : {}) };
+}
+
 /** The generateContent request body for one chat call. */
 export function chatBody(
-	request: { model: string; messages: readonly Message[]; tools: readonly ToolDeclaration[]; options: OptionValues },
+	request: {
+		model: string;
+		messages: readonly Message[];
+		tools: readonly ToolDeclaration[];
+		options: OptionValues;
+		thinking: ResolvedThinking;
+	},
 ): Record<string, unknown> {
 	const options = request.options;
 	const { systemInstruction, contents } = toGeminiContents(request.messages);
@@ -36,9 +61,9 @@ export function chatBody(
 	if (typeof options.topP === 'number') {
 		generationConfig.topP = options.topP;
 	}
-	if (options.reasoningEffort === 'none') {
-		// The only thinking switch this wire has: a zero budget.
-		generationConfig.thinkingConfig = { thinkingBudget: 0 };
+	const thinking = thinkingConfig(request.thinking);
+	if (thinking) {
+		generationConfig.thinkingConfig = thinking;
 	}
 	const body: Record<string, unknown> = { contents };
 	if (systemInstruction) {

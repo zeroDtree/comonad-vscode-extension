@@ -9,6 +9,7 @@ import { ModelError } from '../../src/errors';
 import type { Transport } from '../../src/transport/transport';
 import type { InvocationContext, RuntimeStreamEvent } from '../../src/types';
 import geminiToolUsage from '../fixtures/gemini/gemini-tool-usage.json';
+import geminiThoughts from '../fixtures/gemini/gemini-thoughts.json';
 
 /** gemini conformance: the native wire's ProviderStreamEvent sequence and request shape. */
 
@@ -39,6 +40,51 @@ function chatOf(runtime: ModelRuntime, ctx: InvocationContext, events: RuntimeSt
 }
 
 suite('gemini conformance', () => {
+	test('thought parts become reasoning, and the request asks for them', async () => {
+		const { runtime, transport } = setup([geminiThoughts as never]);
+		const events: RuntimeStreamEvent[] = [];
+		const result = await chatOf(runtime, ctxOf(), events);
+		assert.ok(
+			events.some((event) => event.type === 'reasoning' && event.text.includes('read the file')),
+			'a `thought: true` part is reasoning, not text',
+		);
+		assert.strictEqual(result.message.content, 'Reading it now.');
+		assert.strictEqual(result.message.reasoning, 'Let me read the file first.');
+		// Thinking tokens bill as output on this wire.
+		assert.strictEqual(result.usage?.output, 10);
+
+		const body = JSON.parse(transport.requests[0]?.body ?? '{}') as {
+			generationConfig?: { thinkingConfig?: { includeThoughts?: boolean; thinkingBudget?: number } };
+		};
+		assert.strictEqual(body.generationConfig?.thinkingConfig?.includeThoughts, true, 'the wire asks for summaries');
+		assert.strictEqual(
+			body.generationConfig?.thinkingConfig?.thinkingBudget,
+			undefined,
+			'auto leaves the depth to the endpoint',
+		);
+	});
+
+	test('the pick is never silently dropped: each level maps to a distinct budget', async () => {
+		const budgets = new Map<string, number | undefined>();
+		for (const level of ['low', 'medium', 'high', 'xhigh', 'max', 'none']) {
+			const { runtime, transport } = setup([geminiThoughts as never]);
+			await runtime.stream({
+				model: 'gemini:gemini-3.8-flash',
+				messages: [{ role: 'user', content: 'hi' }],
+				tools: [],
+				options: { reasoningEffort: level },
+				ctx: ctxOf(),
+			});
+			const body = JSON.parse(transport.requests[0]?.body ?? '{}') as {
+				generationConfig?: { thinkingConfig?: { includeThoughts?: boolean; thinkingBudget?: number } };
+			};
+			budgets.set(level, body.generationConfig?.thinkingConfig?.thinkingBudget);
+		}
+		assert.strictEqual(budgets.get('none'), 0, 'off is a zero budget');
+		assert.ok((budgets.get('max') ?? 0) > (budgets.get('high') ?? 0), 'a deeper pick spends more than a shallower one');
+		assert.ok((budgets.get('high') ?? 0) > (budgets.get('low') ?? 0));
+	});
+
 	test('text parts and a whole functionCall stream; the signature rides the call', async () => {
 		const { runtime } = setup([geminiToolUsage]);
 		const events: RuntimeStreamEvent[] = [];

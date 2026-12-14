@@ -476,21 +476,13 @@ export function isProtectedPath(workspace: string, target: string): boolean {
 }
 
 /**
- * The scratch directory a write-confined shell gets. It sits inside the workspace, so the boundary
- * that refuses writes elsewhere still holds while `mktemp` and test runners keep working.
- */
-export function workspaceTempDir(workspace: string): string {
-	return join(canonicalPath(workspace), '.comonad', 'tmp');
-}
-
-/**
  * The environment a sandboxed child gets: secrets stripped unless the user turned that off, the
  * login shell's PATH in front of the host's, and a TMPDIR the child can actually write to.
  * `undefined` keeps Node's inherit-everything behaviour when there is nothing to adjust.
  *
- * bwrap always gets its private /tmp. Once writes are confined the host temp directory lies outside
- * the boundary, so both sandboxes point TMPDIR at a workspace scratch directory instead of leaving
- * every `mktemp` to fail with EPERM; the directory is created here, before the command starts.
+ * bwrap always gets its private /tmp. On macOS, once writes are confined the host temp directory lies
+ * outside the boundary, so a workspace-writable shell points TMPDIR at the session scratch instead of
+ * leaving every `mktemp` to fail with EPERM; the directory is created here before the command starts.
  */
 export function sandboxEnv(
 	options: SandboxOptions,
@@ -501,10 +493,13 @@ export function sandboxEnv(
 	const sandboxed = kind !== 'none';
 	const scope = writeScopeFor(options);
 	// A test shell gets a hermetic home: every place a test runner or build tool would write outside
-	// the workspace is redirected into the scratch tree. A workspace-writable shell keeps the older
-	// `.comonad/tmp` convention, since it may write the workspace itself.
+	// the workspace is redirected into the scratch tree. A workspace-writable shell uses the session
+	// scratch too: <scratch>/tmp is inside the sandbox's write roots and outside the project tree.
 	const testScratch = sandboxed && scope === 'scratch' && options.scratch?.trim() ? canonicalPath(options.scratch) : undefined;
-	const workspaceScratch = sandboxed && scope === 'workspace' && cwd?.trim() ? workspaceTempDir(cwd) : undefined;
+	const workspaceScratch =
+		sandboxed && scope === 'workspace' && kind === 'macos' && cwd?.trim() && options.scratch?.trim()
+			? join(canonicalPath(options.scratch), 'tmp')
+			: undefined;
 	const wantsTmp = kind === 'bwrap';
 	// The command's temp directory must exist before it starts: bwrap cannot bind a missing source,
 	// and every shell would otherwise fail its first `mktemp`. Only the test shell's own tree is
@@ -806,6 +801,10 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 	}
 	if (write === 'workspace') {
 		lines.push(`(allow file-write* (subpath "${quote(root)}"))`);
+		// The workspace-writable shell's TMPDIR is the session scratch: <scratch>/tmp.
+		if (scratch) {
+			lines.push(`(allow file-write* (subpath "${quote(scratch)}"))`);
+		}
 	}
 	// The test shell: the workspace above stays read-only; only the scratch tree opens for writing.
 	if (write === 'scratch' && scratch) {
@@ -912,9 +911,9 @@ export function bwrapArguments(bwrap: string, command: string[], cwd: string, op
 		}
 	}
 	args.push('--proc', '/proc', '--dev', '/dev');
-	// A private /tmp, never the host's. It stays writable for `scratch` (a test runner's own temp
-	// files are as harmless as the scratch tree) and for open writes; otherwise it is remounted
-	// read-only after the workspace bind, so a workspace under /tmp keeps its own writable mount.
+	// A private /tmp, never the host's. It stays writable for a test runner's scratch, for a
+	// workspace-writable shell and for open writes; read-only scopes remount it after the workspace
+	// bind, so a workspace under /tmp keeps its own writable mount.
 	if (root !== tmpRoot) {
 		args.push('--tmpfs', '/tmp');
 	}
@@ -945,7 +944,7 @@ export function bwrapArguments(bwrap: string, command: string[], cwd: string, op
 			args.push('--ro-bind', '/dev/null', canonicalPath(denyPath));
 		}
 	}
-	if (root !== tmpRoot && !openWrite && !scratchWrite) {
+	if (root !== tmpRoot && !openWrite && !scratchWrite && !workspaceWrite) {
 		args.push('--remount-ro', '/tmp');
 	}
 	args.push('--chdir', root, '--', ...(options.network ? command : loopbackCommand(command)));

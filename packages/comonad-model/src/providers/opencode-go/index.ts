@@ -22,7 +22,7 @@ export const opencodeGoProvider: ProviderDefinition = {
 			protocol: 'openai-chat',
 			chatPath: '/inference/go/openai/v1/chat/completions',
 			modelsPath: '/inference/go/v1/models',
-			options: { includeUsage: true, topEffort: 'max' },
+			options: { includeUsage: true },
 		},
 		messages: {
 			protocol: 'anthropic-messages',
@@ -32,7 +32,7 @@ export const opencodeGoProvider: ProviderDefinition = {
 			// Messages protocol's default `x-api-key` header would not be recognized.
 			auth: { kind: 'bearer' },
 			headers: { 'anthropic-version': '2026-10-21' },
-			options: { promptCaching: 'auto', promptCacheTtl: '5m', topEffort: 'max' },
+			options: { promptCaching: 'auto', promptCacheTtl: '5m' },
 		},
 	},
 	headerHooks: [

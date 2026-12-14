@@ -26,6 +26,7 @@ import { runsPlugin } from './services/runs';
 import { pluginHost, type PluginRow } from './services/plugins';
 import { sessionsPlugin } from './services/sessions';
 import { settingsPlugin } from './services/settings';
+import { scratchPlugin } from './services/scratch';
 import { tasksPlugin } from './services/tasks';
 import { referencesPlugin } from './services/references';
 import { tokenizersPlugin } from './services/tokenizers';
@@ -87,6 +88,7 @@ export const PLUGINS: Record<string, Plugin> = {
 	usage: usagePlugin,
 	broker: brokerPlugin,
 	tasks: tasksPlugin,
+	scratch: scratchPlugin,
 	tools: toolsPlugin,
 	catalog: catalogPlugin,
 	tokenizers: tokenizersPlugin,
@@ -156,6 +158,8 @@ export const ROWS: PluginRow[] = [
 	// The capability broker: the only process that may apply a new OS sandbox for a nested shell.
 	{ id: 'broker', group: 'kernel' },
 	{ id: 'tasks', group: 'kernel' },
+	// The session scratch trees and their sweep.
+	{ id: 'scratch', group: 'kernel' },
 	{ id: 'tools', group: 'kernel' },
 	{ id: 'catalog', group: 'kernel' },
 	{ id: 'tokenizers', group: 'kernel' },

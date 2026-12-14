@@ -22,19 +22,30 @@ Use `/context` to see:
 - the automatic-compaction trigger, retain target and current estimated pressure,
 - the actual prompt size and share used on the last request.
 
-The status line above the composer shows the same share, e.g.
-`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5 · context 80% · 204K/256K`. Counts scale to K/M/G.
-`cache` is the cumulative input the provider served from its prompt cache and its share of all
-input; `last` is the same share for the most recent main-conversation request. Summary/compaction
-requests are reported separately in `/cost`, so they do not lower the main cache ratio. A provider
-that reports no cache statistics is left off the line rather than shown as `0 (0%)`. The context
-share is not clamped: `context 117% · 299K/256K` means the last request exceeded the configured
-window. A provider may accept it anyway; the fix is to correct the model provider's `contextWindow`,
-not to read 100% as a hard ceiling.
+The Context usage card shows the session totals in its footer, e.g.
+`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5`. Counts scale to K/M/G. `cache` is the
+cumulative input the provider served from its prompt cache and its share of all input; `last` is the
+same share for the most recent main-conversation request. Summary/compaction requests are reported
+separately in `/cost`, so they do not lower the main cache ratio. A provider that reports no cache
+statistics is left off the line rather than shown as `0 (0%)`.
 
-Before the provider has measured a chat, the context segment is a local estimate marked with `~`,
-e.g. `turn 0 · context ~27% · ~69K/256K`; the first completed round trip replaces it with the
-provider's exact count. A provider that never reports usage leaves the estimate in place.
+## The context card
+
+The ring at the bottom-right of the input box, left of **Generate**, is the context share: an arc that
+fills with the share of the window the last request used. Hovering it shows a tip such as
+`Show context usage · 12% · 119K / 1M`; clicking it opens the **Context usage** card above the composer.
+
+The card's rows use the Prompts tab's block names — Identity, Tools, Instructions, Memory, Skills,
+Orchestration — plus Runtime (the per-turn state snapshots the history carries), Tool definitions, MCP
+tools and Conversation. The total is the provider's count for the last request; the rows split it by
+the local estimate, so they always add up to it. The share is not clamped: `117%` means the last request
+exceeded the configured window, and the fix is to correct the model provider's `contextWindow`, not to
+read 100% as a hard ceiling.
+
+Before the provider has measured a chat, the ring and the card are a local estimate: the card's figures
+carry `~` and the ring is dimmed. The first completed round trip replaces them with the provider's exact
+count; a provider that never reports usage leaves the estimate in place. A chat with no request yet shows
+an empty ring and a card that says so.
 
 ## Compaction
 

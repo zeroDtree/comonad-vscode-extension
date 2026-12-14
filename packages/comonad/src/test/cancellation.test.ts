@@ -538,41 +538,86 @@ suite('Cancellation', () => {
 		assert.ok(!panel.includes('await state()'), 'no sender waits before posting a snapshot');
 	});
 
-	test('a finished model step repaints the status line without rebuilding the snapshot', () => {
+	test('a finished model step repaints the context card without rebuilding the snapshot', () => {
 		const root = join(__dirname, '..', '..');
 		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
-		const mark = guest.indexOf('function renderStatus()');
+		assert.ok(!guest.includes('function renderStatus'), 'the footer status line is gone');
+		assert.ok(!guest.includes("$('status')"), 'nothing writes a status element');
+		const notice = guest.slice(guest.indexOf('function renderChatNotice'), guest.indexOf('function renderContextRing'));
+		assert.match(notice, /state\.suspended/);
+		assert.match(notice, /localHost/);
+		assert.match(notice, /chat-notice/);
 		const render = guest.indexOf('function renderState()');
-		assert.ok(mark >= 0 && mark < render, 'renderStatus is defined before renderState');
-		const status = guest.slice(mark, render);
-		assert.match(status, /state\.suspended/);
-		assert.match(status, /\$\('status'\)\.textContent = detail/);
 		const renderBody = guest.slice(render, guest.indexOf('/** The pending or reviewed changes'));
-		assert.match(renderBody, /renderStatus\(\)/);
-		assert.ok(!renderBody.includes("$('status').textContent"), 'the snapshot paints through the helper');
+		assert.match(renderBody, /renderChatNotice\(\)/);
+		assert.match(renderBody, /renderContextRing\(\)/);
 		const handler = guest.slice(guest.indexOf("case 'status':"), guest.indexOf("case 'models':"));
 		assert.match(handler, /message\.sessionId === state\.sessionId/);
-		assert.match(handler, /state\.detail = typeof message\.detail === 'string'/);
-		assert.match(handler, /renderStatus\(\)/);
+		assert.match(handler, /state\.card = message\.card/);
+		assert.match(handler, /renderContextRing\(\)/);
+		assert.ok(!handler.includes('state.detail'), 'a status message no longer paints a separate line');
 		assert.ok(!handler.includes('renderState()'), 'a status message never rebuilds the snapshot');
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const listener = panel.slice(panel.indexOf("ctx.on('agent/usage'"), panel.indexOf("ctx.on('agent/subagent-start'"));
 		assert.match(listener, /type: 'status'/);
 		assert.match(listener, /sessionId: ref\.sessionId/);
-		assert.match(listener, /statusDetail\(measured, measured\.window/);
+		assert.match(listener, /card: contextCardOf\(/, 'the status message carries the context card');
 		assert.match(listener, /estimates\.delete\(ref\.sessionId\)/, 'a measurement retires the estimate');
 		assert.ok(!listener.includes('refreshState'), 'the update is not a full refresh');
 		assert.ok(!listener.includes('sessions.active'), 'the update does not read the chat back from disk');
 		const estimateListener = panel.slice(panel.indexOf("ctx.on('agent/estimate'"), panel.indexOf("ctx.on('agent/usage'"));
 		assert.match(estimateListener, /type: 'status'/);
 		assert.match(estimateListener, /sessionId: ref\.sessionId/);
-		assert.match(estimateListener, /estimated\.estimateTokens/);
-		assert.match(estimateListener, /statusDetail\([\s\S]*?true,/);
+		assert.match(estimateListener, /estimated\.context/);
+		assert.match(estimateListener, /card: contextCardOf\(/);
 		assert.ok(!estimateListener.includes('refreshState'), 'the estimate is a status update, not a snapshot');
 		assert.ok(!estimateListener.includes('sessions.active'), 'the estimate does not read the chat back from disk');
 		const snapshot = panel.slice(panel.indexOf('const state = '), panel.indexOf('suspended: Boolean'));
-		assert.match(snapshot, /estimates\.get\(session\.id\)/, 'a snapshot falls back to the last estimate');
+		assert.match(snapshot, /card: cardOf\(session, priced\)/, 'a snapshot carries the context card');
+		assert.ok(!snapshot.includes('detail: sessionDetail'), 'the snapshot has no separate status line');
+	});
+
+	test('the context ring opens a card built from the chat snapshot', () => {
+		const root = join(__dirname, '..', '..');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const ring = panel.indexOf('id="context-ring"');
+		assert.ok(ring > panel.indexOf('<div id="sendbar">'), 'the ring lives in the send bar');
+		assert.ok(ring < panel.indexOf('data-control="generate"'), 'the ring sits before Generate');
+		assert.match(panel, /id="context-card" class="context-card" role="dialog" aria-labelledby="context-card-title" hidden/);
+		assert.match(guest, /function renderContextRing\(\)/);
+		assert.match(guest, /function renderContextCard\(\)/);
+		assert.match(guest, /function openContextCard\(\)/);
+		assert.match(guest, /function closeContextCard\(focusRing = false\)/);
+		const card = guest.slice(guest.indexOf('function renderContextCard'), guest.indexOf('function openContextCard'));
+		assert.ok(!card.includes('innerHTML'), 'the card is built with DOM APIs only');
+		assert.match(card, /replaceChildren\(/, 'the card replaces its contents rather than assigning HTML');
+		const keydown = guest.slice(guest.indexOf("document.addEventListener('keydown'"), guest.indexOf("document.addEventListener('keydown'") + 4_000);
+		assert.ok(keydown.indexOf('contextCardOpen') < keydown.indexOf('closeToolMenus'), 'Escape closes the card before the menus and Stop');
+		const mousedown = guest.slice(guest.indexOf("document.addEventListener('mousedown'"), guest.indexOf("window.addEventListener('blur'"));
+		assert.match(mousedown, /#context-ring/);
+		assert.match(mousedown, /#context-card/);
+		assert.match(css, /#controls \.context-ring/);
+		assert.match(css, /\.context-card \{/);
+		assert.match(css, /prefers-reduced-motion[\s\S]*?\.context-ring-value/);
+	});
+
+	test('Inspect exposes scratch usage and the composer has no status line', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const settingsPanel = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const settings = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		assert.match(settingsPanel, /data-inspect="scratch"/);
+		assert.match(settingsPanel, /data-inspect-pane="scratch"/);
+		assert.match(settings, /function renderScratchUsage\(\)/);
+		assert.match(settings, /case 'scratchUsage':/);
+		assert.match(settings, /scratch-usage-total/);
+		assert.ok(!panel.includes('id="status"'), 'the old status line is gone');
+		assert.match(panel, /id="chat-notice"/, 'actionable notices keep a home');
+		assert.ok(!guest.includes('function renderStatus'), 'the guest no longer paints a status line');
 	});
 
 	test('the model list is fetched off the state path and posted on its own', () => {

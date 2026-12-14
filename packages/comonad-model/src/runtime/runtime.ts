@@ -10,6 +10,8 @@
 import { assertApiVersion } from '../api-version';
 import { ModelError } from '../errors';
 import { mergeWire, wireKeyFor, wireOf } from '../config/merge';
+import { factDivergence, mergeFacts } from '../config/facts';
+import { resolveThinking, thinkingLadder, type ResolvedThinking, type ThinkingView } from '../config/thinking';
 import { definitionIdOf } from '../config/schema';
 import { resolveProvider } from '../config/resolve';
 import type {
@@ -32,6 +34,7 @@ import type {
 	ModelInfo,
 	ProviderStreamEvent,
 	RuntimeStreamEvent,
+	ThinkingCapability,
 	UsageRecord,
 } from '../types';
 import { ModelCatalog } from './catalog';
@@ -89,6 +92,8 @@ export interface ResolvedCall {
 	provider: ResolvedProvider;
 	impl: ProtocolImpl;
 	model: string;
+	/** The model's declared thinking, when the catalog names one. */
+	thinking?: ThinkingCapability;
 }
 
 export interface CompleteRequest {
@@ -289,8 +294,19 @@ export class ModelRuntime {
 		this.catalog.invalidate(providerId);
 	}
 
-	/** The cached catalog's facts for one model, without a fetch. */
+	/**
+	 * What this build believes about one model, with the layers folded: an entry's explicit
+	 * override beats the endpoint's own catalog, which beats the vendor's curated table. Absent
+	 * fields say nothing — a gateway that mentions only `supported` does not erase a ladder.
+	 */
 	modelInfo(entry: ProviderEntry, model: string): ModelInfo | undefined {
+		const definition = this.definitions.get(definitionIdOf(entry));
+		const curated = definition?.modelCatalog?.find((row) => row.id === model);
+		return mergeFacts(model, curated, this.gatewayInfo(entry, model), entry.models?.[model]);
+	}
+
+	/** The endpoint's own row for one model, and only that: the signal that the catalog is warm. */
+	private gatewayInfo(entry: ProviderEntry, model: string): ModelInfo | undefined {
 		return this.catalog.peek(entry.id)?.find((row) => row.id === model);
 	}
 
@@ -312,16 +328,16 @@ export class ModelRuntime {
 		return { wireKey, protocolId: wire.protocol };
 	}
 
-	/** Resolves a model ref to a runnable call: provider, protocol impl, and concrete model id. */
+	/** Resolves a model ref to a runnable call, and refuses a model no wire can serve. */
 	async resolveCall(ref: ModelRef, ctx?: InvocationContext): Promise<ResolvedCall> {
 		const { entry, definition, model } = this.locate(ref);
 		let info = this.modelInfo(entry, model);
 		let wireKey = wireKeyFor(entry, definition, info);
 		// A gateway with several wires can only be routed from its catalog. Fetch it once when
 		// the cache is cold; a failed listing degrades to the definition's default wire, never
-		// to a blocked call. `wireKeyFor` already answers `defaultWire` for a model without
-		// facts, so "no info" — not "no wire" — is what marks the cache cold.
-		if (definition.routeFromCatalog && !entry.wire && !info && Object.keys(definition.wires).length > 1) {
+		// to a blocked call. Curated facts never count as a warm cache: they say nothing about
+		// which family *this* gateway serves.
+		if (definition.routeFromCatalog && !entry.wire && !this.gatewayInfo(entry, model) && Object.keys(definition.wires).length > 1) {
 			try {
 				await this.fetchCatalog(entry, definition, ctx ?? ephemeralContext());
 				info = this.modelInfo(entry, model);
@@ -343,12 +359,12 @@ export class ModelRuntime {
 		}
 		const call = await this.resolveOn(entry, definition, wireKey, this.deps.keys);
 		this.deps.log?.(`model call ${entry.id}:${model} wire=${wireKey} protocol=${call.provider.protocolId}`);
-		return { ...call, model };
+		return { ...call, model, ...(info?.thinking ? { thinking: info.thinking } : {}) };
 	}
 
 	/**
 	 * The merged wire and concrete model for a ref, without touching credentials. Sync: the
-	 * host's effort ceiling and context-window reads must not wait on a key lookup. An
+	 * host's thinking ladder and context-window reads must not wait on a key lookup. An
 	 * unroutable model previews on the default wire; `resolveCall` is what refuses it.
 	 */
 	previewCall(ref: ModelRef): {
@@ -358,15 +374,42 @@ export class ModelRuntime {
 		entry: ProviderEntry;
 		definition: ProviderDefinition;
 		protocol: ProtocolDefinition;
+		thinking?: ThinkingCapability;
 	} {
 		const { entry, definition, model } = this.locate(ref);
-		const wireKey = wireKeyFor(entry, definition, this.modelInfo(entry, model)) ?? definition.defaultWire;
+		const info = this.modelInfo(entry, model);
+		const wireKey = wireKeyFor(entry, definition, info) ?? definition.defaultWire;
 		const wire = wireOf(definition, wireKey);
 		const protocol = this.protocols.get(wire.protocol);
 		if (!protocol) {
 			throw new ModelError('invalid_request', `provider "${entry.id}" wire "${wireKey}" names unknown protocol "${wire.protocol}"`);
 		}
-		return { wire: mergeWire(protocol, definition, wire, wireKey, entry), wireKey, model, entry, definition, protocol };
+			const merged = mergeWire(protocol, definition, wire, wireKey, entry);
+	return {
+		wire: merged,
+		wireKey,
+		model,
+		entry,
+		definition,
+		protocol,
+		...(info?.thinking ? { thinking: info.thinking } : {}),
+	};;
+	}
+
+	/**
+	 * What a pick becomes for this model and wire: the trimmed level, whether to ask for a
+	 * summary, and what the pick was changed to. The host renders the trim; nothing else guesses.
+	 */
+	thinkingFor(ref: ModelRef, pick: string): ThinkingView {
+		const preview = this.previewCall(ref);
+		const encoding = preview.wire.thinking;
+		return {
+			...resolveThinking({ pick, model: preview.thinking, encoding }),
+			efforts: thinkingLadder(preview.thinking, encoding),
+			canDisable: encoding.canDisable && preview.thinking?.toggle !== false,
+			canDisplay: encoding.canDisplay && preview.thinking?.display !== false,
+			...(preview.thinking?.defaultEffort ? { defaultEffort: preview.thinking.defaultEffort } : {}),
+		};
 	}
 
 	/** One attempt. Failures throw; an aborted stream returns its partial with finish `aborted`. */
@@ -414,6 +457,11 @@ export class ModelRuntime {
 						messages: request.messages,
 						tools: request.tools,
 						options,
+						thinking: resolveThinking({
+							pick: typeof options.reasoningEffort === 'string' ? options.reasoningEffort : 'auto',
+							model: call.thinking,
+							encoding: call.provider.thinking,
+						}),
 						ctx: { ...request.ctx, signal: controller.signal },
 					},
 					emit,
@@ -470,7 +518,16 @@ export class ModelRuntime {
 	/** Fetches and caches the account-level catalog under the entry's own id. */
 	private async fetchCatalog(entry: ProviderEntry, definition: ProviderDefinition, ctx: InvocationContext): Promise<ModelInfo[]> {
 		const call = await this.resolveOn(entry, definition, definition.defaultWire, this.deps.keys);
-		return this.catalog.list(entry.id, call.provider, () => call.impl.listModels(ctx));
+		const rows = await this.catalog.list(entry.id, call.provider, () => call.impl.listModels(ctx));
+		// A curated table that has drifted from the endpoint is otherwise invisible. The endpoint
+		// wins either way; this line is the only place the disagreement can be seen.
+		for (const row of rows) {
+			const curated = definition.modelCatalog?.find((model) => model.id === row.id);
+			for (const line of factDivergence(row.id, curated, row)) {
+				this.deps.log?.(line);
+			}
+		}
+		return rows;
 	}
 
 	/** Resolves one entry on one wire, with a specific key source. */

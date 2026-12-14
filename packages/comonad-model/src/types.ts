@@ -55,6 +55,34 @@ export interface Pricing {
 	outPerM?: number;
 }
 
+/**
+ * Thinking depth, as the endpoint spells it. Words are the distribution's, not ours: the
+ * catalog declares `minimal` at the shallow end and `max` at the deep one, and an endpoint
+ * may name a rung we have never seen. `EFFORT_ORDER` is a ranking, never an allowlist.
+ */
+export type EffortLevel = string;
+
+/**
+ * What one model accepts, read from the catalog's `capabilities.reasoning`. Absent means the
+ * endpoint published nothing, which is not the same as "cannot think": a model without facts
+ * keeps the provider default.
+ */
+export interface ThinkingCapability {
+	supported: boolean;
+	/** The endpoint can turn thinking off entirely, or the ladder itself lists `none`. */
+	toggle?: boolean;
+	/** The ladder this model accepts, ascending, in the endpoint's own words. */
+	efforts?: readonly EffortLevel[];
+	/** The level the endpoint runs when the pick is `auto`. */
+	defaultEffort?: EffortLevel;
+	/** The endpoint can return a summary of its thinking. */
+	display?: boolean;
+	/** Which `thinking.type` values this model accepts. Absent = the wire's own default shape. */
+	modes?: { adaptive?: boolean; enabled?: boolean };
+	/** The endpoint's hard thinking-token cap, when it publishes one. */
+	budgetMax?: number;
+}
+
 /** What a provider knows about one model: catalog facts merged by model id. */
 export interface ModelInfo {
 	id: string;
@@ -70,13 +98,15 @@ export interface ModelInfo {
 	families?: string[];
 	/** The family the endpoint recommends when a model offers several. */
 	recommendedFamily?: string;
+	/** The thinking this model accepts, when the catalog names it. */
+	thinking?: ThinkingCapability;
 }
 
 /**
  * The thinking levels a chat can ask for. `auto` leaves the provider default alone; `none` turns
  * thinking off where the model allows it; `max` is the deepest level the endpoint offers.
  */
-export type ReasoningEffort = 'auto' | 'none' | 'low' | 'medium' | 'high' | 'max';
+export type ReasoningEffort = 'auto' | 'none' | EffortLevel;
 
 export interface JsonSchema {
 	type: 'object';
@@ -270,6 +300,13 @@ export interface Message {
 	 */
 	referenceSpans?: ReferenceSpan[];
 	reasoning?: string;
+	/**
+	 * The endpoint's encrypted copy of the thinking behind `reasoning`. Opaque, endpoint-private,
+	 * and replayed verbatim: an Anthropic turn that follows a tool result must carry the signed
+	 * thinking block back, or the model loses the reasoning it already paid for. Protocols that do
+	 * not sign their thinking ignore it.
+	 */
+	reasoningSignature?: string;
 	toolCalls?: ToolCall[];
 	toolCallId?: string;
 	/** When the message was recorded; the UI groups messages into turns with it. */

@@ -353,7 +353,7 @@ suite('model catalog', () => {
 			definition: { modelRules: { prefix: 'models/', skip: '^models/legacy' } },
 		});
 		const models = await runtime.listModels('fake', ctxOf());
-		assert.deepStrictEqual(models, [{ id: 'fake-small', label: 'fake-small', contextWindow: 99, pricing: undefined }]);
+		assert.deepStrictEqual(models, [{ id: 'fake-small', label: 'fake-small', contextWindow: 99 }]);
 	});
 
 	test('an endpoint label survives shaping, and configured facts win', async () => {

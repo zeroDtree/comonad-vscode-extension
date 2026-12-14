@@ -1,0 +1,18 @@
+{
+	"name": "gemini thought parts + text",
+	"meta": {
+		"protocol": "gemini",
+		"vendor": "google",
+		"status": 200,
+		"note": "A thinking model's parts: a `thought: true` part streams first and bills as output, then the answer. `includeThoughts` is what makes the endpoint send it at all."
+	},
+	"request": {
+		"model": "gemini-3.8-flash",
+		"messages": [{ "role": "user", "content": "read a.ts" }]
+	},
+	"sse": [
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Let me read the file first.\",\"thought\":true}],\"role\":\"model\"}}]}\n\n",
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Reading it now.\"}],\"role\":\"model\"}}]}\n\n",
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":6}}\n\n"
+	]
+}

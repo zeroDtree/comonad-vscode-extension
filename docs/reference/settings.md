@@ -38,7 +38,28 @@ JSON files hold the same names.
 | `model` | `auto` | `auto` prefers a key-ready local provider, then a key-ready remote provider; or a scoped ref: `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`. A bare `provider[:model]` means the remote host. With no providers, `auto` is not runnable |
 | `providers` | `{}` | Remote-host providers: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. `"wire"` pins one of the provider's API families (a custom gateway); otherwise the model catalog's family selects it — OpenCode Go routes `claude-*` through the Messages API. `"timeouts": { "connectMs", "idleMs", "progressMs" }` overrides the liveness clocks. OpenCode Go adds with its console origin `https://opencode.ai` and reads `OPENCODE_API_KEY`. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. Local providers use their own file below. See [Chat](/guide/chat) |
 | `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook, dangerReview}`, each a scoped ref or `auto`). A `local/...` route runs on the local host; absent uses the chat's own model |
-| `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), `low`, `medium`, `high` or `max`; the provider's `topEffort` caps it |
+| `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), or any rung the model's catalogue entry declares (`minimal`…`max`); a pick above the ladder is trimmed to the nearest rung and the composer shows the trim (`Max → High`) |
+| `contextWindow` | `0` | Override the model's input window; `0` uses the provider. The menu offers the declared window and the fixed sizes below it |
+
+> Changing this value (or a provider's `thinkingDisplay`) mid-conversation invalidates the
+> endpoint's prompt cache for the next request. A cache write is the price of a new depth.
+
+### Where a model's facts come from
+
+Window, output cap and thinking rungs are **not** copied into the client by hand when the endpoint
+publishes them. Three sources are folded **field by field**, highest first:
+
+1. `providers.<id>.models.<model>` — your own override on the entry.
+2. The endpoint's model listing — Anthropic's `/v1/models` returns the window, the output cap, the
+   effort rungs and the thinking types; Gemini's returns the two limits.
+3. The provider definition's built-in table — a curated fallback, used for what the listing does not
+   say (and for endpoints that list nothing).
+
+A field that is absent says nothing: an endpoint that mentions only "thinking is supported" does not
+erase the rungs a table spelled out. When the endpoint and the table disagree the endpoint wins, and
+the disagreement is written to the `Comonad` output channel rather than silently dropped. A model
+nobody described has no facts at all — the composer then shows the documented fallback window and the
+thinking rungs this build knows, never a number it invented.
 
 Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
 
@@ -58,7 +79,6 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan uses a regional base; override it in the entry |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | Model ids contain slashes and may contain `:` suffixes; public model list |
 | Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | Workspace-specific regional bases are also supported; thinking uses `enable_thinking` |
-| `contextWindow` | `0` | Override the model's input window; `0` uses the provider |
 
 ## Context compaction
 
@@ -93,6 +113,8 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | `approvalResponse` | `ask` | Approval response policy: `ask` sends the request to a surface and fails closed; `never` denies without asking |
 | `network` | `false` | Network access policy: network tools and network inside the shell sandbox; loopback stays available |
 | `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read` (Workspace read), `read-only` (Read only), `workspace-write` (Workspace write), `danger-full-access` (No sandbox) |
+| `scratchCleanup` | `on-open` | Sweep stale session scratch trees at startup (`on-open`) or only from `/clean` / the Settings button (`manual`) |
+| `scratchRetainDays` | `7` | Days a scratch tree may sit unused before a sweep removes it; `0` removes every stale tree |
 | `workingDirectory` | workspace root | Working directory for file and shell tools |
 | `planDirectory` | `.comonad/plans` | Workspace-relative folder for plan files |
 | `allowFullAccess` | `true` | Offer the Unrestricted preset |

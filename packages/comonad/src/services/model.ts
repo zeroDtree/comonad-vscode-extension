@@ -35,9 +35,11 @@ import {
 	type ModelInfo,
 	type ProtocolDefinition,
 	type ProviderEntry,
+	type ThinkingView,
+	type EffortLevel,
 	type UsageRecord,
 } from '@comonad/model';
-import { limitEffort, type EffortTop } from '../lib/effort';
+import { EFFORT_ORDER, resolveThinking } from '@comonad/model';
 import type { SettingsScope } from '../lib/settings-file';
 import type { ModelProfileWire } from '@comonad/protocol';
 import { LocalModelClient, type LocalModelState, type LocalModelStatus } from './local-model-client';
@@ -381,8 +383,8 @@ export class Model extends Service {
 		// the provider later re-arms the cheap probe instead of inheriting an old verdict.
 		const declared = typeof wire.options.thinkingOff === 'string' ? wire.options.thinkingOff : '';
 		const key = `${ref}|${declared}|${wire.baseURL}`;
-		// The retry never asks for less than the first attempt; the catalog only lowers the headroom.
-		const ceiling = this.modelInfo(routed.model)?.maxOutput ?? wire.models.get(model)?.maxOutput ?? call.thinkingMaxTokens;
+		// The retry never asks for less than the first attempt; the facts only lower the headroom.
+		const ceiling = this.modelInfo(routed.model)?.maxOutput ?? call.thinkingMaxTokens;
 		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
 		const attempt = (effort: string, maxTokens: number): Promise<string> =>
 			this.complete({
@@ -932,7 +934,7 @@ export class Model extends Service {
 		}
 	}
 
-	/** The merged facts (window, prices) behind a chat's model id. */
+	/** The merged facts (window, prices, thinking) behind a chat's model id. */
 	modelInfo(policyModel: string): ModelInfo | undefined {
 		const effective = this.effectiveModel(policyModel);
 		const ref = parseModelRef(effective);
@@ -940,9 +942,9 @@ export class Model extends Service {
 			return this.localProfiles[effective]?.info;
 		}
 		try {
-			const { wire, model, entry } = this.preview(effective);
-			// Live catalog facts (the endpoint's own limit/context) beat shipped ones.
-			return this.runtime.modelInfo(entry, model) ?? wire.models.get(model);
+			const { model, entry } = this.preview(effective);
+			// One merge, in the runtime: entry override > endpoint catalog > curated table.
+			return this.runtime.modelInfo(entry, model);
 		} catch {
 			return undefined;
 		}
@@ -992,22 +994,38 @@ export class Model extends Service {
 		}
 	}
 
-	/** The level the endpoint will actually run: the pick, capped at the instance's ceiling. */
-	effortFor(policyModel: string, effort: string): string {
+	/**
+	 * What a pick becomes for this model: the level actually sent, whether a summary was asked
+	 * for, and the ladder the menu may offer. One resolver, one answer — the menu, the pill and
+	 * the request all read from here.
+	 */
+	thinkingFor(policyModel: string, pick: string): ThinkingView {
 		const effective = this.effectiveModel(policyModel);
 		const ref = parseModelRef(effective);
 		if (ref.scope === 'local') {
-			const top = this.localProfiles[effective]?.effortTop as EffortTop | undefined;
-			return limitEffort(effort, top);
+			// A local profile carries the ladder its host declared; without one, the shared ranking.
+			const profile = this.localProfiles[effective];
+			const ladder = profile?.thinking?.efforts?.length ? [...profile.thinking.efforts] : [...EFFORT_ORDER];
+			const encoding = {
+				efforts: ladder,
+				canDisable: profile?.thinking?.canDisable ?? false,
+				canDisplay: profile?.thinking?.canDisplay ?? false,
+			};
+			return {
+				// A local host takes the pick as given; `toggle` keeps Off honest instead of clamping it.
+				...resolveThinking({ pick, model: { supported: true, efforts: ladder, toggle: true }, encoding }),
+				efforts: ladder,
+				canDisable: encoding.canDisable,
+				canDisplay: encoding.canDisplay,
+				...(profile?.thinking?.defaultEffort ? { defaultEffort: profile.thinking.defaultEffort } : {}),
+			};
 		}
-		let top: EffortTop | undefined;
 		try {
-			const value = this.preview(effective).wire.options.topEffort;
-			top = typeof value === 'string' ? (value as EffortTop) : undefined;
+			return this.runtime.thinkingFor(this.refFor(effective), pick);
 		} catch {
-			top = undefined;
+			// An unreachable provider has no ladder to offer; the pick still reads back as chosen.
+			return { mode: 'provider', display: false, efforts: [], canDisable: false, canDisplay: false };
 		}
-		return limitEffort(effort, top);
 	}
 
 	/** What one completion cost, or null when the model has no price — the UI shows "—". */
@@ -1025,11 +1043,11 @@ export class Model extends Service {
 			return `Local · ${choice?.label ?? profile?.model ?? ref.providerId ?? effective}`;
 		}
 		try {
-			const { wire, model, entry } = this.preview(effective);
+			const { model, entry } = this.preview(effective);
 			if (!model) {
 				return 'no model — add a provider';
 			}
-			return this.labels.get(formatModelId(entry.id, model)) ?? this.runtime.modelInfo(entry, model)?.label ?? wire.models.get(model)?.label ?? model;
+			return this.labels.get(formatModelId(entry.id, model)) ?? this.runtime.modelInfo(entry, model)?.label ?? model;
 		} catch {
 			const wanted = policyModel.trim();
 			if (!wanted || wanted === 'auto') {

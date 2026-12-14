@@ -55,6 +55,7 @@ import {
 } from '../lib/task-graph';
 import { workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
 import { countRaw, formatTokens } from '../lib/tokens';
+import { contextCardOf, type ContextCard, type ContextSnapshot, type ContextWindowSource } from '../lib/context-card';
 import { hasActiveWork } from '../lib/runs';
 import { ChatWebviewAssets, type ChatAssetSpec } from '../services/chat-assets';
 import { slashName } from '../services/commands';
@@ -133,27 +134,38 @@ function cacheDetail(usage: SessionUsage | undefined): string {
 }
 
 /**
- * The status line's segments. Pure, so `state()` never gains a suspension point. `estimated` marks the
- * context numbers as a local estimate rather than a provider measurement.
+ * The footer's session segments: tokens and cost, the cache readout and the turn. Pure. The context share
+ * is not among them; the context card shows it.
  */
-export function statusDetail(
-	session: Pick<Session, 'usage' | 'turnIndex' | 'lastInputTokens'> | undefined,
-	window: number,
-	estimated = false,
+export function sessionDetail(
+	session: Pick<Session, 'usage' | 'turnIndex'> | undefined,
 	/** False when the running model has no price: a zero cost shows `—`, never `$0.000`. */
 	priced = true,
 ): string {
 	const usage = session?.usage;
 	const total = usage ? usage.inputTokens + usage.outputTokens : 0;
-	const cost = usage && usage.cost > 0 ? `$${usage.cost.toFixed(3)}` : priced ? '$0.000' : '—';
+	const cost = usage && usage.cost > 0 ? '\u0024' + usage.cost.toFixed(3) : priced ? '\u0024' + '0.000' : '—';
 	return [
 		usage && usage.requests ? `${formatTokens(total)} tokens · ${cost}` : '',
 		cacheDetail(usage),
 		session ? `turn ${session.turnIndex}` : '',
-		contextUsage(session, window, estimated),
 	]
 		.filter(Boolean)
 		.join('  ·  ');
+}
+
+/**
+ * The status line's segments with the context share: the session's, then `context`. Pure, so `state()` never
+ * gains a suspension point. `estimated` marks the context numbers as a local estimate rather than a provider
+ * measurement. The Task Graph's root line still shows this whole string.
+ */
+export function statusDetail(
+	session: Pick<Session, 'usage' | 'turnIndex' | 'lastInputTokens'> | undefined,
+	window: number,
+	estimated = false,
+	priced = true,
+): string {
+	return [sessionDetail(session, priced), contextUsage(session, window, estimated)].filter(Boolean).join('  ·  ');
 }
 
 /** The built-in Markdown preview custom editor; `vscode.openWith` needs its view id. */
@@ -282,11 +294,28 @@ export function chatPanel(ctx: Context): void {
 	const childMetaCache = new Map<string, { meta: TaskGraphChildMeta; terminal: boolean }>();
 	let taskGraphTimer: NodeJS.Timeout | undefined;
 	/**
-	 * The latest provisional prompt size per chat, painted until a provider reports a real count. A
-	 * snapshot reads the chat back from disk, where a live first request's measurement has not landed,
-	 * so the fallback keeps a resync from erasing the `~` line.
+	 * The latest provisional breakdown per chat, shown until a provider reports a real count. A snapshot reads
+	 * the chat back from disk, where a live first request's measurement has not landed, so the fallback keeps
+	 * a resync from erasing the `~` card.
 	 */
-	const estimates = new Map<string, { estimateTokens: number; window: number }>();
+	const estimates = new Map<string, { window: number; windowSource: ContextWindowSource; context: ContextSnapshot }>();
+	/**
+	 * The context card a chat draws: its measurement once the provider has one, else the provisional estimate,
+	 * else an empty card for a chat that has not sent a request yet.
+	 */
+	const cardOf = (session: Session | undefined, priced: boolean): ContextCard | null => {
+		if (!session) {
+			return null;
+		}
+		const estimate = session.lastInputTokens ? undefined : estimates.get(session.id);
+		return contextCardOf({
+			measured: session.lastInputTokens,
+			snapshot: estimate ? estimate.context : session.lastContext,
+			window: estimate ? estimate.window : ctx.agent.windowFor(session),
+			windowSource: estimate ? estimate.windowSource : ctx.agent.windowSourceFor(session),
+			sessionDetail: sessionDetail(session, priced),
+		});
+	};
 
 	/**
 	 * Which chats the recent-chats list shows: the folder this window has open, or every workspace on
@@ -433,22 +462,14 @@ export function chatPanel(ctx: Context): void {
 		const activeRunning = sessionRunning(session?.id);
 		const all = ctx.sessions.list().filter(inHistory);
 		const effort = session?.reasoningEffort ?? config.reasoningEffort;
-		// Until the provider measures this chat, a snapshot has no context number of its own. Reuse the
-		// last estimate the agent handed us, still marked provisional, so a mid-request refresh or a
-		// resync does not drop the line.
-		const estimate = session && !session.lastInputTokens ? estimates.get(session.id) : undefined;
-		const measured =
-			session && estimate
-				? { usage: session.usage, turnIndex: session.turnIndex, lastInputTokens: estimate.estimateTokens }
-				: session;
+		// One resolver decides what this model can be asked for and what the pick becomes.
+		const thinking = ctx.model.thinkingFor(config.model, effort);
+		// Until the provider measures this chat, the card carries the last estimate the agent handed us, still
+		// marked provisional, so a mid-request refresh or a resync does not drop it.
+		const priced = pricedFor(ctx, session?.policy.model);
 		return {
 			type: 'state',
-			detail: statusDetail(
-				measured,
-				estimate ? estimate.window : session ? ctx.agent.windowFor(session) : 0,
-				estimate !== undefined,
-				pricedFor(ctx, session?.policy.model),
-			),
+			card: cardOf(session, priced),
 			suspended: Boolean(session?.cursor),
 			running: activeRunning,
 			runningSessionId: activeRunning ? session?.id ?? null : null,
@@ -466,7 +487,7 @@ export function chatPanel(ctx: Context): void {
 			reasoningEffort: effort,
 			// What the endpoint will actually run, when its ceiling is below the pick: the menu reads
 			// `Max → high` rather than claiming a level the provider does not have.
-			reasoningEffortResolved: ctx.model.effortFor(config.model, effort),
+			reasoningEffortResolved: thinking.mode === 'level' ? thinking.level : effort,
 			contextWindow: session?.contextWindow ?? config.contextWindow,
 			// The window this chat's requests are measured against, which is what the model menu's
 			// `Auto (…)` reads out.
@@ -1267,28 +1288,43 @@ export function chatPanel(ctx: Context): void {
 	// marked `~`, so the context share is visible during the first reply. Status-only, like the
 	// listener below; the first measurement replaces this line.
 	ctx.on('agent/estimate', (ref, estimated) => {
-		estimates.set(ref.sessionId, { estimateTokens: estimated.estimateTokens, window: estimated.window });
+		estimates.set(ref.sessionId, {
+			window: estimated.window,
+			windowSource: estimated.windowSource,
+			context: estimated.context,
+		});
+		const detail = sessionDetail(
+			{ usage: estimated.usage, turnIndex: estimated.turnIndex },
+			pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model),
+		);
 		post({
 			type: 'status',
 			sessionId: ref.sessionId,
-			detail: statusDetail(
-				{ usage: estimated.usage, turnIndex: estimated.turnIndex, lastInputTokens: estimated.estimateTokens },
-				estimated.window,
-				true,
-				pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model),
-			),
+			card: contextCardOf({
+				snapshot: estimated.context,
+				window: estimated.window,
+				windowSource: estimated.windowSource,
+				sessionDetail: detail,
+			}),
 		});
 	});
-	// A model step finished: update the status line alone. Deliberately not a state() snapshot —
+	// A model step finished: update the context card alone. Deliberately not a state() snapshot —
 	// that reads the chat back from disk, where a live turn's usage has not landed, and re-runs
 	// transcript/summary reconciliation. The guest applies it only to the chat it is showing.
 	ctx.on('agent/usage', (ref, measured) => {
-		// The provider's count is authoritative from now on; the provisional line is obsolete.
+		// The provider's count is authoritative from now on; the provisional card is obsolete.
 		estimates.delete(ref.sessionId);
+		const detail = sessionDetail(measured, pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model));
 		post({
 			type: 'status',
 			sessionId: ref.sessionId,
-			detail: statusDetail(measured, measured.window, false, pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model)),
+			card: contextCardOf({
+				measured: measured.lastInputTokens,
+				snapshot: measured.context,
+				window: measured.window,
+				windowSource: measured.windowSource,
+				sessionDetail: detail,
+			}),
 		});
 	});
 	// The card gains its "Open session" link as soon as the child exists, while the call still runs.
@@ -3552,6 +3588,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 			<div id="mention-head" class="mention-head" hidden></div>
 			<div id="mention-list"></div>
 		</div>
+		<div id="context-card" class="context-card" role="dialog" aria-labelledby="context-card-title" hidden></div>
 		<div id="controls">
 			<div class="pill" data-control="model">
 				<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="pill-label"></span><span class="chev">▾</span></button>
@@ -3567,6 +3604,12 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 			</div>
 			<!-- What belongs at the right edge of the box: the chips, the generation menu and Send. -->
 			<div id="sendbar">
+				<button id="context-ring" class="context-ring" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="context-card" data-tip="Show context usage" hidden>
+					<svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+						<circle class="context-ring-track" cx="9" cy="9" r="7" pathLength="100"></circle>
+						<circle class="context-ring-value" cx="9" cy="9" r="7" pathLength="100" stroke-dasharray="0 100"></circle>
+					</svg>
+				</button>
 				<div class="pill pill-caret" data-control="generate">
 					<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" data-tip="Generation type — Normal, Continue, Impersonate, Swipe, Regenerate, Quiet"><span class="pill-label">Generate</span><span class="chev">▾</span></button>
 					<div class="pill-menu" hidden></div>
@@ -3591,7 +3634,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		</div>
 		<span id="environment" hidden></span>
 	</div>
-	<div id="status"></div>
+	<div id="chat-notice" class="chat-notice" hidden></div>
 </footer>
 <div id="tip" hidden></div>
 ${assetScripts.map((src) => `<script nonce="${nonce}" src="${escapeAttribute(src)}"></script>`).join('\n')}

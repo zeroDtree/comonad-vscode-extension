@@ -18,7 +18,7 @@ export const anthropicProvider: ProviderDefinition = {
 			auth: { kind: 'header', name: 'x-api-key' },
 			headers: { 'anthropic-version': '2026-10-21' },
 			// The effort ladder runs low…max on this wire.
-			options: { topEffort: 'max', promptCaching: 'auto', promptCacheTtl: '5m' },
+			options: { promptCaching: 'auto', promptCacheTtl: '5m' },
 		},
 	},
 	defaultWire: 'messages',
@@ -28,21 +28,32 @@ export const anthropicProvider: ProviderDefinition = {
 			id: 'claude-opus-5-5',
 			contextWindow: 1_000_000,
 			pricing: { inPerM: 4, cachedInPerM: 0.2, cacheWritePerM: 5, outPerM: 20 },
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
 		},
 		{
 			id: 'claude-sonnet-5-5',
 			contextWindow: 1_000_000,
 			pricing: { inPerM: 2, cachedInPerM: 0.1, cacheWritePerM: 2.5, outPerM: 10 },
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
 		},
 		{
 			id: 'claude-haiku-5-5',
 			contextWindow: 1_000_000,
 			pricing: { inPerM: 0.1, cacheWritePerM: 0.125, outPerM: 0.5 },
+			// Haiku 5.5 runs at `medium` unless told otherwise, and its chain is summarized on request.
+			thinking: {
+				supported: true,
+				toggle: true,
+				efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+				defaultEffort: 'medium',
+				display: true,
+			},
 		},
 		{
 			id: 'claude-fable-5-2',
 			contextWindow: 1_000_000,
 			pricing: { inPerM: 8, cachedInPerM: 0.2, cacheWritePerM: 10, outPerM: 40 },
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
 		},
 	],
 };
