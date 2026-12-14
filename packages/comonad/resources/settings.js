@@ -106,7 +106,7 @@
 
 	/* ------------------------------------------------------------------ tabs */
 
-	/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin tree and scratch disk usage. */
+	/* The Inspect tab's own sub-tabs: the tool policy flow and the plugin dependency tree. */
 	function showInspect(name) {
 		if (!document.querySelector('.subtab[data-inspect="' + name + '"]')) {
 			name = 'flow';
@@ -122,15 +122,11 @@
 			pane.hidden = pane.dataset.inspectPane !== name;
 		}
 		scheduleFlow();
-		if (name === 'scratch') {
-			requestScratchUsage();
-		}
 	}
 
 	for (const button of document.querySelectorAll('.subtab[data-inspect]')) {
 		button.addEventListener('click', () => showInspect(button.dataset.inspect));
 	}
-	$('scratch-usage-refresh').addEventListener('click', () => requestScratchUsage());
 
 	function showTab(name) {
 		if (!document.querySelector('.tab[data-tab="' + name + '"]')) {
@@ -1489,92 +1485,6 @@
 
 	/* ------------------------------------------------------ plugin dependency table */
 
-	function requestScratchUsage() {
-		const total = $('scratch-usage-total');
-		if (total) {
-			total.textContent = 'Loading…';
-		}
-		post({ type: 'scratchUsage' });
-	}
-
-	function formatUsageBytes(bytes) {
-		if (!Number.isFinite(bytes) || bytes <= 0) {
-			return '0 B';
-		}
-		if (bytes < 1024) {
-			return Math.round(bytes) + ' B';
-		}
-		if (bytes < 1024 * 1024) {
-			return (bytes / 1024).toFixed(1) + ' KB';
-		}
-		if (bytes < 1024 * 1024 * 1024) {
-			return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-		}
-		if (bytes < 1024 * 1024 * 1024 * 1024) {
-			return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
-		}
-		return (bytes / (1024 * 1024 * 1024 * 1024)).toFixed(1) + ' TB';
-	}
-
-	/** The Inspect → Scratch pane: every tree, its size and whether it is live. */
-	function renderScratchUsage() {
-		const usage = state && state.scratchUsage;
-		const total = $('scratch-usage-total');
-		const table = $('scratch-usage');
-		const legacy = $('scratch-usage-legacy');
-		if (!usage) {
-			if (total) {
-				total.textContent = 'Loading…';
-			}
-			if (table) {
-				table.replaceChildren();
-			}
-			if (legacy) {
-				legacy.hidden = true;
-			}
-			return;
-		}
-		const trees = usage.trees || [];
-		const label = trees.length === 1 ? 'tree' : 'trees';
-		total.textContent = formatUsageBytes(usage.totalBytes) + ' across ' + trees.length + ' ' + label;
-		const head = document.createElement('tr');
-		for (const header of ['tree', 'size', 'modified', 'state']) {
-			const th = document.createElement('th');
-			th.textContent = header;
-			head.append(th);
-		}
-		table.replaceChildren(head);
-		if (!trees.length) {
-			const row = document.createElement('tr');
-			const empty = document.createElement('td');
-			empty.colSpan = 4;
-			empty.textContent = 'No scratch trees.';
-			row.append(empty);
-			table.append(row);
-		}
-		for (const tree of trees) {
-			const row = document.createElement('tr');
-			const name = document.createElement('td');
-			name.textContent = tree.name;
-			name.className = 'mono';
-			const size = document.createElement('td');
-			size.textContent = formatUsageBytes(tree.bytes);
-			const modified = document.createElement('td');
-			modified.textContent = new Date(tree.modifiedAt).toLocaleString();
-			const status = document.createElement('td');
-			status.textContent = tree.inUse ? 'in use' : tree.test ? 'test' : 'stale';
-			row.append(name, size, modified, status);
-			table.append(row);
-		}
-		if (usage.legacy) {
-			legacy.hidden = false;
-			legacy.textContent = 'Legacy workspace temp: ' + formatUsageBytes(usage.legacy.bytes) + ' at ' + usage.legacy.path;
-		} else {
-			legacy.hidden = true;
-		}
-	}
-
-	/** What each plugin provides, what it needs and who needs it: the whole wiring, readable as a list. */
 	function renderPluginDeps() {
 		const rows = (state.plugins && state.plugins.dependencies) || [];
 		const node = $('pg-deps');
@@ -2559,14 +2469,7 @@
 				renderPlugins();
 				break;
 			case 'inspect':
-				if (activeInspect === 'plugins') {
-					renderPluginDeps();
-				} else if (activeInspect === 'scratch') {
-					renderScratchUsage();
-					if (!state.scratchUsage) {
-						requestScratchUsage();
-					}
-				}
+				renderPluginDeps();
 				break;
 			default:
 				break;
@@ -2621,14 +2524,6 @@
 			case 'dirs':
 				dirs = message;
 				renderDirs();
-				break;
-			case 'scratchUsage':
-				if (state) {
-					state.scratchUsage = message.usage;
-					if (activeTab === 'inspect' && activeInspect === 'scratch') {
-						renderScratchUsage();
-					}
-				}
 				break;
 			case 'ok':
 				status(message.message);

@@ -708,9 +708,6 @@ export function settingsPanel(ctx: Context): void {
 					// No `ok`: the state push after the write redraws the live controls.
 					await apply((message.config ?? {}) as Record<string, unknown>, panelScope(message.scope));
 					break;
-				case 'scratchUsage':
-					void panel.webview.postMessage({ type: 'scratchUsage', usage: ctx.scratch.usage() });
-					break;
 				case 'cleanScratch': {
 					const result = ctx.scratch.clean();
 					const trees = `${result.removed} scratch tree${result.removed === 1 ? '' : 's'}`;
@@ -1521,7 +1518,7 @@ ${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent c
 ${tabButton('mcp', 'MCP', 'MCP — servers and their status', TAB_ICONS.mcp)}
 ${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
 ${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
-${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and scratch usage', TAB_ICONS.inspect)}
+${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow and plugin dependencies', TAB_ICONS.inspect)}
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
     </nav>
     <div id="side-foot">
@@ -1932,7 +1929,6 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <nav id="inspect-tabs" role="tablist" aria-label="Inspect">
       <button class="subtab" type="button" role="tab" data-inspect="flow" title="Tool Policy Flow — how one tool call is gated">Tool Policy Flow (TPF)</button>
       <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired: what each plugin provides, and what needs it">Plugins</button>
-      <button class="subtab" type="button" role="tab" data-inspect="scratch" title="Scratch — disk used by session and test temporary trees">Scratch</button>
     </nav>
 
     <div data-inspect-pane="flow">
@@ -1960,21 +1956,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       </div>
     </div>
 
-    <div data-inspect-pane="scratch" hidden>
-      <div class="group">
-        <div class="field">
-          <label>Scratch usage</label>
-          <p class="hint">Every session and test scratch tree under the short temp base. The total excludes the legacy workspace temp; that directory is shown separately when it still exists.</p>
-          <div class="row">
-            <button class="secondary" id="scratch-usage-refresh" type="button">Refresh</button>
-            <span id="scratch-usage-total" class="hint">Loading…</span>
-          </div>
-          <table id="scratch-usage"></table>
-          <p id="scratch-usage-legacy" class="hint" hidden></p>
-        </div>
-      </div>
-    </div>
-  </section>
+    </section>
 
   <section data-pane="mcp" hidden>
     <h1 class="page-title">MCP</h1>

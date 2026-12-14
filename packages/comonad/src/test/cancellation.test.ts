@@ -604,17 +604,10 @@ suite('Cancellation', () => {
 		assert.match(css, /prefers-reduced-motion[\s\S]*?\.context-ring-value/);
 	});
 
-	test('Inspect exposes scratch usage and the composer has no status line', () => {
+	test('the composer has no status line but keeps actionable notices', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		const settingsPanel = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
-		const settings = readFileSync(join(root, 'resources', 'settings.js'), 'utf8');
 		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
-		assert.match(settingsPanel, /data-inspect="scratch"/);
-		assert.match(settingsPanel, /data-inspect-pane="scratch"/);
-		assert.match(settings, /function renderScratchUsage\(\)/);
-		assert.match(settings, /case 'scratchUsage':/);
-		assert.match(settings, /scratch-usage-total/);
 		assert.ok(!panel.includes('id="status"'), 'the old status line is gone');
 		assert.match(panel, /id="chat-notice"/, 'actionable notices keep a home');
 		assert.ok(!guest.includes('function renderStatus'), 'the guest no longer paints a status line');

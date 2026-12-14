@@ -2,11 +2,9 @@
 import { Service, type Context } from 'cordis';
 import {
 	cleanupWorkspaceTemp,
-	scratchUsage,
 	sweepScratch,
 	type ScratchSweepOptions,
 	type ScratchSweepResult,
-	type ScratchUsage,
 } from '../lib/scratch';
 
 declare module 'cordis' {
@@ -34,11 +32,6 @@ export class Scratch extends Service {
 		const config = this.ctx.settings.get();
 		cleanupWorkspaceTemp(this.ctx.host.workspace());
 		return sweepScratch({ retainDays: config.scratchRetainDays, ...options });
-	}
-
-	/** The disk used by every scratch tree, including the legacy workspace temp; on-demand only. */
-	usage(): ScratchUsage {
-		return scratchUsage({ workspace: this.ctx.host.workspace() });
 	}
 
 	private onOpen(): void {

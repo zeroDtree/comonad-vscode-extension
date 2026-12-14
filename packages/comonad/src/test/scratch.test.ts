@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
-import { mkdirSync, mkdtempSync, utimesSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { suite, test } from 'node:test';
 import type { SandboxOptions } from '../lib/sandbox';
 import { buildSbpl, sandboxEnv } from '../lib/sandbox';
-import { cleanupWorkspaceTemp, scratchUsage, sweepScratch } from '../lib/scratch';
-import { formatBytes } from '../lib/skills';
+import { cleanupWorkspaceTemp, sweepScratch } from '../lib/scratch';
 import { createTestKernel } from './harness';
 
 function options(scratch: string): SandboxOptions {
@@ -96,60 +95,6 @@ suite('Scratch temp directories', () => {
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}
-	});
-
-	test('scratchUsage totals session and test trees but excludes local model data', () => {
-		const base = mkdtempSync(join(tmpdir(), 'comonad-scratch-usage-'));
-		try {
-			const session = join(base, 'comonad-aaaaaa');
-			const testRoot = join(base, 'comonad-test-bbbbbb');
-			const local = join(base, 'comonad-local-cccccc');
-			const unrelated = join(base, 'other-dddddd');
-			for (const path of [session, testRoot, local, unrelated]) {
-				mkdirSync(path);
-			}
-			writeFileSync(join(session, 'a.bin'), Buffer.alloc(1_000));
-			writeFileSync(join(testRoot, 'b.bin'), Buffer.alloc(2_000));
-			writeFileSync(join(local, 'c.bin'), Buffer.alloc(4_000));
-			writeFileSync(join(unrelated, 'd.bin'), Buffer.alloc(8_000));
-
-			const usage = scratchUsage({ base });
-			assert.strictEqual(usage.totalBytes, 3_000);
-			const byName = new Map(usage.trees.map((tree) => [tree.name, tree]));
-			assert.deepStrictEqual(
-				[byName.get('comonad-aaaaaa')?.bytes, byName.get('comonad-aaaaaa')?.test],
-				[1_000, false],
-			);
-			assert.deepStrictEqual(
-				[byName.get('comonad-test-bbbbbb')?.bytes, byName.get('comonad-test-bbbbbb')?.test],
-				[2_000, true],
-			);
-			assert.ok(!byName.has('comonad-local-cccccc'));
-			assert.ok(!byName.has('other-dddddd'));
-		} finally {
-			rmSync(base, { recursive: true, force: true });
-		}
-	});
-
-	test('scratchUsage reports the legacy workspace temp separately', () => {
-		const workspace = mkdtempSync(join(tmpdir(), 'comonad-workspace-usage-'));
-		try {
-			const temp = join(workspace, '.comonad', 'tmp');
-			mkdirSync(temp, { recursive: true });
-			writeFileSync(join(temp, 'legacy.bin'), Buffer.alloc(512));
-			const usage = scratchUsage({ workspace, base: join(workspace, 'empty-base') });
-			assert.deepStrictEqual(usage.trees, []);
-			assert.strictEqual(usage.totalBytes, 0);
-			assert.strictEqual(usage.legacy?.bytes, 512);
-			assert.strictEqual(formatBytes(usage.legacy!.bytes), '512 B');
-		} finally {
-			rmSync(workspace, { recursive: true, force: true });
-		}
-	});
-
-	test('formatBytes grows to GB for scratch totals', () => {
-		assert.strictEqual(formatBytes(8 * 1024 * 1024 * 1024), '8.0 GB');
-		assert.strictEqual(formatBytes(1024 * 1024 * 1024 * 1024), '1.0 TB');
 	});
 
 	test('the legacy workspace temp is removed without touching its siblings', () => {

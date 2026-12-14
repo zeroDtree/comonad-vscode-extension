@@ -146,9 +146,7 @@ means the host has no `sandbox-exec`/`bwrap`.)
   `PYTHONPYCACHEPREFIX` into its short private tree, exposed as `$COMONAD_SCRATCH`; the rest of the
   workspace stays read-only. Linux keeps bwrap's private `/tmp` for both cases; no temporary directory
   is written into the workspace.
-- **Inspect → Scratch** shows the total disk used by every session and test scratch tree, and the
-  legacy `<workspace>/.comonad/tmp` separately when it still exists. `/clean` and the Settings button
-  remove the legacy directory and the trees past the retain window.
+
 - A nested Comonad cannot apply a second seatbelt. It asks the extension host's capability broker;
   the broker can only narrow the outer capability, and a request wider than the outer sandbox is
   refused with `BrokerCapabilityDenied`.

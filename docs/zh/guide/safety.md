@@ -133,8 +133,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
   shell 还会把 `TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和 `PYTHONPYCACHEPREFIX` 指向其短私有树，
   通过 `$COMONAD_SCRATCH` 暴露；工作区其余部分保持只读。Linux 两者都使用 bwrap 的私有 `/tmp`，不会
   往工作区写临时目录。
-- **Inspect → Scratch** 显示所有会话与测试 scratch 树的总占用；旧 `<workspace>/.comonad/tmp` 仍存在时
-  单独列出。`/clean` 与设置按钮会删除旧目录以及超过保留期的树。
+
 - 嵌套的 Comonad 不能自己再套一层 seatbelt；它通过 extension host 的 capability broker 请求，
   broker 只能收紧外层权限，超出外层沙箱的请求会以 `BrokerCapabilityDenied` 拒绝。
 - `.env` 读写都被拒绝；文件工具永远不能写 `.git`。
