@@ -1777,7 +1777,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       </div>
       <div class="field">
         <label>Clean now</label>
-        <p class="hint">Removes the old workspace temp and every scratch tree past the retain window.</p>
+        <p class="hint">Removes every scratch tree past the retain window.</p>
         <button id="scratch-clean" class="control" type="button">Clean now</button>
       </div>
       <div class="field">

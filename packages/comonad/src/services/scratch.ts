@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
-import {
-	cleanupWorkspaceTemp,
-	sweepScratch,
-	type ScratchSweepOptions,
-	type ScratchSweepResult,
-} from '../lib/scratch';
+import { sweepScratch, type ScratchSweepOptions, type ScratchSweepResult } from '../lib/scratch';
 
 declare module 'cordis' {
 	interface Context {
@@ -27,10 +22,9 @@ export class Scratch extends Service {
 		queueMicrotask(() => this.onOpen());
 	}
 
-	/** Remove the legacy workspace temp and stale scratch trees; called by an explicit clean. */
+	/** Remove stale scratch trees; called by an explicit clean. */
 	clean(options: Pick<ScratchSweepOptions, 'all' | 'dryRun'> = {}): ScratchSweepResult {
 		const config = this.ctx.settings.get();
-		cleanupWorkspaceTemp(this.ctx.host.workspace());
 		return sweepScratch({ retainDays: config.scratchRetainDays, ...options });
 	}
 

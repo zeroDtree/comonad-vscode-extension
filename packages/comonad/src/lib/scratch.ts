@@ -265,28 +265,3 @@ export function sweepScratch(options: ScratchSweepOptions): ScratchSweepResult {
 	}
 	return result;
 }
-
-/** Removes the legacy `<workspace>/.comonad/tmp` tree. Used only by an explicit clean. */
-export function cleanupWorkspaceTemp(workspace: string): boolean {
-	const root = workspace.trim() ? realPathFor(workspace) : '';
-	if (!root) {
-		return false;
-	}
-	const target = join(root, '.comonad', 'tmp');
-	try {
-		const stat = lstatSync(target);
-		if (stat.isSymbolicLink() || !stat.isDirectory()) {
-			return false;
-		}
-		if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-			return false;
-		}
-		if (!isInsideReal(root, target)) {
-			return false;
-		}
-		rmSync(target, { recursive: true, force: true });
-		return true;
-	} catch {
-		return false;
-	}
-}

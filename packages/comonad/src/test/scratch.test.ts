@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { suite, test } from 'node:test';
 import type { SandboxOptions } from '../lib/sandbox';
 import { buildSbpl, sandboxEnv } from '../lib/sandbox';
-import { cleanupWorkspaceTemp, sweepScratch } from '../lib/scratch';
+import { sweepScratch } from '../lib/scratch';
 import { createTestKernel } from './harness';
 
 function options(scratch: string): SandboxOptions {
@@ -94,21 +94,6 @@ suite('Scratch temp directories', () => {
 			assert.ok(!existsSync(one) && !existsSync(two));
 		} finally {
 			rmSync(base, { recursive: true, force: true });
-		}
-	});
-
-	test('the legacy workspace temp is removed without touching its siblings', () => {
-		const workspace = mkdtempSync(join(tmpdir(), 'comonad-workspace-'));
-		try {
-			const temp = join(workspace, '.comonad', 'tmp');
-			const plans = join(workspace, '.comonad', 'plans');
-			mkdirSync(temp, { recursive: true });
-			mkdirSync(plans, { recursive: true });
-			cleanupWorkspaceTemp(workspace);
-			assert.ok(!existsSync(temp));
-			assert.ok(existsSync(plans), 'plans survive');
-		} finally {
-			rmSync(workspace, { recursive: true, force: true });
 		}
 	});
 
