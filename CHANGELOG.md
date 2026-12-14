@@ -10,6 +10,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- fix(chat): the context-window menu reads the model's catalog window again (`modelWindow`), and DeepSeek declares its five-rung thinking ladder instead of inheriting the protocol's six-rung default with `minimal`.
 - feat(sandbox): workspace-write shells now use the session scratch's `tmp` instead of the project's `.comonad/tmp`. macOS points `TMPDIR` there; Linux keeps bwrap's private `/tmp`; the old workspace temp path is no longer created. Existing `<workspace>/.comonad/tmp` directories are not cleaned automatically; remove them by hand. Scratch cleanup is configurable (`scratchCleanup`, `scratchRetainDays`) and exposed through `/clean` and a Settings button.
 - feat(chat): the composer's permanent status line is gone; its session totals live in the Context usage card. Approval waits and local-model disconnects remain as a conditional notice.
 - feat(chat): the composer's context share is a ring beside Generate. It fills with the share of the window the last request used and opens a **Context usage** card that breaks the request into the prompt blocks (Identity, Tools, Instructions, Memory, Skills, Orchestration), Runtime snapshots, Tool definitions, MCP tools and Conversation. The total stays the provider's measurement; the rows split it by the local estimate so they add up to it. The card keeps the session totals, and a chat with no request shows an empty ring.

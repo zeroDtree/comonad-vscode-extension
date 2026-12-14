@@ -5584,7 +5584,7 @@ suite('Cordis kernel', () => {
 			'promptSpansOf(',
 			'welcome-workspace',
 			'<code>@</code> to reference context',
-			"label: 'Max'",
+			'label: effortLabel(id)',
 			'reasoningEffortResolved',
 		]) {
 			assert.ok(js.includes(needle), needle);

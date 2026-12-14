@@ -26,11 +26,13 @@ export const deepseekProvider: ProviderDefinition = {
 			id: 'deepseek-flash',
 			contextWindow: 1_048_576,
 			pricing: { inPerM: 0.3, cachedInPerM: 0.006, outPerM: 1.2 },
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
 		},
 		{
 			id: 'deepseek-v4-pro',
 			contextWindow: 1_048_576,
 			pricing: { inPerM: 1.32, cachedInPerM: 0.044, outPerM: 3.96 },
+			thinking: { supported: true, toggle: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], display: true },
 		},
 	],
 };

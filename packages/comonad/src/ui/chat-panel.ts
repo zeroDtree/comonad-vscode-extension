@@ -492,6 +492,8 @@ export function chatPanel(ctx: Context): void {
 			// The window this chat's requests are measured against, which is what the model menu's
 			// `Auto (…)` reads out.
 			windowTokens: session ? ctx.agent.windowFor(session) : 0,
+			// The catalog window, before any per-chat override: the context ladder is bounded by it.
+			modelWindow: ctx.model.modelInfo(session?.policy.model ?? config.model)?.contextWindow ?? 0,
 			modes: splitChoices(MODE_LABELS),
 			approvals: splitChoices(APPROVAL_LABELS),
 			sandboxes: splitChoices(SANDBOX_LABELS),
