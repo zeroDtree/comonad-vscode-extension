@@ -4,6 +4,11 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.9.0] — 2026-12-17
+
+- refactor: update settings and chat panel UI for improved accessibility and layout
+- feat: implement auto-collapse for settled turns' processes and tool calls
+
 ## [0.8.0] — 2026-12-14
 
 - feat(chat): update context-window menu to read model's catalog window and enhance thinking ladder declaration
