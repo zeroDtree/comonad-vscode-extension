@@ -3,6 +3,12 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- **A settled turn can fold its process away.** `autoCollapseProcess` (Settings → UI, off by
+  default) hides every Thought line and ordinary tool card of a finished turn behind a **Show
+  process** toggle; each turn also carries **Hide process** in its footer. The answer, plan cards,
+  compaction notes and approval/question cards stay visible. This is a view-only preference: the
+  transcript, `Turn.steps` and the persisted session format are unchanged, and a live turn never
+  folds before its final answer settles.
 - **Messages can be deleted from a chosen turn to the newest.** `Sessions.deleteFrom()` resolves the
   UI turn to its `promptAt` boundary, refuses while `cursor`, `agent.isRunning()` or active graph work
   exists, then cuts the transcript and cleans the metadata the cut invalidates: marks at or after it,

@@ -35,6 +35,9 @@ export const DEFAULT_PROMPT_FOLD_LINES = 10;
 export const MIN_PROMPT_FOLD_LINES = 3;
 export const MAX_PROMPT_FOLD_LINES = 40;
 
+/** Whether a settled turn starts with its thoughts and tool calls hidden. */
+export const DEFAULT_AUTO_COLLAPSE_PROCESS = false;
+
 /** The root agent is unlimited unless the user sets a budget; a child gets a focused default. */
 export const DEFAULT_ROOT_BUDGET: BudgetLimits = { turns: 0, tools: 0, tokens: 0, milliseconds: 0 };
 export const DEFAULT_SUBAGENT_BUDGET: BudgetLimits = { turns: 24, tools: 100, tokens: 0, milliseconds: 0 };
@@ -613,6 +616,8 @@ export interface Config {
 	displayForm: ContextForm;
 	/** How a tool call is drawn when it first appears: preview, header only, or open. */
 	toolCard: ToolCardMode;
+	/** Hide every thought and tool call of a settled turn behind a Show process control. */
+	autoCollapseProcess: boolean;
 	/** Lines a folded prompt keeps, and the row budget that decides what folds. */
 	promptFoldLines: number;
 	reasoningEffort: ReasoningEffort;
@@ -677,6 +682,7 @@ export const CONFIG_KEYS = [
 	'contextForm',
 	'displayForm',
 	'toolCard',
+	'autoCollapseProcess',
 	'promptFoldLines',
 	'reasoningEffort',
 	'contextWindow',
@@ -699,6 +705,7 @@ export const AGENT_KEYS = [
 	'approvalResponse',
 	'displayForm',
 	'toolCard',
+	'autoCollapseProcess',
 	'promptFoldLines',
 	'contextForm',
 	'compactionHeadroom',
@@ -818,6 +825,10 @@ export function normalizeAgentPatch(
 			typeof value === 'string' && (TOOL_CARD_MODES as readonly string[]).includes(value)
 				? (value as ToolCardMode)
 				: current.toolCard;
+	}
+	if (has('autoCollapseProcess')) {
+		const value = patch.autoCollapseProcess;
+		next.autoCollapseProcess = typeof value === 'boolean' ? value : current.autoCollapseProcess;
 	}
 	if (has('promptFoldLines')) {
 		const value = Number(patch.promptFoldLines);
@@ -1014,6 +1025,7 @@ export class Settings extends Service {
 			contextForm: oneOf('contextForm', CONTEXT_FORMS, 'rendered'),
 			displayForm: oneOf('displayForm', CONTEXT_FORMS, 'rendered'),
 			toolCard: oneOf('toolCard', TOOL_CARD_MODES, 'collapsed'),
+			autoCollapseProcess: flag('autoCollapseProcess', DEFAULT_AUTO_COLLAPSE_PROCESS),
 			promptFoldLines: range('promptFoldLines', DEFAULT_PROMPT_FOLD_LINES, MIN_PROMPT_FOLD_LINES, MAX_PROMPT_FOLD_LINES),
 			reasoningEffort: asReasoningEffort(raw.reasoningEffort),
 			contextWindow: count('contextWindow', 0, 0),

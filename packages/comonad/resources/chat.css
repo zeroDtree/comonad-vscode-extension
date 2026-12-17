@@ -2369,6 +2369,13 @@ details.thinking summary::before {
 
 /* ------------------------------------------------------------------ turns */
 
+/* A settled turn can fold its whole process away: only the answer and the system cards remain.
+   Plan cards and compaction notes are output, not process, so they stay visible. */
+.turn.process-hidden .steps > details.thinking,
+.turn.process-hidden .steps > .tool-card:not(.plan-card):not(.compaction-card) {
+	display: none;
+}
+
 /* A turn is one prompt plus the ordered steps the agent took for it, closed by a dated footer. */
 .turn + .turn {
 	margin-top: 6px;
@@ -2449,7 +2456,9 @@ details.thinking summary::before {
 .foot {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 8px;
+	row-gap: 2px;
 	margin-top: 4px;
 }
 

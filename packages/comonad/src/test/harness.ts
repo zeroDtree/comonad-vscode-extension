@@ -18,7 +18,7 @@ import { defaultWriteScope, type SettingsScope } from '../lib/settings-file';
 import { hostStorage, type Host } from '../services/host';
 import { tokenizersPlugin } from '../services/tokenizers';
 import { logPlugin } from '../services/log';
-import { settingsPlugin, DEFAULT_PROMPT_FOLD_LINES } from '../services/settings';
+import { settingsPlugin, DEFAULT_AUTO_COLLAPSE_PROCESS, DEFAULT_PROMPT_FOLD_LINES } from '../services/settings';
 import { auditPlugin } from '../services/audit';
 import { decisionsPlugin } from '../services/decisions';
 import { sessionsPlugin } from '../services/sessions';
@@ -256,6 +256,7 @@ export async function createTestKernel(
 		contextForm: 'rendered',
 		displayForm: 'rendered',
 		toolCard: 'collapsed',
+		autoCollapseProcess: DEFAULT_AUTO_COLLAPSE_PROCESS,
 		promptFoldLines: DEFAULT_PROMPT_FOLD_LINES,
 		reasoningEffort: 'auto',
 		contextWindow: 0,

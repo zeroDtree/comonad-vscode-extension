@@ -119,6 +119,7 @@ import type { FakeModelCall } from './harness';
 import { makeCtx } from '../lib/invocation';
 import {
 	AGENT_KEYS,
+	DEFAULT_AUTO_COLLAPSE_PROCESS,
 	DEFAULT_CONTEXT_WINDOW,
 	DEFAULT_PROMPT_FOLD_LINES,
 	DEFAULT_SUBAGENT_GRANTS,
@@ -1149,6 +1150,7 @@ suite('Comonad domain', () => {
 			approvalResponse: 'ask' as const,
 			displayForm: 'rendered' as const,
 			toolCard: 'collapsed' as const,
+			autoCollapseProcess: DEFAULT_AUTO_COLLAPSE_PROCESS,
 			promptFoldLines: DEFAULT_PROMPT_FOLD_LINES,
 			contextForm: 'rendered' as const,
 			compactionHeadroom: 20_000,
@@ -1176,6 +1178,11 @@ suite('Comonad domain', () => {
 		assert.deepStrictEqual(normalizeAgentPatch({ commandTimeoutOverride: false }, current), { commandTimeoutOverride: false });
 		assert.deepStrictEqual(normalizeAgentPatch({ toolCard: 'open' }, current), { toolCard: 'open' });
 		assert.deepStrictEqual(normalizeAgentPatch({ toolCard: 'nonsense' }, current), { toolCard: 'collapsed' });
+		assert.deepStrictEqual(normalizeAgentPatch({ autoCollapseProcess: true }, current), { autoCollapseProcess: true });
+		assert.deepStrictEqual(normalizeAgentPatch({ autoCollapseProcess: false }, current), { autoCollapseProcess: false });
+		assert.deepStrictEqual(normalizeAgentPatch({ autoCollapseProcess: 'nonsense' }, current), {
+			autoCollapseProcess: DEFAULT_AUTO_COLLAPSE_PROCESS,
+		});
 		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 4 }, current), { promptFoldLines: 4 });
 		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: '12' }, current), { promptFoldLines: 12 });
 		assert.deepStrictEqual(normalizeAgentPatch({ promptFoldLines: 0 }, current), { promptFoldLines: 3 });
@@ -1234,6 +1241,7 @@ suite('Comonad domain', () => {
 				'approvalResponse',
 				'displayForm',
 				'toolCard',
+				'autoCollapseProcess',
 				'promptFoldLines',
 				'contextForm',
 				'compactionHeadroom',
@@ -2962,6 +2970,21 @@ suite('Comonad domain', () => {
 		assert.match(panel, /How many lines a long prompt keeps before it folds/, 'the hint explains the number');
 		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
 		assert.match(guest, /put\(\$\('prompt-fold-lines'\), String\(config\.promptFoldLines\)\)/, 'the guest renders it');
+	});
+
+	test('the UI tab carries the process auto-collapse switch', () => {
+		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		assert.match(
+			panel,
+			/id="auto-collapse-process"[^>]*data-key="autoCollapseProcess"/,
+			'the switch is a live UI-tab control',
+		);
+		assert.match(panel, /autoCollapseProcess: config\.autoCollapseProcess/, 'its state is pushed with the rest of the config');
+		assert.match(panel, /When a reply finishes, hide its thought blocks and tool cards/, 'the hint explains the default');
+		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
+		assert.match(guest, /checked\('auto-collapse-process', config\.autoCollapseProcess\)/, 'the guest renders it');
+		const chat = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		assert.match(chat, /autoCollapseProcess: config\.autoCollapseProcess/, 'the chat snapshot carries the setting');
 	});
 
 	test('the UI tab carries the .comonad review exclusion switch', () => {
@@ -5295,6 +5318,19 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('the process auto-collapse defaults off and only believes booleans', async () => {
+		const kernel = await createTestKernel();
+		try {
+			assert.strictEqual(kernel.ctx.settings.get().autoCollapseProcess, DEFAULT_AUTO_COLLAPSE_PROCESS);
+			await kernel.ctx.settings.update('autoCollapseProcess', true);
+			assert.strictEqual(kernel.ctx.settings.get().autoCollapseProcess, true);
+			await kernel.ctx.settings.update('autoCollapseProcess', 'nonsense');
+			assert.strictEqual(kernel.ctx.settings.get().autoCollapseProcess, false);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('the folded prompt height defaults to ten lines and reads back clamped', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -5633,6 +5669,38 @@ suite('Cordis kernel', () => {
 		assert.ok(!css.includes('.welcome-lead'), 'the welcome lead style is gone with the sentence');
 		const editor = css.slice(css.indexOf('.composer-input .cm-editor {'), css.indexOf('.composer-input .cm-editor.cm-focused'));
 		assert.match(editor, /max-height: 200px/, 'a long prompt caps and scrolls at 200px');
+	});
+
+	test('a settled turn can fold its process away without its answer', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		for (const needle of [
+			'const processChoice = new Map()',
+			'function turnHasProcess(',
+			'function turnHasAnswer(',
+			'function processHidden(',
+			'function processActionVisible(',
+			'function applyProcessState(',
+			'function toggleProcess(',
+			'processChoice.clear()',
+			'shownAutoCollapse',
+			"state.autoCollapseProcess",
+			"'Hide process'",
+			"'Show process'",
+		]) {
+			assert.ok(js.includes(needle), needle);
+		}
+		const foot = js.slice(js.indexOf('function renderFoot('), js.indexOf('/** The reply column'));
+		assert.match(foot, /if \(processActionVisible\(turn, busy\)\)/, 'the toggle waits for a settled turn');
+		assert.match(foot, /actionRow\(actions\)/, 'the toggle rides the turn action row');
+		assert.match(foot, /applyProcessState\(turn\)/, 'the class and the action paint together');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		assert.ok(css.includes('.turn.process-hidden .steps > details.thinking'), 'thought rows fold away');
+		assert.ok(
+			css.includes('.turn.process-hidden .steps > .tool-card:not(.plan-card):not(.compaction-card)'),
+			'ordinary tool cards fold away, while plan and compaction cards stay',
+		);
+		assert.ok(!/\.turn\.process-hidden[^{]*\.step-text/.test(css), 'prose is never hidden by the process fold');
 	});
 
 	test('the provider-first model wiring reaches every surface', () => {

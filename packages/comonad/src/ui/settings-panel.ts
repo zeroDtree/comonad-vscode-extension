@@ -415,6 +415,7 @@ export function settingsPanel(ctx: Context): void {
 				backgroundNotifications: config.backgroundNotifications,
 				displayForm: config.displayForm,
 				toolCard: config.toolCard,
+				autoCollapseProcess: config.autoCollapseProcess,
 				promptFoldLines: config.promptFoldLines,
 				contextForm: config.contextForm,
 				compactionHeadroom: config.compactionHeadroom,
@@ -1803,6 +1804,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="toolCard">Tool cards</label>
         <p class="hint">How a tool call starts out: folded to the header alone (the default), folded with a preview of its output, or open with the command and output.</p>
         <select id="toolCard" class="control" data-key="toolCard"></select>
+      </div>
+      <div class="field">
+        <label for="auto-collapse-process">Auto-collapse thinking &amp; tool calls</label>
+        <p class="hint">When a reply finishes, hide its thought blocks and tool cards behind a <strong>Show process</strong> action in the turn footer.</p>
+        <label class="check"><input type="checkbox" id="auto-collapse-process" data-key="autoCollapseProcess" /></label>
       </div>
       <div class="field">
         <label for="prompt-fold-lines">Long prompt height</label>

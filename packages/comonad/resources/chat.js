@@ -1161,6 +1161,8 @@
 
 	/** Long prompts fold by default; this remembers the ones the reader opened, across redraws. */
 	const promptOpen = new Set();
+	/** Per-turn process visibility; absent lets `autoCollapseProcess` decide. Keyed like promptOpen. */
+	const processChoice = new Map();
 	/** The notice cards the reader opened, keyed like a folded prompt so a redraw keeps them. */
 	const noticeOpen = new Set();
 	/** Ids for the fold bodies: a redraw of the same card must not repeat an `aria-controls`. */
@@ -1469,6 +1471,70 @@
 	function turnAnswer(turn) {
 		const steps = (turn.steps || []).filter((step) => step.kind === 'text' && (step.text || '').trim());
 		return steps.length ? steps[steps.length - 1].text : '';
+	}
+
+	/** A turn's process is its thoughts and ordinary tool calls; plan cards are output, not process. */
+	function turnHasProcess(turn) {
+		return (turn.steps || []).some((step) => step.kind === 'thought' || (step.kind === 'tool' && !step.plan));
+	}
+
+	/** A turn with prose has an answer to keep visible when its process folds away. */
+	function turnHasAnswer(turn) {
+		return (turn.steps || []).some((step) => step.kind === 'text' && (step.text || '').trim());
+	}
+
+	function autoCollapseProcess() {
+		return Boolean(state && state.autoCollapseProcess);
+	}
+
+	/**
+	 * Whether this turn's process is hidden. An explicit per-turn choice wins; otherwise the setting
+	 * decides. A running turn never folds: the answer it is still writing must stay attached to it.
+	 */
+	function processHidden(turn) {
+		if (currentView() !== 'rendered' || !turnHasProcess(turn) || !turnHasAnswer(turn)) {
+			return false;
+		}
+		if ((live && live.turn === turn) || (turn.live && !turn.endedAt)) {
+			return false;
+		}
+		const choice = processChoice.get(promptStateKey(turn));
+		return choice === undefined ? autoCollapseProcess() : choice;
+	}
+
+	/** The process toggle belongs to settled, rendered turns that have both a process and an answer. */
+	function processActionVisible(turn, busy) {
+		return Boolean(
+			!busy &&
+				currentView() === 'rendered' &&
+				turnHasProcess(turn) &&
+				turnHasAnswer(turn) &&
+				(!turn.live || turn.endedAt),
+		);
+	}
+
+	/** Paints the turn class and the footer action from the same decision, so they cannot disagree. */
+	function applyProcessState(turn) {
+		if (!turn || !turn._root) {
+			return;
+		}
+		const canFold = processActionVisible(turn, Boolean(live && live.turn === turn));
+		const hidden = canFold && processHidden(turn);
+		turn._root.classList.toggle('process-hidden', hidden);
+		const button = turn._foot && turn._foot.querySelector('[data-act="process"]');
+		if (!button) {
+			return;
+		}
+		const tip = hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls';
+		button.textContent = hidden ? 'Show process' : 'Hide process';
+		button.setAttribute('aria-expanded', String(!hidden));
+		button.setAttribute('aria-label', tip);
+		button.dataset.tip = tip;
+	}
+
+	function toggleProcess(turn) {
+		processChoice.set(promptStateKey(turn), !processHidden(turn));
+		applyProcessState(turn);
 	}
 
 	function turnRaw(turn) {
@@ -3347,23 +3413,32 @@
 			);
 			foot.appendChild(nav);
 		}
-		foot.appendChild(
-			actionRow([
-				{ key: 'copy', icon: 'copy', tip: 'Copy reply', run: (button) => copyAction(button, turnAnswer(turn) || turnRaw(turn)) },
-				{
-					key: 'fork',
-					icon: 'fork',
-					tip: 'Fork chat from here — this turn and everything before it, as a new chat',
-					run: () => vscode.postMessage({ type: 'fork', turn: turn.index }),
-				},
-				{
-					key: 'again',
-					icon: 'again',
-					tip: 'Regenerate — run the last prompt again',
-					run: () => vscode.postMessage({ type: 'regenerate', turn: turn.index }),
-				},
-			]),
-		);
+		const actions = [
+			{ key: 'copy', icon: 'copy', tip: 'Copy reply', run: (button) => copyAction(button, turnAnswer(turn) || turnRaw(turn)) },
+			{
+				key: 'fork',
+				icon: 'fork',
+				tip: 'Fork chat from here — this turn and everything before it, as a new chat',
+				run: () => vscode.postMessage({ type: 'fork', turn: turn.index }),
+			},
+			{
+				key: 'again',
+				icon: 'again',
+				tip: 'Regenerate — run the last prompt again',
+				run: () => vscode.postMessage({ type: 'regenerate', turn: turn.index }),
+			},
+		];
+		if (processActionVisible(turn, busy)) {
+			const hidden = processHidden(turn);
+			actions.unshift({
+				key: 'process',
+				label: hidden ? 'Show process' : 'Hide process',
+				tip: hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls',
+				run: () => toggleProcess(turn),
+			});
+		}
+		foot.appendChild(actionRow(actions));
+		applyProcessState(turn);
 	}
 
 	/** The reply column: the step list and the dated footer, shared by a bubble and a notice card. */
@@ -4551,12 +4626,14 @@
 				// expansion. A regenerate/swipe below keeps its key because the text is the same.
 				promptOpen.delete(promptStateKey(removed));
 				noticeOpen.delete(promptStateKey(removed));
+				processChoice.delete(promptStateKey(removed));
 				removed._root?.remove();
 			}
 			turns = turns.filter((turn) => turn.index < from);
 		}
 		const replacing = turns.find((turn) => turn.index === message.replaces);
 		if (replacing) {
+			processChoice.delete(promptStateKey(replacing));
 			turns = turns.filter((turn) => turn !== replacing);
 			replacing._root?.remove();
 		}
@@ -5607,6 +5684,8 @@
 	let shownView = '';
 	// The tool card mode the transcript was drawn with; changing it also redraws every turn.
 	let shownToolCard = '';
+	// The process default the transcript was drawn with; a new value re-folds settled turns.
+	let shownAutoCollapse = null;
 	// The prompt fold height the transcript was drawn with; a new setting re-decides what folds.
 	let shownFoldLines = 0;
 	let chatsAll = false;
@@ -5954,15 +6033,17 @@
 		fillPill(approvalPill, state.approvals, state.approval, 'Tool approval policy — what happens to a call no rule matched');
 		fillPill(sandboxPill, state.sandboxes, state.sandboxMode, 'Sandbox mode — how far reads and writes may reach');
 		fillGenerations();
-		// Switching the display form, the tool card mode or the prompt fold height redraws what is on
+		// Switching the display form, the tool card mode or the process default redraws what is on
 		// screen — never during a turn, where the transcript is being written to. A mode change also
 		// drops per-card toggles so every card follows the new default.
 		const cardMode = toolCardMode();
 		const foldLines = promptFoldLines();
+		const autoCollapse = autoCollapseProcess();
 		const viewChanged = shownView && shownView !== currentView();
 		const cardsChanged = shownToolCard && shownToolCard !== cardMode;
+		const autoChanged = shownAutoCollapse !== null && shownAutoCollapse !== autoCollapse;
 		const foldChanged = shownFoldLines > 0 && shownFoldLines !== foldLines;
-		if ((viewChanged || cardsChanged || foldChanged) && !running && !live) {
+		if ((viewChanged || cardsChanged || autoChanged || foldChanged) && !running && !live) {
 			if (cardsChanged) {
 				for (const turn of turns) {
 					for (const step of turn.steps || []) {
@@ -5970,11 +6051,15 @@
 					}
 				}
 			}
+			if (autoChanged) {
+				processChoice.clear();
+			}
 			renderTurns(turns, state && state.sessionId, summaryInfo, pageInfo, false);
 		}
 		shownView = currentView();
 		if (!running && !live) {
 			shownToolCard = cardMode;
+			shownAutoCollapse = autoCollapse;
 			shownFoldLines = foldLines;
 		}
 		// The model list arrives on its own `models` message; the state only names the current pick.

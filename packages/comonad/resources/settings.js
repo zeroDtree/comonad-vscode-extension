@@ -836,6 +836,7 @@
 				node.checked = Boolean(value);
 			}
 		};
+		checked('auto-collapse-process', config.autoCollapseProcess);
 		checked('network', config.network);
 		put($('wd'), config.workingDirectory);
 		put($('timeout'), String(config.commandTimeout));
