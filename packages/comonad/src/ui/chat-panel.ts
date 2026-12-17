@@ -3561,18 +3561,6 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		<button id="todos-new" type="button" class="ghost" data-tip="Start a new todo list">New list</button>
 		<div id="todos-list"></div>
 	</div>
-	<div id="changes-panel" hidden>
-		<div id="changes-head">
-			<button id="changes-toggle" type="button" class="ghost" data-tip="Collapse the changed files" aria-expanded="true">▾</button>
-			<span id="changes-title"></span>
-			<span id="changes-actions">
-				<button id="changes-undo" type="button" class="ghost">Undo</button>
-				<button id="changes-keep" type="button" class="ghost">Keep</button>
-				<button id="changes-review" type="button" class="primary">Review</button>
-			</span>
-		</div>
-		<div id="changes-list"></div>
-	</div>
 	<div id="delete-bar" hidden role="region" aria-label="Delete messages" aria-describedby="delete-hint">
 		<span id="delete-hint" aria-live="polite"></span>
 		<span id="delete-count" aria-live="polite"></span>
@@ -3581,7 +3569,20 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 			<button id="delete-confirm" type="button" class="primary" disabled>Delete…</button>
 		</span>
 	</div>
-	<div id="editor">
+	<div id="composer-shell">
+		<div id="changes-panel" hidden>
+			<div id="changes-head">
+				<button id="changes-toggle" type="button" class="ghost" data-tip="Collapse the changed files" aria-expanded="true">▾</button>
+				<span id="changes-title"></span>
+				<span id="changes-actions">
+					<button id="changes-undo" type="button" class="ghost">Undo</button>
+					<button id="changes-keep" type="button" class="ghost">Keep</button>
+					<button id="changes-review" type="button" class="primary">Review</button>
+				</span>
+			</div>
+			<div id="changes-list"></div>
+		</div>
+		<div id="editor">
 		<div id="composer-pastes" class="composer-pastes" hidden></div>
 		<div id="composer-images" class="composer-images" hidden></div>
 		<!-- The editor is the composer bundle's mount: it draws CodeMirror inside this div, so a pick
@@ -3621,6 +3622,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 				<button id="send" class="primary" data-tip="Send — Enter">Send</button>
 			</div>
 		</div>
+	</div>
 	</div>
 	<div id="pills">
 		<div class="pill" data-control="mode">

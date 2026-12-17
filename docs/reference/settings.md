@@ -94,7 +94,7 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | `displayForm` | `rendered` | `rendered`, `token` or `raw` for the whole transcript |
 | `contextForm` | `rendered` | What a chat sends back to the model |
 | `toolCard` | `collapsed` | Tool card starts as `collapsed`, `preview` or `open` |
-| `autoCollapseProcess` | `false` | Hide a settled turn's thinking and tool calls behind a **Show process** control |
+| `autoCollapseProcess` | `false` | Hide a settled turn's thinking and tool calls behind a **› Process** anchor above the answer |
 | `promptFoldLines` | `10` | Lines a long prompt keeps before it folds; **Show more** opens the rest. 3–40 |
 | `chatWindow` | `false` | Open the chat in its own floating window |
 

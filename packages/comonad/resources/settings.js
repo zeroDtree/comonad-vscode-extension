@@ -25,10 +25,39 @@
 	};
 
 	const status = (text, isError) => {
-		const node = $('status');
+		const node = $('save-status');
+		if (!node) {
+			return;
+		}
 		node.textContent = text || '';
-		node.className = isError ? 'error' : '';
+		node.hidden = !text;
+		node.title = text || '';
+		node.dataset.tip = text || '';
+		node.classList.toggle('error', Boolean(isError));
 	};
+	/** Explicit-save editors whose content differs from the last state the host pushed. */
+	const dirtyEditors = new Set();
+	const SAVE_BUTTONS = { providers: 'providers-save', mcp: 'mcp-save', routes: 'routes-save' };
+	let pendingSave = '';
+	let promptDirty = false;
+	const editorDirty = (key) => dirtyEditors.has(key);
+	const editorSaveButton = (key) => $(SAVE_BUTTONS[key] || '');
+	function markDirty(key, dirty = true) {
+		if (dirty) {
+			dirtyEditors.add(key);
+		} else {
+			dirtyEditors.delete(key);
+		}
+		const button = editorSaveButton(key);
+		if (button) {
+			button.disabled = !dirty;
+			button.classList.toggle('is-dirty', dirty);
+		}
+		if (dirty) {
+			status('Unsaved changes — save or discard them before leaving this page.', false);
+		}
+	}
+	const hasDirtyEditors = () => dirtyEditors.size > 0 || promptDirty;
 	// The scope selector names where a write lands.
 	const SCOPE_HINTS = {
 		user: 'Changes apply globally and become the default for every workspace.',
@@ -70,6 +99,10 @@
 		if (validate && !scopeAvailable(scope)) {
 			scope = 'user';
 		}
+		if (scope !== activeScope && hasDirtyEditors()) {
+			status('Unsaved changes — save or discard them before switching scope.', true);
+			return;
+		}
 		activeScope = scope;
 		store.set({ settingsScope: scope });
 		const unavailable = scopeInfo.folderOpen
@@ -80,24 +113,40 @@
 			const on = name === scope;
 			const available = scopeAvailable(name);
 			button.classList.toggle('is-on', on);
-			button.setAttribute('aria-selected', String(on));
+			button.setAttribute('aria-checked', String(on));
 			button.disabled = !available;
-			button.title = available ? SCOPE_TITLES[name] : unavailable;
+			const tip = available ? SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name] : unavailable;
+			button.title = tip;
+			button.dataset.tip = tip;
 		}
 		const path = $('scope-path');
 		const file = scopeFile(scope);
-		path.textContent = file || 'Open a folder to use workspace settings';
 		path.title = file ? 'Open ' + file + ' in the editor' : '';
+		path.dataset.tip = path.title;
 		path.disabled = !file;
-		$('scope-hint').textContent = scopeAvailable(scope) ? SCOPE_HINTS[scope] : unavailable;
+		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'Open the settings file');
 		// The Models JSON editor edits this scope's raw overrides, not the effective map.
 		if (state) {
 			renderModels();
 		}
 	}
 
-	for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
+	const scopeButtons = [...document.querySelectorAll('#scope-tabs .scope-tab')];
+	for (const [index, button] of scopeButtons.entries()) {
 		button.addEventListener('click', () => showScope(button.dataset.scope, true));
+		button.addEventListener('keydown', (event) => {
+			let next = index;
+			if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+				next = (index + 1) % scopeButtons.length;
+			} else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+				next = (index - 1 + scopeButtons.length) % scopeButtons.length;
+			} else {
+				return;
+			}
+			event.preventDefault();
+			scopeButtons[next].focus();
+			scopeButtons[next].click();
+		});
 	}
 	$('scope-path').addEventListener('click', () => {
 		post({ type: 'openConfig', scope: activeScope });
@@ -132,6 +181,10 @@
 		if (!document.querySelector('.tab[data-tab="' + name + '"]')) {
 			name = 'agent';
 		}
+		if (name !== activeTab && hasDirtyEditors()) {
+			status('Unsaved changes — save or discard them before leaving this page.', true);
+			return;
+		}
 		// A row's sheet belongs to the Prompts tab; leaving the tab puts it away.
 		closePromptDialog();
 		activeTab = name;
@@ -140,8 +193,12 @@
 			const on = tab.dataset.tab === name;
 			tab.classList.toggle('is-on', on);
 			tab.setAttribute('aria-selected', String(on));
+			tab.tabIndex = on ? 0 : -1;
 		}
 		for (const pane of document.querySelectorAll('section[data-pane]')) {
+			pane.setAttribute('role', 'tabpanel');
+			pane.id = 'pane-' + pane.dataset.pane;
+			pane.setAttribute('aria-labelledby', 'tab-' + pane.dataset.pane);
 			pane.hidden = pane.dataset.pane !== name;
 		}
 		if (name === 'inspect') {
@@ -160,13 +217,38 @@
 		// Only the tab on screen is drawn — the pushes that landed while it was hidden are cached, and
 		// this is where the cache is spent.
 		renderActive();
-		// The sidebar search travels from page to page: the new page's rows answer to it too.
+		decorateFields();
+		// A query keeps its results view across tab clicks; clearing it is handled by the tab listener.
 		applySearch();
 		scheduleFlow();
 	}
 
-	for (const tab of document.querySelectorAll('.tab')) {
-		tab.addEventListener('click', () => showTab(tab.dataset.tab));
+	const tabButtons = [...document.querySelectorAll('.tab')];
+	for (const tab of tabButtons) {
+		tab.addEventListener('click', () => {
+			if (search) {
+				search.value = '';
+			}
+			showTab(tab.dataset.tab);
+		});
+		tab.addEventListener('keydown', (event) => {
+			const current = tabButtons.indexOf(tab);
+			let next = current;
+			if (event.key === 'ArrowDown') {
+				next = (current + 1) % tabButtons.length;
+			} else if (event.key === 'ArrowUp') {
+				next = (current - 1 + tabButtons.length) % tabButtons.length;
+			} else if (event.key === 'Home') {
+				next = 0;
+			} else if (event.key === 'End') {
+				next = tabButtons.length - 1;
+			} else {
+				return;
+			}
+			event.preventDefault();
+			tabButtons[next].focus();
+			tabButtons[next].click();
+		});
 	}
 
 	/* ------------------------------------------------------------------ sidebar width */
@@ -269,31 +351,207 @@
 
 	/* ------------------------------------------------------------------ search */
 
-	// The sidebar search, Cursor's: it filters the settings rows of the page on screen, and the query
-	// travels from page to page. A row is its title and its description, which is what is in the DOM.
+	// The sidebar search is a real settings search: it indexes every pane, then swaps the page for a
+	// grouped result list. A blank query restores the remembered tab.
 	const search = $('search');
+	const searchResults = $('search-results');
+	const searchResultsList = $('search-results-list');
+	let searchIndex = [];
+
+	const plainText = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+	function tabLabelOf(pane) {
+		const tab = document.querySelector('.tab[data-tab="' + pane + '"]');
+		const label = tab && tab.querySelector('.tab-label');
+		return label ? plainText(label.textContent) : pane;
+	}
+
+	function fieldLabelOf(field) {
+		const label = field.querySelector(':scope > label');
+		return label ? plainText(label.textContent) : '';
+	}
+
+	function groupTitleOf(field) {
+		const group = field.closest('.group');
+		const title = group && group.previousElementSibling;
+		return title && title.classList.contains('group-title') ? plainText(title.textContent) : '';
+	}
+
+	/** The DOM is the source of truth: re-read it after each render so dynamic rows are searchable. */
+	function buildSearchIndex() {
+		searchIndex = [];
+		for (const pane of document.querySelectorAll('section[data-pane]')) {
+			const paneName = pane.dataset.pane || '';
+			const tab = tabLabelOf(paneName);
+			for (const field of pane.querySelectorAll('.field')) {
+				const label = fieldLabelOf(field);
+				if (!label) {
+					continue;
+				}
+				searchIndex.push({
+					pane: paneName,
+					tab,
+					group: groupTitleOf(field),
+					label,
+					element: field,
+					text: plainText(field.textContent).toLowerCase(),
+				});
+			}
+			// Agent grant cards are repeated settings rows, not `.field` blocks.
+			for (const card of pane.querySelectorAll('#subagent-rows .subagent-card')) {
+				const name = card.querySelector('.subagent-name');
+				const label = name ? plainText(name.textContent) : '';
+				if (!label) {
+					continue;
+				}
+				searchIndex.push({
+					pane: paneName,
+					tab,
+					group: 'Agents',
+					label,
+					element: card,
+					text: plainText(card.textContent).toLowerCase(),
+				});
+			}
+		}
+	}
+
+	function setPanesVisible(name) {
+		for (const pane of document.querySelectorAll('section[data-pane]')) {
+			pane.hidden = pane.dataset.pane !== name;
+		}
+	}
+
+	function searchResultButton(item) {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'search-result';
+		const title = document.createElement('span');
+		title.className = 'search-result-title';
+		title.textContent = item.label;
+		const meta = document.createElement('span');
+		meta.className = 'search-result-meta';
+		meta.textContent = [item.tab, item.group].filter(Boolean).join(' · ');
+		button.append(title, meta);
+		const hint = item.element.querySelector(':scope > .hint');
+		if (hint && hint.textContent.trim()) {
+			const line = document.createElement('span');
+			line.className = 'search-result-hint';
+			line.textContent = plainText(hint.textContent);
+			button.append(line);
+		}
+		button.addEventListener('click', () => openSearchResult(item));
+		return button;
+	}
+
+	function renderSearchResults(query) {
+		buildSearchIndex();
+		searchResultsList.innerHTML = '';
+		const matches = searchIndex.filter((item) => item.text.includes(query));
+		if (!matches.length) {
+			const empty = document.createElement('p');
+			empty.className = 'hint search-empty';
+			empty.textContent = 'No settings match.';
+			searchResultsList.append(empty);
+			return;
+		}
+		let groupKey = '';
+		for (const item of matches) {
+			const nextKey = item.tab + '\u0000' + item.group;
+			if (nextKey !== groupKey) {
+				groupKey = nextKey;
+				const heading = document.createElement('h2');
+				heading.className = 'group-title search-result-group';
+				heading.textContent = [item.tab, item.group].filter(Boolean).join(' · ');
+				searchResultsList.append(heading);
+			}
+			searchResultsList.append(searchResultButton(item));
+		}
+	}
+
+	function openSearchResult(item) {
+		if (search) {
+			search.value = '';
+		}
+		searchResults.hidden = true;
+		showTab(item.pane);
+		requestAnimationFrame(() => {
+			const target =
+				item.element.isConnected
+					? item.element
+					: [...document.querySelectorAll('#subagent-rows .subagent-card')].find(
+							(card) => plainText(card.querySelector('.subagent-name')?.textContent) === item.label,
+						) || item.element;
+			target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+			target.classList.add('is-search-hit');
+			setTimeout(() => target.classList.remove('is-search-hit'), 1600);
+			const control = target.querySelector('input, select, textarea, button');
+			if (control) {
+				control.focus({ preventScroll: true });
+			}
+		});
+	}
+
 	function applySearch() {
-		if (!search) {
+		if (!search || !searchResults || !searchResultsList) {
 			return;
 		}
 		const query = search.value.trim().toLowerCase();
-		for (const field of document.querySelectorAll('section[data-pane]:not([hidden]) .field')) {
-			field.hidden = Boolean(query) && !field.textContent.toLowerCase().includes(query);
+		if (!query) {
+			searchResults.hidden = true;
+			setPanesVisible(activeTab);
+			buildSearchIndex();
+			return;
 		}
-		// A group with nothing left in it goes too, and so does the title above it, so the page reads as
-		// the hits and nothing else.
-		for (const group of document.querySelectorAll('section[data-pane]:not([hidden]) .group')) {
-			group.hidden = Boolean(query) && ![...group.querySelectorAll('.field')].some((field) => !field.hidden);
+		searchResults.hidden = false;
+		for (const pane of document.querySelectorAll('section[data-pane]')) {
+			pane.hidden = true;
 		}
-		for (const title of document.querySelectorAll('section[data-pane]:not([hidden]) .group-title')) {
-			const group = title.nextElementSibling;
-			title.hidden = Boolean(query) && (!group || group.hidden);
-		}
-		// The Subagents tab is a list of agent cards, not a stack of `.field` rows.
-		for (const card of document.querySelectorAll('section[data-pane="subagents"] #subagent-rows .subagent-card')) {
-			card.hidden = Boolean(query) && !card.textContent.toLowerCase().includes(query);
+		renderSearchResults(query);
+	}
+
+	/**
+	 * The form's visual template: classify direct short controls for the two-column row, and connect
+	 * each visible hint with its control for assistive technology. Textareas stay vertical.
+	 */
+	let fieldSeq = 0;
+	function decorateFields() {
+		for (const field of document.querySelectorAll('#content .field')) {
+			if (!field.closest('.budget-grid')) {
+				const rows = [...field.querySelectorAll(':scope > .row')];
+				const structural = Boolean(
+					field.querySelector(
+						':scope > #pr-wrap, :scope > .provider-list, :scope > .table-scroll, :scope > table, :scope > .plugin-config, :scope > dl, :scope > .diagram',
+					),
+				);
+				const actionOnlyRow = rows.find(
+					(row) => row.querySelector('button') && !row.querySelector('input, select, textarea'),
+				);
+				const directControl = field.querySelector(
+					':scope > select.control, :scope > input.control, :scope > label.check, :scope > button',
+				);
+				const stack =
+					Boolean(field.querySelector(':scope > textarea.control')) ||
+					structural ||
+					rows.some((row) => row.querySelector('input, select, textarea'));
+				field.classList.toggle('field--stack', stack);
+				field.classList.toggle('field--row', !stack && Boolean(directControl || actionOnlyRow));
+				field.classList.toggle('field--actions', Boolean(actionOnlyRow));
+			}
+			const hint = field.querySelector(':scope > .hint');
+			if (hint) {
+				if (!hint.id) {
+					hint.id = 'field-hint-' + ++fieldSeq;
+				}
+				for (const control of field.querySelectorAll('input, select, textarea')) {
+					if (!control.getAttribute('aria-describedby')) {
+						control.setAttribute('aria-describedby', hint.id);
+					}
+				}
+			}
 		}
 	}
+
 	if (search) {
 		search.addEventListener('input', () => {
 			applySearch();
@@ -743,6 +1001,9 @@
 
 	/** The routing pair: provider first, then its models; "Chat's own model" is the empty first. */
 	function fillRoutes() {
+		if (editorDirty('routes')) {
+			return;
+		}
 		const models = (state && state.models) || [];
 		for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 			const provNode = $('route-' + key + '-provider');
@@ -1531,9 +1792,36 @@
 
 	/* ------------------------------------------------------------------ mcp & tools */
 
-	$('mcp-save').addEventListener('click', () => post({ type: 'saveMcp', json: $('mcp').value, scope: activeScope }));
+	const mcp = $('mcp');
+	if (mcp) {
+		mcp.addEventListener('input', () => markDirty('mcp', true));
+	}
+	const providersEditor = $('providers');
+	if (providersEditor) {
+		providersEditor.addEventListener('input', () => markDirty('providers', true));
+	}
+	for (const node of document.querySelectorAll('[id^="route-"]')) {
+		node.addEventListener('change', () => markDirty('routes', true));
+	}
+	$('mcp-save').addEventListener('click', () => {
+		pendingSave = 'mcp';
+		post({ type: 'saveMcp', json: $('mcp').value, scope: activeScope });
+	});
+	$('mcp-reset').addEventListener('click', () => {
+		markDirty('mcp', false);
+		renderReadOnly();
+		status('MCP edits discarded.');
+	});
 	$('mcp-reload').addEventListener('click', () => post({ type: 'reloadMcp' }));
-	$('providers-save').addEventListener('click', () => post({ type: 'saveProviders', json: $('providers').value, scope: activeScope }));
+	$('providers-save').addEventListener('click', () => {
+		pendingSave = 'providers';
+		post({ type: 'saveProviders', json: $('providers').value, scope: activeScope });
+	});
+	$('providers-reset').addEventListener('click', () => {
+		markDirty('providers', false);
+		renderModels();
+		status('Provider edits discarded.');
+	});
 	$('providers-add').addEventListener('click', () => post({ type: 'configureModel', scope: activeScope }));
 	$('open-local-models').addEventListener('click', () => post({ type: 'openLocalModels' }));
 	const localReconnect = $('local-reconnect');
@@ -1541,7 +1829,8 @@
 		localReconnect.addEventListener('click', () => post({ type: 'reconnectLocal' }));
 	}
 	$('providers-probe').addEventListener('click', () => post({ type: 'probeProviders' }));
-	$('routes-save').addEventListener('click', () =>
+	$('routes-save').addEventListener('click', () => {
+		pendingSave = 'routes';
 		post({
 			type: 'saveRoutes',
 			routes: {
@@ -1551,8 +1840,13 @@
 				dangerReview: $('route-dangerReview').value,
 			},
 			scope: activeScope,
-		}),
-	);
+		});
+	});
+	$('routes-reset').addEventListener('click', () => {
+		markDirty('routes', false);
+		fillRoutes();
+		status('Routing edits discarded.');
+	});
 	$('plugins-reload').addEventListener('click', () => post({ type: 'plugins', action: 'reload' }));
 	$('plugins-install').addEventListener('click', () => post({ type: 'plugins', action: 'install' }));
 
@@ -1609,6 +1903,24 @@
 	// on any scroll. Capture, because the pages scroll inside their own container, not the window.
 	document.addEventListener('scroll', rowTip.hide, true);
 
+	/** One tooltip helper for the compact scope bar and any other data-tip control. */
+	function bindDataTips() {
+		for (const node of document.querySelectorAll('[data-tip]')) {
+			if (node.dataset.tipBound) {
+				continue;
+			}
+			node.dataset.tipBound = '1';
+			node.addEventListener('pointerenter', (event) => {
+				const text = node.dataset.tip || node.title || '';
+				if (text) {
+					rowTip.show(text, event.clientX, event.clientY);
+				}
+			});
+			node.addEventListener('pointermove', (event) => rowTip.move(event.clientX, event.clientY));
+			node.addEventListener('pointerleave', () => rowTip.hide());
+		}
+	}
+
 	/**
 	 * A read-only table. A row is its cell array, or `{ title, cells }` when the row carries a hover
 	 * note. The Tools tab puts a tool's description there — too long to sit in a column of its own.
@@ -1616,13 +1928,16 @@
 	function table(node, headers, rows) {
 		rowTip.hide();
 		node.innerHTML = '';
+		const thead = document.createElement('thead');
 		const head = document.createElement('tr');
 		for (const header of headers) {
 			const th = document.createElement('th');
+			th.scope = 'col';
 			th.textContent = header;
 			head.append(th);
 		}
-		node.append(head);
+		thead.append(head);
+		const tbody = document.createElement('tbody');
 		for (const row of rows) {
 			const tr = document.createElement('tr');
 			if (row.title) {
@@ -1639,10 +1954,14 @@
 				if (cell.mono) {
 					td.className = 'mono';
 				}
+				if (cell.num) {
+					td.className = 'num';
+				}
 				tr.append(td);
 			}
-			node.append(tr);
+			tbody.append(tr);
 		}
+		node.append(thead, tbody);
 	}
 
 	/**
@@ -1981,7 +2300,7 @@
 		renderProviderList();
 		renderLocalProviders();
 		const providers = $('providers');
-		if (providers && document.activeElement !== providers) {
+		if (providers && !editorDirty('providers') && document.activeElement !== providers) {
 			const layer = (state && state.providerLayers && state.providerLayers[activeScope]) || {};
 			const text = JSON.stringify(layer, null, 2);
 			if (providers.value !== text) {
@@ -2010,7 +2329,7 @@
 						{ text: row.id, mono: true },
 						{ text: row.model, mono: true },
 						{ text: row.key, mono: row.key.startsWith('env ') },
-						{ text: String(row.listed) },
+						{ text: String(row.listed), num: true },
 						{ text: row.error || '' },
 					],
 				})),
@@ -2020,7 +2339,7 @@
 
 	function renderReadOnly() {
 		const mcp = $('mcp');
-		if (document.activeElement !== mcp) {
+		if (mcp && !editorDirty('mcp') && document.activeElement !== mcp) {
 			const text = JSON.stringify(state.mcpServers || {}, null, 2);
 			if (mcp.value !== text) {
 				mcp.value = text;
@@ -2030,7 +2349,7 @@
 		table($('mcp-status'), ['server', 'connected', 'tools', 'error'], (state.mcp || []).map((item) => [
 			{ text: item.name, mono: true },
 			{ text: item.connected ? 'yes' : 'no' },
-			{ text: String(item.tools) },
+			{ text: String(item.tools), num: true },
 			{ text: item.error || '' },
 		]));
 		table($('tools'), ['tool', 'capability', 'network', 'workspace'], (state.tools || []).map((tool) => ({
@@ -2051,7 +2370,6 @@
 	let promptsData = null;
 	/** The editable copy: arrays whose order is the send order. */
 	let promptLayout = null;
-	let promptDirty = false;
 	/** The row being dragged: { group, index }, or null. */
 	let promptDrag = null;
 	/** The open per-row sheet, or null. One at a time; the row it was opened from gets the focus back. */
@@ -2083,6 +2401,7 @@
 	function promptMarkDirty() {
 		promptDirty = true;
 		updatePromptSave();
+		status('Unsaved changes — save or discard them before leaving this page.', false);
 	}
 
 	function movePromptRow(group, from, to) {
@@ -2504,6 +2823,10 @@
 				scopeInfo = { folderOpen: Boolean(message.folderOpen), trusted: Boolean(message.trusted) };
 				showScope(activeScope, true);
 				renderActive();
+				decorateFields();
+				if (search && search.value.trim()) {
+					applySearch();
+				}
 				if (!ready) {
 					ready = true;
 					showTab(activeTab);
@@ -2527,13 +2850,35 @@
 				renderDirs();
 				break;
 			case 'ok':
+				if (pendingSave) {
+					const saved = pendingSave;
+					pendingSave = '';
+					markDirty(saved, false);
+					if (saved === 'providers') {
+						renderModels();
+					} else if (saved === 'mcp') {
+						renderReadOnly();
+					} else if (saved === 'routes') {
+						fillRoutes();
+					}
+				}
 				status(message.message);
 				break;
 			case 'error':
+				pendingSave = '';
 				status(message.message, true);
 				break;
 		}
 	});
+
+	// Decorations that do not depend on host state can land before the first state push.
+	decorateFields();
+	bindDataTips();
+	for (const pane of document.querySelectorAll('section[data-pane]')) {
+		pane.setAttribute('role', 'tabpanel');
+		pane.id = 'pane-' + pane.dataset.pane;
+		pane.setAttribute('aria-labelledby', 'tab-' + pane.dataset.pane);
+	}
 
 	// The panel is pushed its first state on open; this also covers a reload.
 	post({ type: 'ready' });

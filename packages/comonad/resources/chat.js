@@ -962,6 +962,7 @@
 		trash: '<svg viewBox="0 0 16 16"><path d="M3.5 4.5h9"/><path d="M6.5 2.5h3"/><path d="M4.7 4.5l.5 8.5h5.6l.5-8.5"/><path d="M6.8 6.8v4M9.2 6.8v4"/></svg>',
 		bolt: '<svg viewBox="0 0 16 16"><path d="M9.2 1.8L3.8 8.9h3.1l-.5 5.3 5.6-7.3H8.8z"/></svg>',
 		chevron: '<svg viewBox="0 0 16 16"><path d="M4.4 6.2L8 9.8l3.6-3.6"/></svg>',
+		chevronRight: '<svg viewBox="0 0 16 16"><path d="M6.2 4.4L9.8 8l-3.6 3.6"/></svg>',
 	};
 
 	function actionRow(actions) {
@@ -1513,28 +1514,71 @@
 		);
 	}
 
-	/** Paints the turn class and the footer action from the same decision, so they cannot disagree. */
+	/**
+	 * The in-flow Process title at the top of the step column. It stays in first position in both
+	 * folded and expanded states: the chevron says which way the next click will go.
+	 */
+	function processAnchorEl(turn) {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'process-anchor';
+		button.dataset.act = 'process-open';
+		const tip = 'Show this turn’s thinking and tool calls';
+		button.dataset.tip = tip;
+		button.setAttribute('aria-label', tip);
+		button.setAttribute('aria-expanded', 'false');
+		button.innerHTML = ICONS.chevronRight + '<span>Process</span>';
+		button.addEventListener('click', () => toggleProcess(turn));
+		return button;
+	}
+
+	/** Paints the turn class, the footer action and the in-flow anchor from one decision. */
 	function applyProcessState(turn) {
-		if (!turn || !turn._root) {
+		if (!turn || !turn._root || !turn._steps) {
 			return;
 		}
 		const canFold = processActionVisible(turn, Boolean(live && live.turn === turn));
 		const hidden = canFold && processHidden(turn);
 		turn._root.classList.toggle('process-hidden', hidden);
+		// The footer toggle is permanent for a settled process; its label and ARIA state follow.
 		const button = turn._foot && turn._foot.querySelector('[data-act="process"]');
-		if (!button) {
+		if (button) {
+			const tip = hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls';
+			button.textContent = hidden ? 'Show process' : 'Hide process';
+			button.setAttribute('aria-expanded', String(!hidden));
+			button.setAttribute('aria-label', tip);
+			button.dataset.tip = tip;
+		}
+		if (!turn._anchor) {
+			return;
+		}
+		turn._anchor.hidden = !canFold;
+		if (!canFold) {
+			turn._anchor.remove();
 			return;
 		}
 		const tip = hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls';
-		button.textContent = hidden ? 'Show process' : 'Hide process';
-		button.setAttribute('aria-expanded', String(!hidden));
-		button.setAttribute('aria-label', tip);
-		button.dataset.tip = tip;
+		turn._anchor.setAttribute('aria-expanded', String(!hidden));
+		turn._anchor.setAttribute('aria-label', tip);
+		turn._anchor.dataset.tip = tip;
+		turn._anchor.innerHTML = (hidden ? ICONS.chevronRight : ICONS.chevron) + '<span>Process</span>';
+		// renderSteps() clears the step column on a redraw. The Process title is always the first
+		// row of that column, above every thought and tool call, folded or open.
+		turn._steps.prepend(turn._anchor);
 	}
 
 	function toggleProcess(turn) {
-		processChoice.set(promptStateKey(turn), !processHidden(turn));
+		const wasHidden = processHidden(turn);
+		processChoice.set(promptStateKey(turn), !wasHidden);
 		applyProcessState(turn);
+		if (pinned) {
+			// A reader already at the end stays at the end across a very tall fold.
+			scroll(true);
+		}
+		// The in-flow anchor remains in both states, so it is always the stable focus target.
+		if (turn._anchor) {
+			turn._anchor.focus({ preventScroll: !wasHidden });
+		}
 	}
 
 	function turnRaw(turn) {
@@ -3454,6 +3498,8 @@
 		root.appendChild(reply);
 		turn._steps = steps;
 		turn._foot = foot;
+		turn._anchor = processAnchorEl(turn);
+		turn._anchor.hidden = true;
 		return reply;
 	}
 
@@ -6111,11 +6157,13 @@
 		const items = showingReviewed ? reviewedChanges.map((path) => ({ path, reviewed: true })) : pendingChanges;
 		if (!items.length) {
 			changesPanel.hidden = true;
+			editor.classList.remove('has-changes');
 			changesTitle.textContent = '';
 			changesList.innerHTML = '';
 			return;
 		}
 		changesPanel.hidden = false;
+		editor.classList.add('has-changes');
 		changesTitle.textContent =
 			items.length + (items.length === 1 ? ' File' : ' Files') + (showingReviewed ? ' reviewed' : '');
 		changesActions.hidden = showingReviewed;

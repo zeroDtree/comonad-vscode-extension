@@ -4780,19 +4780,27 @@ suite('Cordis kernel', () => {
 			const document = settingsDocument(panel.webview, vscode.Uri.file(root), scope);
 			assert.match(document, /id="side-resizer"/, 'the sidebar has a resize sash');
 			assert.match(document, /id="scope-bar"/, 'the scope selector is common to every tab');
-			assert.match(document, /Setting Scope:/, 'and names itself');
+			assert.match(document, /class="scope-title">[\s\S]*?Scope<\/span>/, 'and names itself on one line');
 			assert.match(document, /data-scope="user"/, 'with the user scope');
 			assert.match(document, /data-scope="workspace"/, 'and the workspace scope');
-			assert.match(document, /data-scope="workspace"[^>]*aria-selected="true"/, 'a trusted folder opens on workspace');
-			assert.match(document, /data-scope="user"[^>]*aria-selected="false"/, 'with user unselected');
+			assert.match(document, /data-scope="workspace"[^>]*aria-checked="true"/, 'a trusted folder opens on workspace');
+			assert.match(document, /data-scope="user"[^>]*aria-checked="false"/, 'with user unselected');
 			assert.match(
 				document,
 				/data-scope="workspace" data-folder-open="true" data-trusted="true"/,
 				'the first paint already knows the folder is trusted',
 			);
 			assert.match(document, /data-workspace-file="\/ws\/\.comonad\/settings\.json"/, 'and names the workspace file');
-			assert.match(document, /id="scope-path"/, 'the file path is a control of its own');
-			assert.match(document, /id="scope-hint"/, 'with the scope’s explanation under it');
+			assert.match(document, /id="scope-path"[^>]*class="link scope-icon-button"/, 'the file path is an icon control');
+			assert.ok(!document.includes('id="scope-hint"'), 'the explanation line is gone');
+			assert.ok(!document.includes('id="status"'), 'the duplicate sidebar status is gone');
+			assert.match(document, /id="save-status"[^>]*role="status"[^>]*aria-live="polite"/, 'the save status is live');
+			assert.match(document, /aria-label="Search settings"/, 'the search field has an accessible name');
+			assert.match(document, /id="search-results"/, 'search has its own result view');
+			assert.match(document, /role="radiogroup"/, 'the scope selector is a radio group, not a fake tab panel');
+			assert.match(document, /class="[^"]*budget-grid"/, 'the budget inputs use one compact grid');
+			assert.match(document, /id="providers-reset"/, 'the provider editor can discard a draft');
+			assert.match(document, /id="mcp-reset"/, 'the MCP editor can discard a draft');
 			assert.ok(
 				document.indexOf('id="scope-bar"') < document.indexOf('<section data-pane="agent">'),
 				'the selector precedes the tab content',
@@ -4842,6 +4850,22 @@ suite('Cordis kernel', () => {
 			assert.match(hostScript, /Applies only to this workspace/, 'the workspace hint says what it overrides');
 			assert.match(hostScript, /scope: activeScope/, 'every save payload carries the selected scope');
 			assert.match(hostScript, /type: 'openConfig'/, 'and the path asks the host to open the file');
+			for (const needle of [
+				'function buildSearchIndex(',
+				'function renderSearchResults(',
+				'function openSearchResult(',
+				'function decorateFields(',
+				'field--actions',
+				'function bindDataTips(',
+				'dirtyEditors',
+				'markDirty(',
+				'hasDirtyEditors',
+				'search-result',
+				'save-status',
+				'aria-checked',
+			]) {
+				assert.ok(hostScript.includes(needle), needle);
+			}
 
 			// Without a trusted folder the same document starts on the user's file.
 			const untrusted = settingsDocument(panel.webview, vscode.Uri.file(root), {
@@ -4851,9 +4875,29 @@ suite('Cordis kernel', () => {
 				trusted: false,
 				workspaceFile: '',
 			});
-			assert.match(untrusted, /data-scope="user"[^>]*aria-selected="true"/, 'no folder lands on user');
+			assert.match(untrusted, /data-scope="user"[^>]*aria-checked="true"/, 'no folder lands on user');
 			assert.match(untrusted, /data-folder-open="false" data-trusted="false"/, 'and says why');
 
+			const css = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
+			assert.ok(css.includes('.scope-bar {\n\tposition: sticky;'), 'the scope bar sticks to the page');
+			assert.ok(css.includes('.search-result {'), 'search results have their own row style');
+			assert.ok(css.includes('.field--row'), 'short fields get the row template');
+			assert.match(css, /\.field\.field--row \{[^}]*align-items: center;/, 'row controls are vertically centered');
+			assert.match(
+				css,
+				/\.field\.field--row \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto;/,
+				'the control column is content-sized so descriptions get the remaining width',
+			);
+			assert.match(css, /\.field\.field--row \{[^}]*column-gap: 20px;/, 'the row gap is tight');
+			assert.match(
+				css,
+				/\.field\.field--row > \.row \{[^}]*justify-content: flex-end;[^}]*max-width: 280px;/,
+				'action rows align to the right within a bounded width',
+			);
+			assert.ok(css.includes('.budget-grid'), 'the budget grid has a compact layout');
+			assert.ok(css.includes('.table-scroll'), 'wide tables own a horizontal scroller');
+			assert.ok(css.includes('width: 22%; /* error */'), 'the provider status error column has its own width');
+			assert.ok(!css.includes('/* vendor */'), 'the removed vendor column no longer has a width');
 			const panelSource = readFileSync(join(root, 'src', 'ui', 'settings-panel.ts'), 'utf8');
 			assert.match(panelSource, /case 'openConfig'/, 'the host opens the file the path names');
 			assert.match(panelSource, /settingsFiles/, 'and the state names both files');
@@ -4864,6 +4908,24 @@ suite('Cordis kernel', () => {
 			panel.dispose();
 			await kernel.dispose();
 		}
+	});
+
+	test('the file review tray is attached to the composer shell', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const shell = panel.indexOf('id="composer-shell"');
+		assert.ok(shell > panel.indexOf('id="delete-bar"'), 'the delete row stays above the composer shell');
+		assert.ok(shell < panel.indexOf('id="changes-panel"'), 'the shell contains the changes tray');
+		assert.ok(panel.indexOf('id="changes-panel"') < panel.indexOf('id="editor"'), 'the tray precedes the editor');
+		assert.ok(panel.indexOf('id="editor"') < panel.indexOf('id="pills"'), 'the editor keeps the pill row outside');
+		assert.match(guest, /editor\.classList\.add\('has-changes'\)/);
+		assert.match(guest, /editor\.classList\.remove\('has-changes'\)/);
+		assert.ok(css.includes('#composer-shell'));
+		assert.ok(css.includes('#editor.has-changes'));
+		assert.match(css, /#changes-panel \{\n\tborder:[^\n]*\n\tborder-bottom: 0;/);
+		assert.ok(!css.includes('margin-bottom: 7px;\n\tbackground: var(--vscode-sideBar-background, transparent);'), 'the old floating-card margin is gone');
 	});
 
 	test('a local provider edit reaches the workspace extension', () => {
@@ -5682,6 +5744,10 @@ suite('Cordis kernel', () => {
 			'function processActionVisible(',
 			'function applyProcessState(',
 			'function toggleProcess(',
+			'function processAnchorEl(',
+			'turn._anchor',
+			"'process-anchor'",
+			'chevronRight:',
 			'processChoice.clear()',
 			'shownAutoCollapse',
 			"state.autoCollapseProcess",
@@ -5692,6 +5758,7 @@ suite('Cordis kernel', () => {
 		}
 		const foot = js.slice(js.indexOf('function renderFoot('), js.indexOf('/** The reply column'));
 		assert.match(foot, /if \(processActionVisible\(turn, busy\)\)/, 'the toggle waits for a settled turn');
+		assert.ok(!/processActionVisible\(turn, busy\) && !processHidden\(turn\)/.test(foot), 'the footer toggle stays in both states');
 		assert.match(foot, /actionRow\(actions\)/, 'the toggle rides the turn action row');
 		assert.match(foot, /applyProcessState\(turn\)/, 'the class and the action paint together');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
@@ -5701,6 +5768,20 @@ suite('Cordis kernel', () => {
 			'ordinary tool cards fold away, while plan and compaction cards stay',
 		);
 		assert.ok(!/\.turn\.process-hidden[^{]*\.step-text/.test(css), 'prose is never hidden by the process fold');
+		const processAnchor = js.slice(js.indexOf('function applyProcessState('), js.indexOf('function toggleProcess('));
+		assert.match(processAnchor, /turn\._anchor\.hidden = !canFold/, 'the in-flow anchor follows the settled process');
+		assert.ok(!/if \(!hidden\) \{\s*turn\._anchor\.remove\(\);/.test(processAnchor), 'the anchor stays visible when expanded');
+		assert.match(processAnchor, /turn\._steps\.prepend\(turn\._anchor\)/, 'the Process title sits at the top of the step column');
+		assert.ok(!/last\.after\(turn\._anchor\)/.test(processAnchor), 'the anchor is not placed after the last process step');
+		assert.ok(!/processEls/.test(processAnchor), 'the old boundary scan is gone');
+		assert.match(
+			processAnchor,
+			/\(hidden \? ICONS\.chevronRight : ICONS\.chevron\)/,
+			'the anchor chevron flips between folded and open',
+		);
+		assert.ok(css.includes('.process-anchor'), 'the in-flow process control is styled');
+		assert.match(css, /\.foot \.msg-actions\s*\{[^}]*margin-top:\s*0/, 'the footer action row is not pushed below the meta line');
+		assert.ok(css.includes(".msg-actions .act.text[data-act='process']"), 'the footer toggle reads as a button');
 	});
 
 	test('the provider-first model wiring reaches every surface', () => {
@@ -5732,6 +5813,9 @@ suite('Cordis kernel', () => {
 		assert.ok(settings.includes('disableProvider') && settings.includes('forgetKey'), 'provider actions carry their scope');
 		const settingsCss = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
 		assert.ok(settingsCss.includes('#local-provider-list .provider-key'), 'the local key chip stays read-only');
+		assert.match(settingsCss, /\.provider-list-row \{[^}]*box-sizing: border-box;/, 'provider rows include their padding in width');
+		assert.match(settingsCss, /\.provider-list-text \{[^}]*flex: 1 1 0;/, 'provider text yields space to the action chips');
+		assert.match(settingsCss, /@media \(max-width: 700px\) \{[^}]*\.provider-list-row \{[^}]*flex-wrap: wrap;/, 'narrow provider rows wrap instead of clipping');
 		assert.ok(settingsCss.includes('.model-combo-menu') && settingsCss.includes('.model-combo-native'), 'the combobox has its own layout');
 		const chatCss = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.ok(chatCss.includes('.pill-flyout-search') && chatCss.includes('.pill-flyout-list'), 'the flyout search and list have their own layout');

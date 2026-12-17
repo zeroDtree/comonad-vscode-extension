@@ -76,7 +76,7 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
 
 切换模式会重绘转录并重置单卡的手动展开状态；单击仍可单独切换一张卡。
 **Auto-collapse thinking & tool calls**（设置 → UI）让回复完成后自动收起过程；回合页脚的
-**Hide process** 则只收起当前回合。
+**Hide process** 则只收起当前回合，收起后正文上方会出现 **› Process** 锚点。
 
 ## 转录
 
@@ -88,8 +88,8 @@ Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修
   以及输出预览或完整命令与输出。悬停 `…` 菜单可复制命令/参数或输出。失败调用使用错误色描边。
 - **步骤计时** 运行时实时增长，结束后落在扩展测量的时长上。
 - **回合页脚** 显示 *Worked for 12s · 3 tools* 或 *Working…* / *Stopped*，以及复制、fork 和重新生成操作。
-  已完成且包含思考或工具调用的回合还提供 **Hide process**；**Show process** 会重新展开。
-  **设置 → UI → Auto-collapse thinking & tool calls** 可让回复完成后默认收起。
+  已完成且包含思考或工具调用的回合还提供 **Hide process**；页脚的 **Show process** 或正文上方的
+  **› Process** 锚点都能重新展开。**设置 → UI → Auto-collapse thinking & tool calls** 可让回复完成后默认收起。
 - **Task Graph** 在聊天有任务图时显示为模型选择器旁的胶囊：accepted/总数加一个状态圆点。点击打开
   Agent Map 风格的 **Task Graph** 弹窗——聊天/编排器作为根卡片，每个任务一张卡片，显示状态（被拒绝的
   任务直接显示 rejection code，如 `stopped`）、耗时和 token 总量；每个 worker/verifier 子会话是一枚

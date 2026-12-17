@@ -1477,8 +1477,16 @@ const TAB_ICONS = {
 	),
 } as const;
 
+/** Scope controls use the same 16px stroke language as the tab rail; no platform emoji. */
+const SCOPE_ICONS = {
+	scope: tabIcon('<path d="M2.6 8a5.4 5.4 0 1 0 10.8 0A5.4 5.4 0 0 0 2.6 8z"/><path d="M8 5.2v3.2l2.1 1.2"/>'),
+	user: tabIcon('<circle cx="8" cy="5" r="2.4"/><path d="M3.6 13c.5-2.2 2.1-3.4 4.4-3.4s3.9 1.2 4.4 3.4"/>'),
+	workspace: tabIcon('<path d="M2.5 4.2h4l1.2 1.4h5.8v6.2h-11z"/><path d="M2.5 6.2h11"/>'),
+	file: tabIcon('<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>'),
+} as const;
+
 const tabButton = (id: string, label: string, title: string, icon: string): string =>
-	`        <button class="tab" type="button" role="tab" data-tab="${escapeHtml(id)}" title="${escapeHtml(title)}"><span class="tab-icon">${icon}</span><span class="tab-label">${escapeHtml(label)}</span></button>`;
+	`        <button class="tab" type="button" role="tab" id="tab-${escapeHtml(id)}" aria-controls="pane-${escapeHtml(id)}" data-tab="${escapeHtml(id)}" title="${escapeHtml(title)}"><span class="tab-icon">${icon}</span><span class="tab-label">${escapeHtml(label)}</span></button>`;
 
 /** What the scope selector needs before the first state push arrives. */
 export interface SettingsDocumentScope {
@@ -1509,7 +1517,7 @@ export function settingsDocument(
 </head>
 <body>
   <aside id="side">
-    <input id="search" class="control" type="search" placeholder="Search settings" spellcheck="false" autocomplete="off" />
+    <input id="search" class="control" type="search" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
     <nav id="tabs" role="tablist" aria-orientation="vertical" aria-label="Comonad settings">
 ${tabButton('agent', 'Agent', 'Agent — model, workspace, conversation', TAB_ICONS.agent)}
 ${tabButton('models', 'Models', 'Models — providers, discovery and routing', TAB_ICONS.models)}
@@ -1523,7 +1531,6 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow and plugin d
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
     </nav>
     <div id="side-foot">
-      <div id="status"></div>
       <div class="row">
         <button class="secondary" id="close" type="button" title="Close"><span class="btn-icon" aria-hidden="true">✕</span><span class="btn-label">Close</span></button>
       </div>
@@ -1534,14 +1541,18 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
   <main id="content">
   <div id="scope-bar" class="scope-bar">
     <div class="scope-row">
-      <span class="scope-title">&#9881;&#65039; Setting Scope:</span>
-      <div id="scope-tabs" class="scope-tabs" role="tablist" aria-label="Where settings are saved">
-        <button class="scope-tab" type="button" role="tab" data-scope="user" aria-selected="${scope.defaultScope === 'user'}" title="User — global defaults for every workspace"><span class="scope-icon" aria-hidden="true">&#128100;</span><span>User</span></button>
-        <button class="scope-tab" type="button" role="tab" data-scope="workspace" aria-selected="${scope.defaultScope === 'workspace'}" title="Workspace — this workspace only"><span class="scope-icon" aria-hidden="true">&#128193;</span><span>Workspace</span></button>
+      <span class="scope-title"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.scope}</span> Scope</span>
+      <div id="scope-tabs" class="scope-tabs" role="radiogroup" aria-label="Where settings are saved">
+        <button class="scope-tab" type="button" role="radio" data-scope="user" aria-checked="${scope.defaultScope === 'user'}" title="User — global defaults for every workspace"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.user}</span><span>User</span></button>
+        <button class="scope-tab" type="button" role="radio" data-scope="workspace" aria-checked="${scope.defaultScope === 'workspace'}" title="Workspace — this workspace only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.workspace}</span><span>Workspace</span></button>
       </div>
-      <button id="scope-path" class="link scope-path" type="button" title="Open the settings file in the editor"></button>
+      <span id="save-status" class="scope-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
+      <button id="scope-path" class="link scope-icon-button" type="button" aria-label="Open the settings file" title="Open the settings file"><span aria-hidden="true">${SCOPE_ICONS.file}</span></button>
     </div>
-    <p id="scope-hint" class="hint scope-hint"></p>
+  </div>
+  <div id="search-results" class="search-results" hidden>
+    <h1 class="page-title">Search results</h1>
+    <div id="search-results-list"></div>
   </div>
   <section data-pane="agent">
     <h1 class="page-title">Agent</h1>
@@ -1593,21 +1604,23 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h2 class="group-title">Run budgets</h2>
     <div class="group">
       <p class="hint">Four independent hard limits for the main agent. Each one stops the run at its limit and keeps a partial transcript; 0 means no limit. Tokens are input + output; time is wall clock in milliseconds.</p>
-      <div class="field">
-        <label for="budget-turns">Turns</label>
-        <input id="budget-turns" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="budget-tools">Tool calls</label>
-        <input id="budget-tools" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="budget-tokens">Tokens</label>
-        <input id="budget-tokens" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="budget-milliseconds">Time (ms)</label>
-        <input id="budget-milliseconds" class="control" type="number" min="0" step="1" />
+      <div class="grid budget-grid">
+        <div class="field">
+          <label for="budget-turns">Turns</label>
+          <input id="budget-turns" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="budget-tools">Tool calls</label>
+          <input id="budget-tools" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="budget-tokens">Tokens</label>
+          <input id="budget-tokens" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="budget-milliseconds">Time (ms)</label>
+          <input id="budget-milliseconds" class="control" type="number" min="0" step="1" />
+        </div>
       </div>
     </div>
   </section>
@@ -1678,7 +1691,8 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
           <select id="route-dangerReview" class="control"></select>
         </div>
         <div class="row">
-          <button class="secondary" id="routes-save" type="button">Save routing</button>
+          <button class="primary" id="routes-save" type="button" disabled>Save routing</button>
+          <button class="secondary" id="routes-reset" type="button">Discard</button>
         </div>
       </div>
     </div>
@@ -1686,17 +1700,19 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label for="providers">Providers JSON</label>
-        <p class="hint">This box edits the <strong>selected scope's raw provider layer</strong>, not the effective list. One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. <code>{}</code> means no overrides in this scope; <code>null</code> disables that provider here. The key names the provider unless <code>"provider"</code> says otherwise. Keys are stored in VS Code's keychain, never in this file. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p>
+        <p class="hint">Edits the <strong>selected scope's raw provider layer</strong>, not the effective list. <code>{}</code> means no overrides; <code>null</code> disables a provider here.</p>
+        <details class="help-fold"><summary>Details</summary><p class="group-note">One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. The key names the provider unless <code>"provider"</code> says otherwise. Keys are stored in VS Code's keychain, never in this file. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p></details>
         <textarea id="providers" class="control" spellcheck="false" style="min-height:200px"></textarea>
         <div class="row">
-          <button class="secondary" id="providers-save" type="button">Save providers</button>
+          <button class="primary" id="providers-save" type="button" disabled>Save providers</button>
+          <button class="secondary" id="providers-reset" type="button">Discard</button>
           <button class="secondary" id="providers-probe" type="button">List models</button>
         </div>
       </div>
       <div class="field">
         <label>Status</label>
         <p class="hint">What each effective provider resolves to, and what its endpoint lists. Key: <code>keychain</code> = saved for this endpoint, <code>env NAME</code> = read from <code>keyEnv</code>, <code>missing</code> = none set. Hover a row for its definition, base URL, model rules and fallback chain.</p>
-        <table id="provider-status"></table>
+        <div class="table-scroll"><table id="provider-status"></table></div>
       </div>
     </div>
   </section>
@@ -1747,7 +1763,8 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       </div>
       <div class="field">
         <label for="dangerous-commands">Dangerous commands</label>
-        <p class="hint">Only reached when the tool approval policy would otherwise ask about a command it flags as dangerous. <code>ask</code> confirms with you; <code>allow</code> runs it; <code>llm_review</code> asks a separate one-shot LLM first and comes to you only when it declines or cannot answer. User rules, hard denials and the sandbox are unchanged. With <code>llm_review</code>, the command and a few policy facts are sent to the LLM review model (Models → Routing → Danger review; the chat's model when unset).</p>
+        <p class="hint">Only reached when the tool approval policy would otherwise ask about a dangerous command. <code>ask</code> confirms; <code>allow</code> runs it; <code>llm_review</code> asks a separate model first.</p>
+        <details class="help-fold"><summary>Details</summary><p class="group-note">With <code>llm_review</code>, the command and a few policy facts are sent to the LLM review model (Models → Routing → Danger review; the chat's model when unset). User rules, hard denials and the sandbox are unchanged.</p></details>
         <select id="dangerous-commands" class="control" data-key="dangerousCommands"></select>
       </div>
     </div>
@@ -1779,7 +1796,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       <div class="field">
         <label>Clean now</label>
         <p class="hint">Removes every scratch tree past the retain window.</p>
-        <button id="scratch-clean" class="control" type="button">Clean now</button>
+        <button id="scratch-clean" class="secondary" type="button">Clean now</button>
       </div>
       <div class="field">
         <label for="deny">Deny read paths</label>
@@ -1853,50 +1870,52 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label for="subagent-budget-mode">Budget source</label>
+        <p class="hint">Inherit copies the main agent's four limits (not a shared pool); task budgets can still tighten, and a resume segment cannot be smaller than the previous one. If the main agent is unlimited (all 0), children are unlimited too.</p>
         <select id="subagent-budget-mode" class="control" data-key="subagentBudgetMode">
           <option value="inherit">Inherit from parent</option>
           <option value="custom">Custom — the budget below</option>
         </select>
-        <p class="hint">Inherit copies the main agent's four limits (not a shared pool); task budgets can still tighten, and a resume segment cannot be smaller than the previous one. If the main agent is unlimited (all 0), children are unlimited too.</p>
       </div>
       <p class="hint" id="subagent-budget-note"></p>
       <p class="hint">Custom four-dimensional budget for a child agent. A role definition and a task plan can only tighten it. 0 means no limit.</p>
-      <div class="field">
-        <label for="subagent-budget-turns">Turns</label>
-        <input id="subagent-budget-turns" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="subagent-budget-tools">Tool calls</label>
-        <input id="subagent-budget-tools" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="subagent-budget-tokens">Tokens</label>
-        <input id="subagent-budget-tokens" class="control" type="number" min="0" step="1" />
-      </div>
-      <div class="field">
-        <label for="subagent-budget-milliseconds">Time (ms)</label>
-        <input id="subagent-budget-milliseconds" class="control" type="number" min="0" step="1" />
+      <div class="grid budget-grid">
+        <div class="field">
+          <label for="subagent-budget-turns">Turns</label>
+          <input id="subagent-budget-turns" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="subagent-budget-tools">Tool calls</label>
+          <input id="subagent-budget-tools" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="subagent-budget-tokens">Tokens</label>
+          <input id="subagent-budget-tokens" class="control" type="number" min="0" step="1" />
+        </div>
+        <div class="field">
+          <label for="subagent-budget-milliseconds">Time (ms)</label>
+          <input id="subagent-budget-milliseconds" class="control" type="number" min="0" step="1" />
+        </div>
       </div>
     </div>
     <h2 class="group-title">Execution</h2>
     <div class="group">
       <div class="field">
         <label for="subagent-concurrency">Max concurrent subagents</label>
-        <input id="subagent-concurrency" class="control" type="number" min="1" max="32" step="1" data-key="subagentConcurrency" />
         <p class="hint">One global pool for workers and verifiers across all chats; extra work queues. Default 4.</p>
+        <input id="subagent-concurrency" class="control" type="number" min="1" max="32" step="1" data-key="subagentConcurrency" />
       </div>
       <div class="field">
         <label for="orchestration-mode">Scheduling</label>
+        <p class="hint">Auto mode follows the task graph's dependencies and starts nodes as soon as their dependencies are accepted. Model mode keeps delegation explicit.</p>
         <select id="orchestration-mode" class="control" data-key="orchestrationMode">
           <option value="model">Model delegates each batch</option>
           <option value="auto">Runtime auto-starts ready nodes</option>
         </select>
-        <p class="hint">Auto mode follows the task graph's dependencies and starts nodes as soon as their dependencies are accepted. Model mode keeps delegation explicit.</p>
       </div>
       <div class="field">
         <label for="background-notifications">Wake for background task updates</label>
-        <label class="check"><input type="checkbox" id="background-notifications" data-key="backgroundNotifications" /></label>
         <p class="hint">When a background task finishes or pauses and no turn is running, wake one runtime notification turn so the main agent can resume, replan or tidy up. Off keeps the update in the task inbox for the next user turn.</p>
+        <label class="check"><input type="checkbox" id="background-notifications" data-key="backgroundNotifications" /></label>
       </div>
     </div>
     <h2 class="group-title">Agents</h2>
@@ -1953,7 +1972,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
             services it <strong>needs</strong> and who provides each, what it waits for when nobody does,
             and the whole chain that goes down with it.
           </p>
-          <table id="pg-deps"></table>
+          <div class="table-scroll"><table id="pg-deps"></table></div>
         </div>
         <div class="field" id="pg-detail-wrap" hidden>
           <label id="pg-detail-title">Dependency tree</label>
@@ -1972,13 +1991,14 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <p class="hint">JSON object keyed by server name: { "name": { "command": "npx", "args": ["-y", "server"], "capability": "ro" } }</p>
         <textarea id="mcp" class="control" spellcheck="false" style="min-height:160px"></textarea>
         <div class="row">
-          <button class="secondary" id="mcp-save" type="button">Save and reload</button>
+          <button class="primary" id="mcp-save" type="button" disabled>Save and reload</button>
+          <button class="secondary" id="mcp-reset" type="button">Discard</button>
           <button class="secondary" id="mcp-reload" type="button">Reload</button>
         </div>
       </div>
       <div class="field">
         <label>Status</label>
-        <table id="mcp-status"></table>
+        <div class="table-scroll"><table id="mcp-status"></table></div>
       </div>
     </div>
   </section>
@@ -2011,7 +2031,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
           <button class="secondary" id="plugins-install" type="button" title="Install — copy a plugin into your library and add its entry">Install…</button>
           <span class="hint" id="plugins-note"></span>
         </div>
-        <table id="plugins"></table>
+        <div class="table-scroll"><table id="plugins"></table></div>
       </div>
     </div>
   </section>
@@ -2022,7 +2042,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       <div class="field">
         <label>Tools</label>
         <p class="hint">Every registered tool with what it needs. The work mode decides which capabilities exist; the tool approval policy and sandbox mode decide what happens to a call. Hover a row for the tool's description.</p>
-        <table id="tools"></table>
+        <div class="table-scroll"><table id="tools"></table></div>
       </div>
     </div>
   </section>

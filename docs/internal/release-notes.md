@@ -3,12 +3,13 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- **Settings got a global search and safe save path.** The sidebar search now indexes every settings pane and opens a grouped result list instead of filtering only the current tab; the scope/save bar sticks to the top and exposes live status. Explicit-save editors (Providers JSON, MCP, Routing, Prompts) track dirty state, keep drafts across state pushes, and refuse a scope/tab switch until saved or discarded. The provider status table now maps its five columns correctly, short form fields use a two-column template, budgets share a compact grid, and hints/tables/tab panels carry their accessibility relationships.
 - **A settled turn can fold its process away.** `autoCollapseProcess` (Settings → UI, off by
-  default) hides every Thought line and ordinary tool card of a finished turn behind a **Show
-  process** toggle; each turn also carries **Hide process** in its footer. The answer, plan cards,
-  compaction notes and approval/question cards stay visible. This is a view-only preference: the
-  transcript, `Turn.steps` and the persisted session format are unchanged, and a live turn never
-  folds before its final answer settles.
+  default) hides every Thought line and ordinary tool card of a finished turn; a small **› Process**
+  anchor above the answer brings it back, and each turn keeps a **Hide process** / **Show process**
+  toggle in its footer. The answer, plan cards, compaction notes and approval/question cards stay
+  visible. This is a view-only preference: the transcript, `Turn.steps` and the persisted session
+  format are unchanged, and a live turn never folds before its final answer settles.
 - **Messages can be deleted from a chosen turn to the newest.** `Sessions.deleteFrom()` resolves the
   UI turn to its `promptAt` boundary, refuses while `cursor`, `agent.isRunning()` or active graph work
   exists, then cuts the transcript and cleans the metadata the cut invalidates: marks at or after it,

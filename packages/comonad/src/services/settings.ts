@@ -616,7 +616,7 @@ export interface Config {
 	displayForm: ContextForm;
 	/** How a tool call is drawn when it first appears: preview, header only, or open. */
 	toolCard: ToolCardMode;
-	/** Hide every thought and tool call of a settled turn behind a Show process control. */
+	/** Hide every thought and tool call of a settled turn behind a small › Process anchor at the answer. */
 	autoCollapseProcess: boolean;
 	/** Lines a folded prompt keeps, and the row budget that decides what folds. */
 	promptFoldLines: number;

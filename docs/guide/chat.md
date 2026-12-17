@@ -93,7 +93,8 @@ Changing Context applies to the active chat and is the default for new chats.
 
 Changing the mode redraws the transcript and resets per-card toggles. A click still toggles one card.
 **Auto-collapse thinking & tool calls** (Settings → UI) makes the process fold away when a reply
-finishes, while **Hide process** in a turn footer does the same for one turn.
+finishes, while **Hide process** in a turn footer does the same for one turn; once folded, a small
+**› Process** anchor above the answer opens it again.
 
 ## Transcript
 
@@ -109,8 +110,9 @@ its shape.
 - **Step timers** climb live and settle on the duration the extension measured.
 - **Turn footer** shows *Worked for 12s · 3 tools*, or *Working…* / *Stopped*, plus copy, fork and
   regenerate actions. A finished turn with thoughts or tool calls also offers **Hide process**;
-  **Show process** brings them back. **Settings → UI → Auto-collapse thinking & tool calls** makes
-  hiding the default once a reply finishes.
+  **Show process** in that same footer button, or the **› Process** anchor above the answer, brings
+  them back. **Settings → UI → Auto-collapse thinking & tool calls** makes hiding the default once a
+  reply finishes.
 - **The Task Graph** is a pill beside the model picker whenever the chat has a graph: accepted/total
   plus a status dot. Clicking it opens the Agent-Map-style **Task Graph** modal — the chat/orchestrator
   as the root card, one card per task with its state (a rejected node names the rejection code, e.g.

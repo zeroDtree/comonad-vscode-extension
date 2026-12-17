@@ -1065,6 +1065,29 @@ button.chat.is-active {
 	white-space: nowrap;
 }
 
+/* The footer's action row is not a prompt action row: its 3px top margin pushed the controls
+   below the meta line and the 20px icon buttons. */
+.foot .msg-actions {
+	margin-top: 0;
+}
+
+/* Hide / Show process is the permanent footer control, so it reads as a real secondary button
+   rather than as another line of footer meta. */
+.msg-actions .act.text[data-act='process'] {
+	height: 20px;
+	padding: 0 8px;
+	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.12));
+	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+	opacity: 0.9;
+	font-weight: 500;
+}
+
+.msg-actions .act.text[data-act='process']:hover {
+	background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.22));
+	opacity: 1;
+}
+
 .msg.user .bubble {
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
@@ -2376,6 +2399,47 @@ details.thinking summary::before {
 	display: none;
 }
 
+/* The in-flow Process control stays at the boundary where the process ends in both states; the
+   footer toggle remains the second, persistent control. */
+.process-anchor {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 20px;
+	margin: 0 0 6px;
+	padding: 0 7px 0 4px;
+	border: none;
+	border-left: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.4));
+	border-radius: 0 5px 5px 0;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	opacity: 0.75;
+	cursor: pointer;
+}
+
+.process-anchor:hover,
+.process-anchor:focus-visible {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+	color: var(--vscode-foreground);
+	opacity: 1;
+}
+
+.process-anchor:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.process-anchor svg {
+	width: 12px;
+	height: 12px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
 /* A turn is one prompt plus the ordered steps the agent took for it, closed by a dated footer. */
 .turn + .turn {
 	margin-top: 6px;
@@ -2464,6 +2528,7 @@ details.thinking summary::before {
 
 .foot-meta {
 	font-size: 11px;
+	line-height: 20px;
 	opacity: 0.55;
 	white-space: nowrap;
 }
@@ -2838,11 +2903,17 @@ footer {
 
 /* Pending agent changes above the composer: the file list Cursor shows before a message is sent. */
 
+#composer-shell {
+	display: flex;
+	flex-direction: column;
+}
+
 #changes-panel {
 	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-	border-radius: 8px;
-	margin-bottom: 7px;
-	background: var(--vscode-sideBar-background, transparent);
+	border-bottom: 0;
+	border-radius: 8px 8px 0 0;
+	margin: 0;
+	background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
 	overflow: hidden;
 }
 
@@ -2851,7 +2922,8 @@ footer {
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 4px 6px;
-	padding: 4px 6px 4px 4px;
+	min-height: 32px;
+	padding: 2px 8px 2px 6px;
 	font-size: 12px;
 	cursor: pointer;
 	user-select: none;
@@ -2876,6 +2948,7 @@ footer {
 
 #changes-title {
 	margin-right: auto;
+	font-size: 12px;
 	font-weight: 600;
 }
 
@@ -2886,13 +2959,14 @@ footer {
 }
 
 #changes-actions button {
-	padding: 2px 8px;
+	height: 24px;
+	padding: 0 8px;
 	font-size: 11px;
 }
 
 #changes-list {
 	border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
-	max-height: 160px;
+	max-height: 220px;
 	overflow-y: auto;
 }
 
@@ -2971,6 +3045,12 @@ footer {
 	background: var(--vscode-input-background);
 	border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
 	border-radius: 8px;
+}
+
+#editor.has-changes {
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+	border-top-color: transparent;
 }
 
 #editor:focus-within {
