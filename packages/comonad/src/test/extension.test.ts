@@ -4796,7 +4796,7 @@ suite('Cordis kernel', () => {
 			assert.ok(!document.includes('id="status"'), 'the duplicate sidebar status is gone');
 			assert.match(document, /id="save-status"[^>]*role="status"[^>]*aria-live="polite"/, 'the save status is live');
 			assert.match(document, /aria-label="Search settings"/, 'the search field has an accessible name');
-			assert.match(document, /id="search"[^>]*size="1"/, 'the search field does not dictate the sidebar width');
+			assert.match(document, /id="search"[^>]*size="16"/, 'the search field reserves a font-relative width for its placeholder');
 			assert.match(document, /id="search-results"/, 'search has its own result view');
 			assert.match(document, /role="radiogroup"/, 'the scope selector is a radio group, not a fake tab panel');
 			assert.match(document, /class="[^"]*budget-grid"/, 'the budget inputs use one compact grid');
@@ -4889,6 +4889,8 @@ suite('Cordis kernel', () => {
 			assert.match(css, /#side \{[^}]*max-width: 380px;/, 'capped at the drag maximum');
 			assert.match(css, /#side \{[^}]*padding: 14px 6px 12px;/, 'the sidebar has one small symmetric gutter');
 			assert.match(css, /#search \{[^}]*min-width: 0;/, 'the search field shrinks with the sidebar');
+			assert.match(css, /\.scope-title \{[^}]*display: inline-flex;/, 'the scope title icon and label share a flex line');
+			assert.match(css, /\.scope-title \{[^}]*align-items: center;/, 'and the clock icon centers on the label');
 			assert.match(css, /#tabs \{[^}]*width: 100%;/, 'the tab list fills the sidebar');
 			assert.match(css, /\.tab \{[^}]*width: 100%;/, 'every tab fills its sidebar row');
 			assert.match(css, /#side\.compact \{[^}]*width: 52px;/, 'the compact rail keeps its fixed width');

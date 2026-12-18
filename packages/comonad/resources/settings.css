@@ -71,8 +71,9 @@ input.control {
 
 #side {
 	flex: none;
-	/* Auto width: as wide as the longest tab label, floored so the search placeholder fits and
-	   capped at the drag maximum. JS writes an inline width only after the user drags the sash. */
+	/* Auto width: the longest tab label or the search field's own font-relative `size`, whichever
+	   is wider; min-width keeps the absolute floor and max-width caps the drag maximum. JS writes
+	   an inline width only after the user drags the sash. */
 	width: max-content;
 	min-width: 132px;
 	max-width: 380px;
@@ -275,6 +276,9 @@ body.resizing {
 
 .scope-title {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 	font-size: 12px;
 	color: var(--st-muted);
 	white-space: nowrap;
