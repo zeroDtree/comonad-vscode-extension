@@ -4879,6 +4879,9 @@ suite('Cordis kernel', () => {
 			assert.match(untrusted, /data-folder-open="false" data-trusted="false"/, 'and says why');
 
 			const css = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
+			assert.match(css, /#side\.compact \{[^}]*padding: 10px 0 8px;/, 'the compact rail has no horizontal gutter');
+			assert.match(css, /#side\.compact \.tab \{[^}]*width: 100%;/, 'compact tabs fill the rail');
+			assert.match(css, /#side\.compact \.tab \{[^}]*border-radius: 0 8px 8px 0;/, 'compact active rows keep a right edge');
 			assert.ok(css.includes('.scope-bar {\n\tposition: sticky;'), 'the scope bar sticks to the page');
 			assert.ok(css.includes('.search-result {'), 'search results have their own row style');
 			assert.ok(css.includes('.field--row'), 'short fields get the row template');

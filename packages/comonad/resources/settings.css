@@ -157,7 +157,7 @@ body.resizing {
    save/close buttons become their glyphs. */
 #side.compact {
 	width: 52px;
-	padding: 14px 6px 12px;
+	padding: 10px 0 8px;
 }
 
 #side.compact #search,
@@ -169,7 +169,9 @@ body.resizing {
 #side.compact .tab {
 	justify-content: center;
 	gap: 0;
+	width: 100%;
 	padding: 6px 0;
+	border-radius: 0 8px 8px 0;
 }
 
 #side.compact #side-foot .row {
