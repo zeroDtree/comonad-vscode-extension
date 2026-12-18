@@ -79,7 +79,7 @@ import { parseFrontmatter } from '../lib/frontmatter';
 import { applyHunk, diffLines, editForHunk, hunkKey, revertHunk } from '../lib/line-diff';
 import type { ApprovalDecision, ApprovalRequest, AttachmentPart, ImageAttachment, ImagePart, Message, ModelContext, NoticeDetail, QuestionRequest, ReferenceRequest, SessionPolicy, TextAttachment, ToolCall, ToolSpec, TurnNote, WorkMode } from '../lib/types';
 import { objectSchema } from '../lib/types';
-import { turnsOf } from '../lib/turns';
+import { forkBoundary, turnsOf } from '../lib/turns';
 import { MAX_REFERENCES, asReferenceRequests, findSymbolRange, formatReference, normalizeQuery, pathEntry, rankEntries, rankPaths, referenceKey, referenceOfAttachment } from '../lib/references';
 import { SKILL_REF_PATTERN, asReferenceLike, isSkillRef, type ReferenceLike } from '../lib/reference-format';
 import { asReferenceSpans } from '../lib/reference-spans';
@@ -3773,6 +3773,95 @@ suite('Cordis kernel', () => {
 		} finally {
 			await kernel.dispose();
 		}
+	});
+
+	test('fork boundaries keep completed turns and refuse the unfinished tail', () => {
+		const transcript: Message[] = [
+			{ role: 'user', content: 'one' },
+			{ role: 'assistant', content: 'a1' },
+			{ role: 'user', content: 'two' },
+			{ role: 'assistant', content: '', toolCalls: [{ id: 'c2', name: 'shell', arguments: '{}' }] },
+		];
+		const turns = turnsOf(transcript);
+		assert.deepStrictEqual(forkBoundary(turns, 0, false), { at: 2 });
+		assert.deepStrictEqual(forkBoundary(turns, 1, false), { at: 4 });
+		assert.deepStrictEqual(forkBoundary(turns, 0, true), { at: 2 }, 'an earlier turn is stable while the tail runs');
+		assert.deepStrictEqual(forkBoundary(turns, 1, true), { blocked: 'in-flight' }, 'the unfinished tail is not a boundary');
+		assert.deepStrictEqual(forkBoundary(turns, 9, true), { blocked: 'missing' });
+	});
+
+	test('forkAt cuts and cleans the copy before it becomes active', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'stream');
+			session.transcript = [
+				{ role: 'user', content: 'q1' },
+				{ role: 'assistant', content: 'a1' },
+				{ role: 'user', content: 'q2' },
+				{ role: 'assistant', content: 'a2' },
+				{ role: 'user', content: 'q3' },
+				{ role: 'assistant', content: '', toolCalls: [{ id: 'c3', name: 'shell', arguments: '{}' }] },
+			];
+			session.notes = [
+				{ anchor: 1, at: 1, version: 1, folded: 1, covers: 1, before: 10, after: 8, window: 100, summary: 'a' },
+				{ anchor: 4, at: 2, version: 1, folded: 2, covers: 3, before: 10, after: 8, window: 100, summary: 'b' },
+				{ anchor: 6, at: 3, version: 1, folded: 1, covers: 4, before: 10, after: 8, window: 100, summary: 'c' },
+			];
+			session.modelContext = { summary: 'SUM', covers: 5, version: 1, at: 1 };
+			session.cursor = { node: 'n', payload: {}, step: 0, state: {} };
+			kernel.ctx.sessions.save(session);
+
+			const seen: Array<{ id: string; length: number; active: string | undefined }> = [];
+			kernel.ctx.on('sessions/changed', (id: string) => {
+				seen.push({
+					id,
+					length: kernel.ctx.sessions.get(id)?.transcript.length ?? -1,
+					active: kernel.ctx.sessions.active()?.id,
+				});
+			});
+
+			const fork = kernel.ctx.sessions.forkAt('stream', 4);
+			assert.deepStrictEqual(
+				fork.transcript.map((message) => message.content),
+				['q1', 'a1', 'q2', 'a2'],
+				'the unfinished tool call stays behind',
+			);
+			assert.strictEqual(fork.cursor, null);
+			assert.deepStrictEqual(fork.notes?.map((entry) => entry.anchor), [1, 4], 'notes after the cut are dropped');
+			assert.strictEqual(fork.modelContext, undefined, 'a summary covering removed messages is dropped');
+			assert.strictEqual(kernel.ctx.sessions.active()?.id, fork.id);
+			const own = seen.filter((entry) => entry.id === fork.id);
+			assert.deepStrictEqual(own, [{ id: fork.id, length: 4, active: fork.id }], 'the copy is trimmed before the one announcement');
+
+			const empty = kernel.ctx.sessions.forkAt('stream', 0);
+			assert.deepStrictEqual(empty.transcript, [], 'zero is a boundary, not "leave the transcript whole"');
+			assert.strictEqual(empty.modelContext, undefined);
+			assert.deepStrictEqual(empty.notes, undefined);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a completed chat turn stays forkable while another reply streams', () => {
+		const root = join(__dirname, '..', '..');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		const handler = panel.slice(panel.indexOf("case 'fork':"), panel.indexOf("case 'regenerate':"));
+		assert.match(handler, /forkBoundary\(/, 'the handler resolves a safe boundary');
+		assert.match(handler, /writingTranscript\(session\.id\)/, 'a transcript-writing run protects its tail');
+		assert.doesNotMatch(handler, /sessionRunning\(session\.id\)/, 'a running chat is not rejected wholesale');
+		assert.match(handler, /type: 'notice'/, 'an unavailable boundary is explained, not silently ignored');
+		const helper = panel.slice(
+			panel.indexOf('const writingTranscript ='),
+			panel.indexOf('/** References picked'),
+		);
+		assert.match(helper, /trigger !== 'quiet' && trigger !== 'impersonate/);
+		const guest = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const row = guest.slice(guest.indexOf('function actionRow('), guest.indexOf('function copyAction('));
+		assert.match(row, /button\.disabled = disabled === true/);
+		const foot = guest.slice(guest.indexOf('function renderFoot('), guest.indexOf('function replyEl('));
+		assert.match(foot, /disabled: busy/, 'only the live turn disables its own fork');
+		assert.match(foot, /Wait for this turn to finish before forking from it/);
+		assert.match(readFileSync(join(root, 'resources', 'chat.css'), 'utf8'), /\.msg-actions \.act:disabled/);
 	});
 
 	test('the plugin host mounts rows, and a cordis.yml is what decides them', async () => {

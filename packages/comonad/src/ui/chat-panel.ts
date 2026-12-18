@@ -22,7 +22,7 @@ function pricedFor(ctx: Context, model: string | undefined): boolean {
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_TOTAL_IMAGE_BYTES } from '../lib/images';
 import { APPROVAL_LABELS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
 import { reviewedPaths } from '../lib/review-model';
-import { turnsOf, type Step, type Turn } from '../lib/turns';
+import { forkBoundary, turnsOf, type Step, type Turn } from '../lib/turns';
 import { clip, describe, preview } from '../lib/util';
 import type { Approval, ApprovalDecision, AttachmentPart, Message, ReferenceRequest, ReferenceSpan, SandboxMode, TextAttachment, WorkMode } from '../lib/types';
 import { GENERATION_LABELS, GENERATION_TRIGGERS, generationTrigger, type GenerationTrigger } from '../lib/generations';
@@ -261,6 +261,17 @@ export function chatPanel(ctx: Context): void {
 	/** `runs` covers preflight; the Agent covers participant/notification turns too. */
 	const sessionRunning = (sessionId: string | undefined): boolean =>
 		Boolean(sessionId && (runs.has(sessionId) || ctx.agent.isRunning(sessionId)));
+	/**
+	 * Whether a live generation in this chat can still change its transcript tail. A quiet reply
+	 * and an impersonation write elsewhere, so the last completed turn stays forkable during them.
+	 */
+	const writingTranscript = (sessionId: string | undefined): boolean => {
+		if (!sessionId) {
+			return false;
+		}
+		const trigger = runFor(sessionId)?.trigger ?? ctx.agent.runningTrigger(sessionId);
+		return trigger !== undefined && trigger !== 'quiet' && trigger !== 'impersonate';
+	};
 	/** References picked in the editor before the chat webview finished loading, with their display text. */
 	let pendingReferences: { reference: ReferenceRequest; notation: string }[] = [];
 	/** A title-bar delete-mode request waiting for the chat webview to load, as a session id. */
@@ -2880,20 +2891,35 @@ export function chatPanel(ctx: Context): void {
 					await vscode.env.clipboard.writeText(String(message.text ?? ''));
 					break;
 				case 'fork': {
-					// Fork from a turn: the same conversation up to the end of it, as a new chat. Turns
-					// always end on a boundary, so a fork can never cut a tool call off its result.
+					// Fork from a completed turn even while a later reply streams. Only the turn being
+					// written (or suspended) is not a boundary: its end may hold an unanswered call.
 					const session = ctx.sessions.active();
-					if (!session || sessionRunning(session.id)) {
+					if (!session) {
 						break;
 					}
 					const index = Number(message.turn);
-					const turn = turnsOf(session.transcript).find((item) => item.index === index);
-					if (turn) {
-						// `forkAt` also makes the fork the active chat, so the panel switches to it — and it is
-						// handed that copy here, because the fork is announced twice: once when it is made and
-						// again when it is cut to this turn, and only the second one is the chat that is wanted.
-						publishTurns(ctx.sessions.forkAt(session.id, turn.at));
+					const boundary = forkBoundary(
+						turnsOf(session.transcript, 0, session.notes),
+						index,
+						writingTranscript(session.id) || Boolean(session.cursor),
+					);
+					if ('blocked' in boundary) {
+						postForSession(
+							session.id,
+							{
+								type: 'notice',
+								text:
+									boundary.blocked === 'missing'
+										? 'That message is no longer in this chat.'
+										: session.cursor
+											? 'This turn is waiting on a tool call — resume or stop it, or fork from an earlier turn.'
+											: 'This reply is still running — wait for it to finish or fork from an earlier turn.',
+							},
+							source,
+						);
+						break;
 					}
+					publishTurns(ctx.sessions.forkAt(session.id, boundary.at));
 					break;
 				}
 				case 'regenerate':

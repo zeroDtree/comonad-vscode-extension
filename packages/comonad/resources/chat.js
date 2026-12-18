@@ -968,13 +968,15 @@
 	function actionRow(actions) {
 		const row = document.createElement('div');
 		row.className = 'msg-actions';
-		for (const { key, icon, label, tip, run } of actions) {
+		for (const { key, icon, label, tip, run, disabled } of actions) {
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.className = label === undefined ? 'act' : 'act text';
 			button.dataset.act = key;
 			button.dataset.tip = tip;
 			button.setAttribute('aria-label', tip);
+			button.disabled = disabled === true;
+			button.setAttribute('aria-disabled', String(disabled === true));
 			if (label === undefined) {
 				button.innerHTML = ICONS[icon];
 			} else {
@@ -3462,7 +3464,10 @@
 			{
 				key: 'fork',
 				icon: 'fork',
-				tip: 'Fork chat from here — this turn and everything before it, as a new chat',
+				tip: busy
+					? 'Wait for this turn to finish before forking from it'
+					: 'Fork chat from here — this turn and everything before it, as a new chat',
+				disabled: busy,
 				run: () => vscode.postMessage({ type: 'fork', turn: turn.index }),
 			},
 			{

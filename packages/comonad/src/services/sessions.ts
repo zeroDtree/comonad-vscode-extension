@@ -1525,15 +1525,20 @@ export class Sessions extends Service {
 		this.ctx.get('attachments')?.sweep(this.attachmentIds());
 	}
 
-	/** Truncates a fork at a turn boundary: the copy has no marks of its own. */
-	truncate(id: string, length: number): void {
-		const session = this.require(id);
+	/** Cuts the transcript and its derived state; the caller saves and announces it. */
+	private cut(session: Session, length: number): void {
 		session.transcript = session.transcript.slice(0, length);
 		session.marks = session.marks.filter((mark) => mark.length <= session.transcript.length);
 		trimNotes(session, session.transcript.length);
 		session.cursor = null;
 		this.invalidateModelContext(session, session.transcript.length);
 		this.transcriptCut(session);
+	}
+
+	/** Truncates a fork at a turn boundary: the copy has no marks of its own. */
+	truncate(id: string, length: number): void {
+		const session = this.require(id);
+		this.cut(session, length);
 		this.save(session);
 		this.changed(id);
 	}
@@ -1661,12 +1666,21 @@ export class Sessions extends Service {
 	 * message" action: same policy and generation settings, fresh id, empty checkpoints.
 	 */
 	forkAt(sourceId: string | undefined, length: number): Session {
-		const copy = this.fork(sourceId);
-		if (length > 0 && length < copy.transcript.length) {
-			this.truncate(copy.id, length);
-			// `truncate` works on the stored copy, so hand back that object.
-			return this.require(copy.id);
+		const source = (sourceId ? this.get(sourceId) : undefined) ?? this.active();
+		if (!source) {
+			return this.fork(sourceId);
 		}
+		const copy = this.store.copy(source, undefined, this.forkTitle(source.title));
+		const at = Number.isFinite(length)
+			? Math.max(0, Math.min(copy.transcript.length, Math.trunc(length)))
+			: copy.transcript.length;
+		if (at < copy.transcript.length) {
+			this.cut(copy, at);
+			this.store.save(copy);
+		}
+		// Activate and announce only after the copy already holds the chosen prefix.
+		this._activeId = copy.id;
+		this.changed(copy.id);
 		return copy;
 	}
 

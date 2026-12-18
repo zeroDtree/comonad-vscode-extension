@@ -189,3 +189,22 @@ export function turnsOf(transcript: Message[], first = 0, notes: readonly TurnNo
 	place(transcript.length);
 	return turns;
 }
+
+/** Where a fork can end, or why the chosen turn cannot be forked right now. */
+export type ForkBoundary = { at: number } | { blocked: 'missing' | 'in-flight' };
+
+/**
+ * The transcript boundary for "fork from this turn". A finished turn keeps its stable `at` even
+ * while a later turn streams. The tail is only open while it is the last turn and the caller says
+ * it is being written (or is suspended): its current end may hold an unanswered tool call.
+ */
+export function forkBoundary(turns: readonly Turn[], turnIndex: number, tailInFlight: boolean): ForkBoundary {
+	const position = turns.findIndex((turn) => turn.index === turnIndex);
+	if (position < 0) {
+		return { blocked: 'missing' };
+	}
+	if (tailInFlight && position === turns.length - 1) {
+		return { blocked: 'in-flight' };
+	}
+	return { at: turns[position]!.at };
+}

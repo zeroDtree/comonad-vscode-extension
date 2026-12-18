@@ -1033,6 +1033,13 @@ button.chat.is-active {
 	opacity: 1;
 }
 
+.msg-actions .act:disabled,
+.msg-actions .act:disabled:hover {
+	background: transparent;
+	opacity: 0.25;
+	cursor: default;
+}
+
 .msg-actions .act[data-act='delete']:hover {
 	color: var(--vscode-errorForeground);
 }
