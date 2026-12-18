@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.9.2] — 2026-12-18
+
+- refactor: implement fork boundaries and enhance chat forking logic
+
 ## [0.9.1] — 2026-12-18
 
 - refactor: adjust footer and button styles for improved layout and consistency
