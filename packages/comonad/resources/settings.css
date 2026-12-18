@@ -44,6 +44,9 @@ body {
 	color: var(--vscode-foreground);
 	background: var(--vscode-editor-background);
 	margin: 0;
+	/* VS Code's webview host injects a 20px horizontal body padding inside `@layer vscode-default`;
+	   an unlayered declaration here overrides it, so the two columns reach the panel edges. */
+	padding: 0;
 	line-height: 1.45;
 	/* Cursor's settings shape: a sidebar of pages beside one scrolling content column. */
 	display: flex;
@@ -68,11 +71,15 @@ input.control {
 
 #side {
 	flex: none;
-	width: var(--side-width, 180px);
+	/* Auto width: as wide as the longest tab label, floored so the search placeholder fits and
+	   capped at the drag maximum. JS writes an inline width only after the user drags the sash. */
+	width: max-content;
+	min-width: 132px;
+	max-width: 380px;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
-	padding: 14px 10px 12px 0;
+	padding: 14px 6px 12px;
 	overflow-y: auto;
 	box-sizing: border-box;
 }
@@ -101,6 +108,7 @@ body.resizing {
 
 #search {
 	margin-bottom: 10px;
+	min-width: 0;
 }
 
 #search::-webkit-search-cancel-button {
@@ -164,6 +172,8 @@ body.resizing {
    save/close buttons become their glyphs. */
 #side.compact {
 	width: 52px;
+	min-width: 0;
+	max-width: none;
 	padding: 10px 0 8px;
 }
 

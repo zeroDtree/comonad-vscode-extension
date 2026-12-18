@@ -4796,6 +4796,7 @@ suite('Cordis kernel', () => {
 			assert.ok(!document.includes('id="status"'), 'the duplicate sidebar status is gone');
 			assert.match(document, /id="save-status"[^>]*role="status"[^>]*aria-live="polite"/, 'the save status is live');
 			assert.match(document, /aria-label="Search settings"/, 'the search field has an accessible name');
+			assert.match(document, /id="search"[^>]*size="1"/, 'the search field does not dictate the sidebar width');
 			assert.match(document, /id="search-results"/, 'search has its own result view');
 			assert.match(document, /role="radiogroup"/, 'the scope selector is a radio group, not a fake tab panel');
 			assert.match(document, /class="[^"]*budget-grid"/, 'the budget inputs use one compact grid');
@@ -4850,6 +4851,9 @@ suite('Cordis kernel', () => {
 			assert.match(hostScript, /Applies only to this workspace/, 'the workspace hint says what it overrides');
 			assert.match(hostScript, /scope: activeScope/, 'every save payload carries the selected scope');
 			assert.match(hostScript, /type: 'openConfig'/, 'and the path asks the host to open the file');
+			assert.match(hostScript, /const SIDE_MIN = 132;/, 'the drag minimum matches the CSS floor');
+			assert.match(hostScript, /savedSide\.sideMode === 'manual'/, 'an older fixed width migrates to the fitted sidebar');
+			assert.match(hostScript, /sideWidth == null \? '' : sideWidth \+ 'px'/, 'auto width is left to CSS');
 			for (const needle of [
 				'function buildSearchIndex(',
 				'function renderSearchResults(',
@@ -4879,9 +4883,16 @@ suite('Cordis kernel', () => {
 			assert.match(untrusted, /data-folder-open="false" data-trusted="false"/, 'and says why');
 
 			const css = readFileSync(join(root, 'resources', 'settings.css'), 'utf8');
-			assert.match(css, /#side \{[^}]*padding: 14px 10px 12px 0;/, 'the sidebar has no left outer gutter');
+			assert.match(css, /body \{[^}]*padding: 0;/, 'the document clears the webview host body gutter');
+			assert.match(css, /#side \{[^}]*width: max-content;/, 'the sidebar follows its longest tab label');
+			assert.match(css, /#side \{[^}]*min-width: 132px;/, 'with a floor that keeps the search field readable');
+			assert.match(css, /#side \{[^}]*max-width: 380px;/, 'capped at the drag maximum');
+			assert.match(css, /#side \{[^}]*padding: 14px 6px 12px;/, 'the sidebar has one small symmetric gutter');
+			assert.match(css, /#search \{[^}]*min-width: 0;/, 'the search field shrinks with the sidebar');
 			assert.match(css, /#tabs \{[^}]*width: 100%;/, 'the tab list fills the sidebar');
 			assert.match(css, /\.tab \{[^}]*width: 100%;/, 'every tab fills its sidebar row');
+			assert.match(css, /#side\.compact \{[^}]*width: 52px;/, 'the compact rail keeps its fixed width');
+			assert.match(css, /#side\.compact \{[^}]*min-width: 0;/, 'and is not held open by the fitted minimum');
 			assert.match(css, /#side\.compact \{[^}]*padding: 10px 0 8px;/, 'the compact rail has no horizontal gutter');
 			assert.match(css, /#side\.compact \.tab \{[^}]*width: 100%;/, 'compact tabs fill the rail');
 			assert.match(css, /#side\.compact \.tab \{[^}]*border-radius: 0 8px 8px 0;/, 'compact active rows keep a right edge');

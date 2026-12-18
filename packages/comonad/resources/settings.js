@@ -253,28 +253,36 @@
 
 	/* ------------------------------------------------------------------ sidebar width */
 
-	// Cursor's settings rail: drag the sash to resize; past the minimum it becomes an icon rail, and
-	// double-click (or Home/End on the focused sash) toggles between the two. The width is kept in the
-	// webview state beside the active tab, so it survives the panel reloading.
+	// The sidebar fits its longest tab label by default (CSS `#side` max-content); dragging the
+	// sash records a manual width over that, and past the minimum it becomes an icon rail.
+	// Double-click (or Home/End on the focused sash) toggles the rail. `sideWidth === null` means
+	// auto; the choice lives in the webview state beside the active tab, so it survives a reload.
+	// Older state saved a fixed `sideWidth` before `sideMode` existed, so it starts auto again.
 	const SIDE_RAIL = 52;
-	const SIDE_MIN = 150;
+	const SIDE_MIN = 132;
 	const SIDE_MAX = 380;
 	const side = $('side');
 	const resizer = $('side-resizer');
 	const clampSide = (value) => Math.max(SIDE_MIN, Math.min(SIDE_MAX, value));
-	let sideWidth = clampSide(Number((vscode.getState() || {}).sideWidth) || 180);
-	let sideCompact = Boolean((vscode.getState() || {}).sideCompact);
+	const savedSide = vscode.getState() || {};
+	let sideWidth =
+		savedSide.sideMode === 'manual' && Number.isFinite(Number(savedSide.sideWidth))
+			? clampSide(Number(savedSide.sideWidth))
+			: null;
+	let sideCompact = Boolean(savedSide.sideCompact);
+	const sideShownWidth = () =>
+		sideCompact ? SIDE_RAIL : Math.round(side.getBoundingClientRect().width) || SIDE_MIN;
 	const applySide = (persist) => {
 		if (!side || !resizer) {
 			return;
 		}
 		side.classList.toggle('compact', sideCompact);
-		side.style.width = (sideCompact ? SIDE_RAIL : sideWidth) + 'px';
-		resizer.setAttribute('aria-valuenow', String(sideCompact ? SIDE_RAIL : sideWidth));
+		side.style.width = sideCompact ? SIDE_RAIL + 'px' : sideWidth == null ? '' : sideWidth + 'px';
+		resizer.setAttribute('aria-valuenow', String(sideShownWidth()));
 		resizer.setAttribute('aria-valuemin', String(SIDE_RAIL));
 		resizer.setAttribute('aria-valuemax', String(SIDE_MAX));
 		if (persist) {
-			store.set({ sideWidth, sideCompact });
+			store.set({ sideWidth, sideMode: sideWidth == null ? 'auto' : 'manual', sideCompact });
 		}
 	};
 	applySide(false);
@@ -320,21 +328,22 @@
 			applySide(true);
 		});
 		resizer.addEventListener('keydown', (event) => {
+			const current = () =>
+				sideWidth == null ? Math.round(side.getBoundingClientRect().width) || SIDE_MIN : sideWidth;
 			if (event.key === 'ArrowLeft') {
 				if (sideCompact) {
 					return;
 				}
-				if (sideWidth <= SIDE_MIN) {
+				if (current() <= SIDE_MIN) {
 					sideCompact = true;
 				} else {
-					sideWidth = clampSide(sideWidth - 12);
+					sideWidth = clampSide(current() - 12);
 				}
 			} else if (event.key === 'ArrowRight') {
 				if (sideCompact) {
 					sideCompact = false;
-					sideWidth = SIDE_MIN;
 				} else {
-					sideWidth = clampSide(sideWidth + 12);
+					sideWidth = clampSide(current() + 12);
 				}
 			} else if (event.key === 'Home') {
 				sideCompact = true;

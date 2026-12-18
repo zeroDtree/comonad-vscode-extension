@@ -1517,7 +1517,7 @@ export function settingsDocument(
 </head>
 <body>
   <aside id="side">
-    <input id="search" class="control" type="search" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
+    <input id="search" class="control" type="search" size="1" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
     <nav id="tabs" role="tablist" aria-orientation="vertical" aria-label="Comonad settings">
 ${tabButton('agent', 'Agent', 'Agent — model, workspace, conversation', TAB_ICONS.agent)}
 ${tabButton('models', 'Models', 'Models — providers, discovery and routing', TAB_ICONS.models)}
