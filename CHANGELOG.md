@@ -4,6 +4,14 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.9.1] — 2026-12-18
+
+- refactor: adjust footer and button styles for improved layout and consistency
+- refactor: enhance search field width and improve scope title layout for better accessibility
+- refactor: adjust sidebar and search field styles for improved layout and accessibility
+- test: validate CSS adjustments for sidebar and tabs layout
+- test: validate CSS adjustments for compact sidebar and tabs
+
 ## [0.9.0] — 2026-12-17
 
 - refactor: update settings and chat panel UI for improved accessibility and layout
