@@ -4944,6 +4944,8 @@ suite('Cordis kernel', () => {
 		assert.ok(css.includes('#composer-shell'));
 		assert.ok(css.includes('#editor.has-changes'));
 		assert.match(css, /#changes-panel \{\n\tborder:[^\n]*\n\tborder-bottom: 0;/);
+		assert.match(css, /#changes-head \{[^}]*min-height: 26px;/, 'the review head is one compact row');
+		assert.match(css, /#changes-actions button \{[^}]*height: 20px;/, 'its action buttons match the composer controls');
 		assert.ok(!css.includes('margin-bottom: 7px;\n\tbackground: var(--vscode-sideBar-background, transparent);'), 'the old floating-card margin is gone');
 	});
 
