@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.0.1] — 2026-12-20
+
+- refactor: enhance scope control synchronization and update related tests
+
 ## [1.0.0] — 2026-12-20
 
 - refactor: optimize session handling with caching and coalesced refreshes; update related tests
