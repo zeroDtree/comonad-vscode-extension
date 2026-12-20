@@ -4,6 +4,11 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.0.0] — 2026-12-20
+
+- refactor: optimize session handling with caching and coalesced refreshes; update related tests
+- Refactor chat composer to save settings in active session instead of workspace; update tests and UI components accordingly
+
 ## [0.9.2] — 2026-12-18
 
 - refactor: implement fork boundaries and enhance chat forking logic
