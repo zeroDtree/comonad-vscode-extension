@@ -87,7 +87,7 @@ import {
 	type ComonadBlockId,
 	type PromptBlock,
 } from '../lib/blocks';
-import { applyPromptLayout } from '../lib/prompt-layout';
+import { applyPromptLayout, type PromptBlockSetting } from '../lib/prompt-layout';
 import type {
 	AgentSpawnOutcome,
 	AgentSpawnRequest,
@@ -467,6 +467,18 @@ function referenceRequests(
 		}
 	}
 	return wantedReferences(requests);
+}
+
+/** The assembled messages one request would carry, as the Inspect → Prompts pane shows them. */
+export interface PromptPreview {
+	sessionId: string;
+	title: string;
+	model: string;
+	contextForm: ContextForm;
+	messages: Message[];
+	/** Tool declarations only: a `ToolSpec` also carries `execute`, which a webview cannot clone. */
+	tools: Array<Pick<ToolSpec, 'name' | 'description' | 'parameters'>>;
+	tokens: number;
 }
 
 declare module 'cordis' {
@@ -1020,9 +1032,7 @@ export class Agent extends Service {
 			const blocks = await abortable(turn.signal, this.promptBlocks(session, contexts, trigger));
 			// The user's block order and switches apply to both sections. The stable system keeps the
 			// cached prefix; the runtime block travels as a model-only message before the user prompt.
-			const laidOut = applyPromptLayout(blocks, config.prompts);
-			const system = promptText(laidOut.filter((block) => block.placement !== 'runtime'));
-			const runtimeText = promptText(laidOut.filter((block) => block.placement === 'runtime'));
+			const { laidOut, system, runtime: runtimeText } = this.promptSections(blocks, config.prompts);
 			const anchor = lastUserMessage(seeded);
 			if (anchor?.at !== undefined) {
 				if (runtimeText) {
@@ -2104,6 +2114,65 @@ export class Agent extends Service {
 	/** Queues extra context for the next turn of a session (used by background subagents). */
 	pushContext(sessionId: string, text: string): void {
 		this.pending.set(sessionId, [...(this.pending.get(sessionId) ?? []), text]);
+	}
+
+	/** The layout and both wire sections one prompt build produces, shared by the turn and its preview. */
+	private promptSections(
+		blocks: readonly PromptBlock[],
+		layout: readonly PromptBlockSetting[],
+	): { laidOut: PromptBlock[]; system: string; runtime: string } {
+		const laidOut = applyPromptLayout(blocks, layout);
+		return {
+			laidOut,
+			system: promptText(laidOut.filter((block) => block.placement !== 'runtime')),
+			runtime: promptText(laidOut.filter((block) => block.placement === 'runtime')),
+		};
+	}
+
+	/**
+	 * Read-only preview of the messages the next request would carry: the composed system prompt,
+	 * the derived summary, the runtime snapshots and the model-visible history. This is the state
+	 * before `fitRequest()` — automatic compaction and tool-output trimming may still shorten the
+	 * real request — and it never writes a session.
+	 */
+	async promptPreview(sessionId?: string): Promise<PromptPreview> {
+		const session = sessionId ? this.ctx.sessions.get(sessionId) : this.ctx.sessions.active();
+		if (!session) {
+			return {
+				sessionId: '',
+				title: '',
+				model: '',
+				contextForm: 'rendered',
+				messages: [],
+				tools: [],
+				tokens: 0,
+			};
+		}
+		this.ctx.sessions.verifyModelContext(session);
+		const policy = { ...session.policy, ...this.policyFor(session) };
+		const config = this.ctx.settings.get(session);
+		const blocks = await this.promptBlocks({ ...session, policy });
+		const sections = this.promptSections(blocks, config.prompts);
+		const history = buildModelHistory(
+			session.transcript,
+			session.modelContext,
+			config.contextForm,
+			sections.runtime ? (session.runtime ?? []) : [],
+		);
+		const messages: Message[] = [{ role: 'system', content: sections.system }, ...history];
+		return {
+			sessionId: session.id,
+			title: session.title,
+			model: policy.model,
+			contextForm: config.contextForm,
+			messages,
+			tools: this.offeredTools(undefined, policy).map(({ name, description, parameters }) => ({
+				name,
+				description,
+				parameters,
+			})),
+			tokens: estimateMessages(messages),
+		};
 	}
 
 	/** Token-budget breakdown for /context. */

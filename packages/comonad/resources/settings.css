@@ -32,6 +32,10 @@
 	--st-danger: var(--vscode-errorForeground, #f48771);
 	--st-warning: var(--vscode-editorWarning-foreground, #d7a45f);
 	--st-green: var(--vscode-charts-green, #89d185);
+	--msg-system: var(--vscode-charts-green, #89d185);
+	--msg-user: var(--vscode-charts-blue, #6cb6ff);
+	--msg-assistant: var(--vscode-charts-purple, #b180d7);
+	--msg-tool: var(--vscode-charts-orange, #d18616);
 	--st-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 	--st-text: 12.5px;
 	--st-label: 11.5px;
@@ -662,7 +666,7 @@ body.resizing {
 	outline-offset: 1px;
 }
 
-/* The Inspect tab's own sub-tabs: the tool policy flow and the plugin dependency view. */
+/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin dependency view and the assembled messages. */
 #inspect-tabs {
 	display: flex;
 	gap: 2px;
@@ -1435,6 +1439,164 @@ button.zoom-button:focus-visible {
 	line-height: 1.5;
 	white-space: pre-wrap;
 	word-break: break-word;
+}
+
+/* Inspect → Prompts: the assembled message sequence as a color-coded list. The pane is a
+   dedicated block stack; the generic .field is a flex column and is too easy to squeeze when a
+   long title or a wide message row participates in its intrinsic sizing. */
+.inspect-prompts-pane {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+.inspect-prompts-pane > * {
+	width: 100%;
+	min-width: 0;
+}
+
+.inspect-prompts-meta {
+	display: block;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.inspect-prompts-meta-item {
+	display: inline;
+	margin-right: 12px;
+}
+
+.inspect-prompts-meta-chat {
+	display: block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.inspect-message-list {
+	flex: 0 0 auto;
+	width: 100%;
+	min-width: 0;
+	max-height: 62vh;
+	overflow: auto;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface-2);
+}
+
+.inspect-message-list > .hint {
+	padding: 10px 12px;
+}
+
+.inspect-message {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	padding: 7px 10px;
+	border: 0;
+	border-bottom: 1px solid var(--st-border-soft);
+	border-left: 3px solid transparent;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: var(--st-text);
+	text-align: left;
+	cursor: pointer;
+}
+
+.inspect-message:last-child {
+	border-bottom: 0;
+}
+
+.inspect-message:hover {
+	background: var(--st-hover);
+}
+
+.inspect-message:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+.inspect-message-system {
+	border-left-color: var(--msg-system);
+}
+
+.inspect-message-user {
+	border-left-color: var(--msg-user);
+}
+
+.inspect-message-assistant {
+	border-left-color: var(--msg-assistant);
+}
+
+.inspect-message-tool {
+	border-left-color: var(--msg-tool);
+}
+
+.inspect-message-role {
+	flex: none;
+	min-width: 64px;
+	font-size: var(--st-small);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.inspect-message-system .inspect-message-role {
+	color: var(--msg-system);
+}
+
+.inspect-message-user .inspect-message-role {
+	color: var(--msg-user);
+}
+
+.inspect-message-assistant .inspect-message-role {
+	color: var(--msg-assistant);
+}
+
+.inspect-message-tool .inspect-message-role {
+	color: var(--msg-tool);
+}
+
+.inspect-message-index,
+.inspect-message-note {
+	flex: none;
+	color: var(--st-muted);
+	font-family: var(--st-mono);
+	font-size: var(--st-small);
+}
+
+.inspect-message-index {
+	min-width: 32px;
+}
+
+.inspect-message-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.inspect-message-note {
+	max-width: 22%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pr-dialog-body summary {
+	cursor: pointer;
+	color: var(--st-muted);
+	font-size: var(--st-label);
+	margin-top: 10px;
 }
 
 /* A row's sheet: the card holds the prefix editor and the generated text (or a tool definition)

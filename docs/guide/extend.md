@@ -101,8 +101,10 @@ The panel lists every row in load order, where it came from, what it resolved to
 (`loaded`, `off`, or `not loaded` with the reason). **Disable** / **Enable** writes the change into the
 workspace list when trusted, otherwise the user list, and reapplies only that row.
 
-**Settings → Inspect → Plugins** shows the dependency tree: what each plugin provides, what it needs,
-who provides it, and what goes down with it when turned off.
+**Settings → Inspect → Plugins** shows the plugin list with its state; pick a plugin for its
+dependency tree: what it needs, who provides it, and what goes down with it when turned off.
+**Settings → Inspect → Prompts** shows the assembled message sequence for the active chat as a
+color-coded list; pick a message to read it in full.
 
 ## DeepSeek Harness plugins
 

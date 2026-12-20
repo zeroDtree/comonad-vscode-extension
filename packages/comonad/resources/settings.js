@@ -12,8 +12,13 @@
 	let providerStatus = [];
 	let ready = false;
 	let activeTab = (vscode.getState() || {}).tab || 'agent';
-	// The Inspect tab's own sub-tab: the tool policy flow, or the plugin dependency view.
+	// The Inspect tab's own sub-tab: the tool policy flow, the plugin dependency view, or the
+	// assembled message sequence. The message sequence is read on demand, not with every state push.
 	let activeInspect = (vscode.getState() || {}).inspect || 'flow';
+	let inspectPromptsData = null;
+	let inspectPromptsLoading = false;
+	let inspectMessageDialog = null;
+	let inspectMessageDialogOpener = null;
 	let dirs = { path: '', parent: '', entries: [], error: '' };
 	let dirFilter = '';
 	let dirsTimer = 0;
@@ -213,7 +218,8 @@
 
 	/* ------------------------------------------------------------------ tabs */
 
-	/* The Inspect tab's own sub-tabs: the tool policy flow and the plugin dependency tree. */
+	/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin dependency tree and the
+	   assembled message sequence. */
 	function showInspect(name) {
 		if (!document.querySelector('.subtab[data-inspect="' + name + '"]')) {
 			name = 'flow';
@@ -227,6 +233,14 @@
 		}
 		for (const pane of document.querySelectorAll('[data-inspect-pane]')) {
 			pane.hidden = pane.dataset.inspectPane !== name;
+		}
+		if (name !== 'prompts') {
+			closeInspectMessageDialog();
+		}
+		if (name === 'plugins' && state) {
+			renderPluginDeps();
+		} else if (name === 'prompts') {
+			requestInspectPrompts();
 		}
 		scheduleFlow();
 	}
@@ -243,8 +257,10 @@
 			status('Unsaved changes — save or discard them before leaving this page.', true);
 			return;
 		}
-		// A row's sheet belongs to the Prompts tab; leaving the tab puts it away.
+		// A row's sheet belongs to the Prompts tab; leaving the tab puts it away. The assembled
+		// message sheet belongs to Inspect → Prompts and must not survive a page switch either.
 		closePromptDialog();
+		closeInspectMessageDialog();
 		activeTab = name;
 		vscode.setState({ ...(vscode.getState() || {}), tab: name, inspect: activeInspect });
 		if (activeScope === 'session' && !SESSION_TABS.has(name)) {
@@ -1882,11 +1898,11 @@
 	/* ------------------------------------------------------ plugin dependency table */
 
 	function renderPluginDeps() {
-		const rows = (state.plugins && state.plugins.dependencies) || [];
+		const rows = (state && state.plugins && state.plugins.dependencies) || [];
 		const node = $('pg-deps');
 		node.innerHTML = '';
 		const head = document.createElement('tr');
-		for (const header of ['plugin', 'layer', 'provides', 'state']) {
+		for (const header of ['plugin', 'state']) {
 			const th = document.createElement('th');
 			th.textContent = header;
 			head.append(th);
@@ -1901,13 +1917,6 @@
 			name.textContent = row.id;
 			name.className = 'mono';
 			tr.append(name);
-			const layer = document.createElement('td');
-			layer.textContent = row.group || '';
-			tr.append(layer);
-			const provides = document.createElement('td');
-			provides.textContent = row.provides.join(', ');
-			provides.className = 'mono';
-			tr.append(provides);
 			// The services a plugin needs and who provides them live in the dependency tree below:
 			// the row stays one line per plugin, and the click is what asks for the wiring.
 			const status = document.createElement('td');
@@ -1922,6 +1931,250 @@
 			tr.addEventListener('click', () => post({ type: 'pluginTree', id: row.id }));
 			node.append(tr);
 		}
+	}
+
+	/* ------------------------------------------------------ assembled message sequence */
+
+	function requestInspectPrompts() {
+		inspectPromptsData = null;
+		inspectPromptsLoading = true;
+		renderInspectPrompts();
+		post({ type: 'inspectPrompts' });
+	}
+
+	/** One-line preview of a message: its text, else its tool calls, else its tool result. */
+	function messagePreviewText(message) {
+		const content = String(message.content || '').replace(/\s+/g, ' ').trim();
+		if (content) {
+			return content.length > 220 ? content.slice(0, 220) + '…' : content;
+		}
+		const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
+		if (calls.length) {
+			const text = calls.map((call) => call.name + '(' + (call.arguments || '') + ')').join(' · ');
+			return text.length > 220 ? text.slice(0, 220) + '…' : text;
+		}
+		if (message.toolCallId) {
+			return 'tool result · ' + message.toolCallId;
+		}
+		return '(empty)';
+	}
+
+	/** The small right-hand note on a message row. */
+	function messageNote(message) {
+		const calls = Array.isArray(message.toolCalls) ? message.toolCalls.length : 0;
+		if (calls) {
+			return calls + ' tool' + (calls === 1 ? '' : 's');
+		}
+		const length = String(message.content || '').length;
+		return length ? length.toLocaleString() + ' chars' : '';
+	}
+
+	/** A hint paragraph used inside the message list for loading and empty states. */
+	function messageListHint(text) {
+		const hint = document.createElement('p');
+		hint.className = 'hint';
+		hint.textContent = text;
+		return hint;
+	}
+
+	function appendInspectMeta(meta, text, className) {
+		const span = document.createElement('span');
+		span.className = 'inspect-prompts-meta-item' + (className ? ' ' + className : '');
+		span.textContent = text;
+		meta.append(span);
+	}
+
+	function inspectMessageRow(message, index) {
+		const roleName = String(message.role || 'unknown');
+		const row = document.createElement('button');
+		row.type = 'button';
+		row.className = 'inspect-message inspect-message-' + roleName;
+		row.title = 'Message #' + (index + 1) + ' · ' + roleName;
+
+		const number = document.createElement('span');
+		number.className = 'inspect-message-index';
+		number.textContent = '#' + (index + 1);
+
+		const role = document.createElement('span');
+		role.className = 'inspect-message-role';
+		role.textContent = roleName.toUpperCase();
+
+		const preview = document.createElement('span');
+		preview.className = 'inspect-message-preview';
+		preview.textContent = messagePreviewText(message);
+
+		const note = document.createElement('span');
+		note.className = 'inspect-message-note';
+		note.textContent = messageNote(message);
+
+		row.append(number, role, preview, note);
+		row.addEventListener('click', () => openInspectMessageDialog(message, index, row));
+		return row;
+	}
+
+	function renderInspectPrompts() {
+		const list = $('inspect-prompts-list');
+		const meta = $('inspect-prompts-meta');
+		if (!list || !meta) {
+			return;
+		}
+		list.innerHTML = '';
+		meta.textContent = '';
+		const preview = inspectPromptsData;
+		if (!preview) {
+			list.append(messageListHint(inspectPromptsLoading ? 'Reading the assembled messages…' : 'Open this tab to read the assembled messages.'));
+			return;
+		}
+		if (!preview.sessionId) {
+			list.append(messageListHint('No active chat.'));
+			return;
+		}
+		const messages = Array.isArray(preview.messages) ? preview.messages : [];
+		appendInspectMeta(meta, 'Chat: ' + (preview.title || preview.sessionId), 'inspect-prompts-meta-chat');
+		appendInspectMeta(meta, 'model: ' + (preview.model || '—'));
+		appendInspectMeta(meta, 'context: ' + (preview.contextForm || '—'));
+		appendInspectMeta(meta, messages.length + ' messages');
+		appendInspectMeta(meta, '~' + Number(preview.tokens || 0).toLocaleString() + ' tokens');
+		if (!messages.length) {
+			list.append(messageListHint('This chat has no messages yet.'));
+			return;
+		}
+		for (let index = 0; index < messages.length; index += 1) {
+			list.append(inspectMessageRow(messages[index], index));
+		}
+	}
+
+	function closeInspectMessageDialog() {
+		if (!inspectMessageDialog) {
+			return;
+		}
+		inspectMessageDialog.remove();
+		inspectMessageDialog = null;
+		const opener = inspectMessageDialogOpener;
+		inspectMessageDialogOpener = null;
+		if (opener && opener.isConnected) {
+			opener.focus();
+		}
+	}
+
+	function prettyToolArguments(value) {
+		if (typeof value !== 'string') {
+			return JSON.stringify(value, null, 2);
+		}
+		try {
+			return JSON.stringify(JSON.parse(value), null, 2);
+		} catch {
+			return value;
+		}
+	}
+
+	function inspectDialogLabel(text) {
+		const label = document.createElement('label');
+		label.textContent = text;
+		return label;
+	}
+
+	function inspectDialogView(text) {
+		const view = document.createElement('pre');
+		view.className = 'pr-view';
+		view.textContent = text;
+		return view;
+	}
+
+	function openInspectMessageDialog(message, index, opener) {
+		closeInspectMessageDialog();
+		inspectMessageDialogOpener = opener || null;
+
+		const overlay = document.createElement('div');
+		overlay.className = 'pr-dialog';
+		overlay.setAttribute('role', 'dialog');
+		overlay.setAttribute('aria-modal', 'true');
+		overlay.addEventListener('click', (event) => {
+			if (event.target === overlay) {
+				closeInspectMessageDialog();
+			}
+		});
+		overlay.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				closeInspectMessageDialog();
+			}
+		});
+
+		const card = document.createElement('div');
+		card.className = 'pr-dialog-card';
+		const head = document.createElement('div');
+		head.className = 'pr-dialog-head';
+		const title = document.createElement('span');
+		title.className = 'pr-dialog-title';
+		title.textContent = 'Message #' + (index + 1) + ' · ' + (message.role || 'unknown');
+		overlay.setAttribute('aria-label', title.textContent);
+		const closeIcon = document.createElement('button');
+		closeIcon.type = 'button';
+		closeIcon.className = 'icon';
+		closeIcon.textContent = '×';
+		closeIcon.title = 'Close';
+		closeIcon.setAttribute('aria-label', 'Close');
+		closeIcon.addEventListener('click', () => closeInspectMessageDialog());
+		head.append(title, closeIcon);
+
+		const meta = document.createElement('p');
+		meta.className = 'hint';
+		const contentLength = String(message.content || '').length;
+		const metaParts = ['role: ' + (message.role || 'unknown'), contentLength + ' chars'];
+		if (typeof message.at === 'number') {
+			metaParts.push('at: ' + new Date(message.at).toLocaleString());
+		}
+		if (message.toolCallId) {
+			metaParts.push('tool call: ' + message.toolCallId);
+		}
+		meta.textContent = metaParts.join(' · ');
+
+		const body = document.createElement('div');
+		body.className = 'pr-dialog-body';
+		body.append(inspectDialogLabel('Content'), inspectDialogView(message.content || '(empty)'));
+
+		if (message.reasoning) {
+			body.append(inspectDialogLabel('Reasoning'), inspectDialogView(message.reasoning));
+		}
+		const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
+		if (calls.length) {
+			body.append(inspectDialogLabel('Tool calls'));
+			for (const call of calls) {
+				body.append(inspectDialogView(call.name + '\n' + prettyToolArguments(call.arguments)));
+			}
+		}
+		if (Array.isArray(message.attachments) && message.attachments.length) {
+			body.append(inspectDialogLabel('Attachments'), inspectDialogView(JSON.stringify(message.attachments, null, 2)));
+		}
+		const raw = document.createElement('details');
+		const summary = document.createElement('summary');
+		summary.textContent = 'Raw message JSON';
+		const rawView = document.createElement('pre');
+		rawView.className = 'pr-view';
+		rawView.textContent = JSON.stringify(message, null, 2);
+		raw.append(summary, rawView);
+		body.append(raw);
+
+		const foot = document.createElement('div');
+		foot.className = 'pr-dialog-foot';
+		const close = document.createElement('button');
+		close.type = 'button';
+		close.className = 'secondary';
+		close.textContent = 'Close';
+		close.addEventListener('click', () => closeInspectMessageDialog());
+		foot.append(close);
+
+		card.append(head, body, foot);
+		overlay.append(card);
+		inspectMessageDialog = overlay;
+		document.body.append(overlay);
+		closeIcon.focus();
+	}
+
+	const inspectPromptsRefresh = $('inspect-prompts-refresh');
+	if (inspectPromptsRefresh) {
+		inspectPromptsRefresh.addEventListener('click', requestInspectPrompts);
 	}
 
 	/* ------------------------------------------------------------------ mcp & tools */
@@ -2923,7 +3176,11 @@
 				renderPlugins();
 				break;
 			case 'inspect':
-				renderPluginDeps();
+				if (activeInspect === 'plugins') {
+					renderPluginDeps();
+				} else if (activeInspect === 'prompts') {
+					renderInspectPrompts();
+				}
 				break;
 			default:
 				break;
@@ -2978,6 +3235,13 @@
 				acceptPrompts(message.prompts, message.saved === true);
 				if (message.saved === true) {
 					status('Prompts saved.');
+				}
+				break;
+			case 'inspectPrompts':
+				inspectPromptsData = message.preview || null;
+				inspectPromptsLoading = false;
+				if (activeTab === 'inspect' && activeInspect === 'prompts') {
+					renderInspectPrompts();
 				}
 				break;
 			case 'models': {

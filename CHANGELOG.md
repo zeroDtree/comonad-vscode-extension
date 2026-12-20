@@ -43,6 +43,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- feat(settings): Inspect → Plugins drops the Layer and Provides columns; Inspect → Prompts shows the assembled message sequence as a color-coded list with a full-message view.
 - feat(settings): add a Session scope for per-chat settings; chat composer picks (model, reasoning, context window, mode, approval, sandbox and plan Build) now default to the active chat instead of the workspace file.
 - fix(settings): collapsed choice controls show only the short label; the full description remains in the option tooltip and above the control.
 - perf(sessions): cache loaded chat documents and coalesce session refreshes so switching or creating a chat no longer reparses every session file.

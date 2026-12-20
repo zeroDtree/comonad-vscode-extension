@@ -2886,11 +2886,11 @@ suite('Comonad domain', () => {
 
 	test('Prompts is a top-level tab: Comonad blocks and tool definitions, editable and sortable', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
-		// Prompts left Inspect: it is a first-class tab with its own pane.
+		// Prompts is a first-class editing tab; Inspect has its own read-only assembled-message view.
 		assert.match(panel, /tabButton\('prompts'/, 'the panel has a Prompts tab');
 		assert.match(panel, /data-pane="prompts"/, 'and a pane for it');
-		assert.ok(!/data-inspect="prompts"/.test(panel), 'Inspect no longer has a Prompts sub-tab');
-		assert.ok(!/data-inspect-pane="prompts"/.test(panel), 'nor a prompt pane');
+		assert.match(panel, /data-inspect="prompts"/, 'Inspect has the assembled-message sub-tab');
+		assert.match(panel, /data-inspect-pane="prompts"/, 'and a pane for it');
 		assert.match(panel, /tabButton\('inspect'/, 'Inspect is still there');
 		assert.match(panel, /data-inspect="flow"[^>]*>Tool Policy Flow \(TPF\)</, 'with the tool policy flow');
 		assert.match(panel, /data-inspect="plugins"/, 'and the plugin dependency view');
@@ -2923,6 +2923,71 @@ suite('Comonad domain', () => {
 		assert.match(css, /\.pr-row\s*\{/, 'with a row per prompt');
 		assert.match(css, /\.pr-item\s*\{/, 'and a card that can be dragged');
 		assert.match(css, /\.pr-dialog\s*\{/, 'the row sheet has its own overlay');
+	});
+
+	test('Inspect has a Prompts sub-tab for the assembled message sequence', () => {
+		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const guest = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.js'), 'utf8');
+		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.css'), 'utf8');
+		assert.match(panel, /data-inspect="prompts"[^>]*>Prompts</, 'Inspect has a Prompts sub-tab');
+		assert.match(panel, /data-inspect-pane="prompts" hidden/, 'and a pane for it');
+		assert.match(panel, /class="inspect-prompts-pane"/, 'the pane has its own layout container');
+		assert.match(panel, /id="inspect-prompts-list"/, 'and a message list, not a raw <pre>');
+		assert.ok(!/<pre id="inspect-prompts"/.test(panel), 'the old JSON dump is gone');
+		assert.match(panel, /case 'inspectPrompts'/, 'the host answers the pane request on demand');
+		assert.match(panel, /ctx\.agent\.promptPreview\(\)/, 'with the agent’s assembled messages');
+		assert.match(guest, /function renderInspectPrompts\(/, 'the guest renders the message sequence');
+		assert.ok(!/JSON\.stringify\(preview\.messages/.test(guest), 'the pane is a list, not a JSON dump');
+		assert.match(guest, /function messagePreviewText\(/, 'it builds a one-line preview per message');
+		assert.match(guest, /function openInspectMessageDialog\(/, 'and opens the full message dialog');
+		assert.match(guest, /type: 'inspectPrompts'/, 'and asks for it when the tab opens');
+		assert.match(guest, /case 'inspectPrompts':/, 'and caches the answer');
+		assert.match(css, /\.inspect-prompts-pane\s*\{[^}]*width:\s*100%/, 'the pane has an explicit full width');
+		assert.match(css, /\.inspect-message-list\s*\{[^}]*width:\s*100%/, 'and so does the message list');
+		for (const role of ['system', 'user', 'assistant', 'tool']) {
+			assert.match(css, new RegExp('\\.inspect-message-' + role + '\\b'), `the ${role} role has its own color class`);
+		}
+	});
+
+	test('the agent previews the assembled message sequence', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const empty = await kernel.ctx.agent.promptPreview();
+			assert.deepStrictEqual(empty.messages, [], 'no active chat yields an empty message list');
+			assert.strictEqual(empty.sessionId, '');
+
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'inspect-preview');
+			session.transcript = [
+				{ role: 'user', content: 'u_aaa', at: 100 },
+				{ role: 'assistant', content: 'a_aaa', at: 101 },
+				{ role: 'tool', content: 't_aaa', toolCallId: 'call-1', at: 102 },
+			];
+			session.runtime = [{ at: 100, text: 'Runtime state for this turn (not a new request; use it as context):\nMode: ro.' }];
+			kernel.ctx.sessions.save(session);
+
+			const preview = await kernel.ctx.agent.promptPreview(session.id);
+			assert.strictEqual(preview.sessionId, session.id);
+			assert.strictEqual(preview.messages[0]?.role, 'system', 'the system prompt leads the request');
+			assert.match(preview.messages[0]?.content ?? '', /You are Comonad/, 'and carries the identity block');
+			const runtimeAt = preview.messages.findIndex((message) => message.role === 'user' && /Runtime state for this turn/.test(message.content));
+			const promptAt = preview.messages.findIndex((message) => message.role === 'user' && message.content === 'u_aaa');
+			assert.ok(runtimeAt >= 0, 'the runtime snapshot travels as a user message');
+			assert.ok(promptAt > runtimeAt, 'and sits before its prompt');
+			assert.ok(preview.tools.every((tool) => !('execute' in tool)), 'tools are declarations only, not ToolSpec functions');
+			assert.ok(preview.tokens > 0, 'the preview reports its estimated size');
+
+			session.contextForm = 'token';
+			kernel.ctx.sessions.save(session);
+			const tokenPreview = await kernel.ctx.agent.promptPreview(session.id);
+			assert.ok(!tokenPreview.messages.some((message) => message.role === 'tool'), 'the token form drops tool traffic');
+
+			session.contextForm = 'raw';
+			kernel.ctx.sessions.save(session);
+			const rawPreview = await kernel.ctx.agent.promptPreview(session.id);
+			assert.ok(rawPreview.messages.some((message) => message.role === 'tool'), 'the raw form keeps the full record');
+		} finally {
+			await kernel.dispose();
+		}
 	});
 
 	test('the agent tab carries the command timeout override', () => {
@@ -4491,6 +4556,9 @@ suite('Cordis kernel', () => {
 		assert.match(panel, /case 'pluginTree'/, 'the host answers the per-row drill-down');
 		assert.match(panel, /dependencies = pluginDependencies\(\)|dependencies: pluginDependencies\(\)/, 'and pushes what the table is built from');
 		assert.match(script, /function renderPluginDeps\(/, 'the pane is a table');
+		assert.match(script, /for \(const header of \['plugin', 'state'\]\)/, 'the table lists the plugin and its state only');
+		assert.ok(!/row\.group \|\|/.test(script), 'the layer column is not rendered');
+		assert.ok(!/row\.provides\.join/.test(script), 'the provides column is not rendered');
 		assert.match(script, /action: \'pluginTree\'|type: 'pluginTree'/, 'whose rows can be picked');
 		// The diagram was asked for and then not wanted: nothing here may draw the tree as Mermaid.
 		assert.ok(!/pg-graph|pluginGraph|schedulePluginGraph/.test(panel), 'the host sends no diagram');
@@ -4909,6 +4977,9 @@ suite('Cordis kernel', () => {
 			const scripts = [...document.matchAll(/<script nonce="[^"]*" src="([^"]+)"/g)].map((match) => basename(decodeURIComponent(match[1])));
 			assert.deepStrictEqual(scripts, ['settings.js'], 'the host’s client is the only guest script');
 			assert.match(document, /id="plugins-install"/, 'and the host’s own tabs are still there');
+			assert.match(document, /class="inspect-prompts-pane"/, 'and the assembled-message pane container is in the document');
+			assert.match(document, /id="inspect-prompts-list"/, 'with its message list');
+			assert.match(document, /id="inspect-prompts-meta"/, 'and metadata line');
 			assert.match(document, /id="timeout-override"[^>]*data-key="commandTimeoutOverride"/, 'including the timeout override');
 			assert.match(document, /id="approval-response"[^>]*data-key="approvalResponse"/, 'the approval response policy control');
 			assert.match(document, /id="sandbox-mode"[^>]*data-key="sandboxMode"/, 'the sandbox mode control');

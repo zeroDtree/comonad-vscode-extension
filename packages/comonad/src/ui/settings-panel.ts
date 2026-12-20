@@ -975,6 +975,10 @@ export function settingsPanel(ctx: Context): void {
 					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice() });
 					break;
 				}
+				case 'inspectPrompts': {
+					void panel.webview.postMessage({ type: 'inspectPrompts', preview: await ctx.agent.promptPreview() });
+					break;
+				}
 				case 'savePrompts': {
 					const scope = fileScope(message.scope);
 					const prompts = parsePromptLayout(message.prompts);
@@ -1588,7 +1592,7 @@ ${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent c
 ${tabButton('mcp', 'MCP', 'MCP — servers and their status', TAB_ICONS.mcp)}
 ${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
 ${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
-${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow and plugin dependencies', TAB_ICONS.inspect)}
+${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and assembled messages', TAB_ICONS.inspect)}
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
     </nav>
     <div id="side-foot">
@@ -2024,7 +2028,8 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h1 class="page-title">Inspect</h1>
     <nav id="inspect-tabs" role="tablist" aria-label="Inspect">
       <button class="subtab" type="button" role="tab" data-inspect="flow" title="Tool Policy Flow — how one tool call is gated">Tool Policy Flow (TPF)</button>
-      <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired: what each plugin provides, and what needs it">Plugins</button>
+      <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired, and what needs it">Plugins</button>
+      <button class="subtab" type="button" role="tab" data-inspect="prompts" title="Prompts — the assembled message sequence sent to the model">Prompts</button>
     </nav>
 
     <div data-inspect-pane="flow">
@@ -2038,16 +2043,38 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <div class="field">
           <label>Plugins</label>
           <p class="hint">
-            What the tree is wired with, plugin by plugin: what each one <strong>provides</strong> (a
-            service other plugins can inject) and its state. Pick a plugin for its dependency tree: the
-            services it <strong>needs</strong> and who provides each, what it waits for when nobody does,
-            and the whole chain that goes down with it.
+            What the tree is wired with, plugin by plugin, and its state. Pick a plugin for its
+            dependency tree: the services it <strong>needs</strong> and who provides each, what it waits
+            for when nobody does, and the whole chain that goes down with it.
           </p>
           <div class="table-scroll"><table id="pg-deps"></table></div>
         </div>
         <div class="field" id="pg-detail-wrap" hidden>
           <label id="pg-detail-title">Dependency tree</label>
           <pre id="pg-detail" class="pr-view"></pre>
+        </div>
+      </div>
+    </div>
+
+    <div data-inspect-pane="prompts" hidden>
+      <div class="group">
+        <div class="field">
+          <label>Prompts</label>
+          <div class="inspect-prompts-pane">
+            <p class="hint">
+              The assembled message sequence for this chat: the composed system prompt, any compressed
+              summary, the runtime snapshots each prompt travels with, and the model-visible history in
+              send order. Pick a message to read its full prompt. This pane reads the request before
+              automatic compaction or tool-output trimming, so a request near the window limit may be
+              shortened when it is actually sent. Attachments appear as metadata only; their bytes are
+              resolved when the request is sent.
+            </p>
+            <div id="inspect-prompts-meta" class="inspect-prompts-meta"></div>
+            <div id="inspect-prompts-list" class="inspect-message-list" role="list" aria-label="Assembled messages"></div>
+            <div class="row">
+              <button class="secondary" id="inspect-prompts-refresh" type="button" title="Rebuild the message sequence from the current chat">Refresh</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
