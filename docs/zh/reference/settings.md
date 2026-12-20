@@ -2,14 +2,22 @@
 
 设置保存在 Comonad 自己的文件中，而不是 VS Code 配置里：
 
-| 作用域 | 文件 | 含义 |
+| 作用域 | 存储位置 | 含义 |
 | --- | --- | --- |
 | **User** | `~/.comonad/settings.json` | 所有工作区的默认值 |
 | **Workspace** | `<workspace>/.comonad/settings.json` | 仅当前工作区；provider 条目按 id 覆盖用户层 |
+| **Session** | 当前聊天记录（`sessions/<id>.json`） | 仅当前聊天；在 User/Workspace 之上的稀疏覆盖 |
 
-Settings 面板顶部的 Scope 选择器决定保存写入哪个文件；打开面板时，若有已打开且受信任的工作区文件夹，
-默认选中 **Workspace**，否则选中 **User**。标量键在 workspace 有值时覆盖用户层。
-键在文件中不带前缀（用 `model`，而不是 `comonad.model`）。
+Settings 面板顶部的 Scope 选择器决定保存写入哪个层；打开面板时，若有已打开且受信任的工作区文件夹，
+默认选中 **Workspace**，否则选中 **User**。标量键按 **User → Workspace → Session** 的顺序解析；
+Session 值只在当前聊天明确覆盖该键时存在。键在文件中不带前缀（用 `model`，而不是 `comonad.model`）。
+
+**Session scope 只用于聊天行为相关设置**：`model`、`reasoningEffort`、`contextWindow`、
+`contextForm`、`mode`、`approval`、`dangerousCommands`、`approvalResponse`、`network`、
+`sandboxMode`、`workingDirectory`、`commandTimeout`、`commandTimeoutOverride`、`denyReadPaths`、
+`planDirectory`、`budget`、`permissions`、`compactionHeadroom`、`compactionRetainPercent`。
+Providers、MCP servers、Tools、Prompts、Subagents、Plugins 等机器/工作区级资源仍只支持
+User/Workspace；在 Session scope 下 Settings 面板会禁用这些页签。
 
 Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user 层，再取 workspace 层；workspace 的同 id
 条目原地覆盖，新 id 追加。`null` 表示在该 scope 禁用这个 provider。**没有内置 provider**：两层都为空时
@@ -17,9 +25,10 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 表示该层没有 override。
 
 聊天输入区里的选择——**Model**、**Reasoning**、**Context window**，以及 **Mode**、**Tool approval**、
-**Sandbox** 三个策略胶囊（包括计划卡片的 **Build**）——有受信任的工作区时写入当前工作区，否则写入
-用户文件。Add Provider、key/env 控件写当前 Settings 选中的 scope。因此不同项目的两个窗口各自保留
-自己的选择。多根工作区使用第一个文件夹。
+**Sandbox** 三个策略胶囊（包括计划卡片的 **Build**）——默认写入当前聊天的 **Session** 层。
+新聊天从 User/Workspace 的值开始；Fork 会复制源聊天的 Session 值。Add Provider、key/env 控件仍写
+当前 Settings 选中的 scope，因为 provider 是共享资源。因此不同项目的两个窗口各自保留自己的选择。
+多根工作区使用第一个文件夹。要清除当前聊天的所有覆盖，使用 Session scope 中的 **Reset chat**。
 
 工作区文件只在受信任的工作区中读取和写入。Model、显示与策略标签页的控件即时保存；运行中的回合保持
 它开始时的策略，所以改动从下一条消息开始生效。

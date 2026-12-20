@@ -3066,26 +3066,27 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('the chat composer saves its picks to the workspace first', () => {
+	test('the chat composer saves its picks to the active session', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.match(
 			panel,
-			/const composerScope = \(\): SettingsScope => workspaceFirstScope\(ctx\.settings\.workspace\(\), ctx\.settings\.trusted\(\)\)/,
-			'the composer asks the live workspace and its trust',
+			/const sessionTarget = \(\): Session => ctx\.sessions\.active\(\) \?\? ctx\.sessions\.ensureActive\(ctx\.agent\.policyFor\(\)\)/,
+			'the composer resolves the active chat (or a draft) as the target',
 		);
+		assert.ok(!panel.includes('composerScope'), 'the old file-scoped composer helper is gone');
+		assert.match(panel, /ctx\.sessions\.updateSettings\(sessionTarget\(\), patch\)/, 'the helper writes the Session layer');
 		for (const call of [
-			"ctx.settings.update('reasoningEffort', effort, composerScope())",
-			"ctx.settings.update('contextWindow', window, composerScope())",
-			"ctx.settings.update('model', model, composerScope())",
-			"ctx.settings.update('model', modelPick, composerScope())",
-			"ctx.settings.applyPolicy({ mode: buildMode }, composerScope())",
-			"ctx.settings.applyPolicy({ mode: message.mode as WorkMode }, composerScope())",
-			"ctx.settings.applyPolicy({ approval: message.approval as Approval }, composerScope())",
-			"ctx.settings.applyPolicy({ sandboxMode: message.sandboxMode as SandboxMode }, composerScope())",
+			'saveSessionSettings({ mode: message.mode as WorkMode })',
+			'saveSessionSettings({ approval: message.approval as Approval })',
+			'saveSessionSettings({ sandboxMode: message.sandboxMode as SandboxMode })',
+			'saveSessionSettings({ reasoningEffort: asReasoningEffort(message.effort) })',
+			'saveSessionSettings({ contextWindow: Math.max(0, Number(message.window) || 0) })',
+			'saveSessionSettings({ model })',
 		]) {
-			assert.ok(panel.includes(call), `${call} saves to the composer scope`);
+			assert.ok(panel.includes(call), `${call} writes the active chat`);
 		}
+		assert.match(panel, /ctx\.sessions\.updateSettings\(session, \{[\s\S]*?mode: buildMode/, 'the plan card writes its model and mode to the chat');
 		const status = readFileSync(join(root, 'src', 'ui', 'status.ts'), 'utf8');
 		assert.ok(!status.includes('composerScope'), 'the status bar keeps the implicit rule');
 	});
@@ -3208,6 +3209,9 @@ suite('Comonad domain', () => {
 		}
 		assert.ok(panel.includes('DANGER_LABELS'), 'the policy labels are sent to the guest');
 		assert.ok(js.includes("fillSelect($('dangerous-commands')"), 'the guest fills the control');
+		assert.match(js, /function choiceName\(label\)/, 'the guest has a short label helper');
+		assert.match(js, /optionNode\.textContent = choiceName\(entry\[1\]\)/, 'choice options display their short label');
+		assert.match(js, /optionNode\.title = String\(entry\[1\]/, 'the full label stays available as a tooltip');
 		assert.ok(js.includes("'dangerReview'"), 'the routing row is wired');
 	});
 
@@ -4872,6 +4876,9 @@ suite('Cordis kernel', () => {
 			assert.match(document, /class="scope-title">[\s\S]*?Scope<\/span>/, 'and names itself on one line');
 			assert.match(document, /data-scope="user"/, 'with the user scope');
 			assert.match(document, /data-scope="workspace"/, 'and the workspace scope');
+			assert.match(document, /data-scope="session"/, 'and the per-chat session scope');
+			assert.match(document, /data-session-available="false"/, 'the first paint knows whether a chat exists');
+			assert.match(document, /id="agent-model"/, 'the Agent tab carries a model control');
 			assert.match(document, /data-scope="workspace"[^>]*aria-checked="true"/, 'a trusted folder opens on workspace');
 			assert.match(document, /data-scope="user"[^>]*aria-checked="false"/, 'with user unselected');
 			assert.match(
@@ -4938,6 +4945,10 @@ suite('Cordis kernel', () => {
 			assert.match(hostScript, /dataset\.workspaceFile/, 'and the file paths');
 			assert.match(hostScript, /Changes apply globally/, 'the user hint says what it affects');
 			assert.match(hostScript, /Applies only to this workspace/, 'the workspace hint says what it overrides');
+			assert.match(hostScript, /Applies only to this chat/, 'the session hint says what it affects');
+			assert.match(hostScript, /SESSION_TABS/, 'the client knows which tabs Session can edit');
+			assert.match(hostScript, /sessionConfig/, 'the client keeps the chat-effective config beside the global one');
+			assert.match(hostScript, /configOf/, 'and chooses the right effective view per scope');
 			assert.match(hostScript, /scope: activeScope/, 'every save payload carries the selected scope');
 			assert.match(hostScript, /type: 'openConfig'/, 'and the path asks the host to open the file');
 			assert.match(hostScript, /const SIDE_MIN = 132;/, 'the drag minimum matches the CSS floor');
@@ -4999,6 +5010,11 @@ suite('Cordis kernel', () => {
 			assert.match(css, /\.field\.field--row \{[^}]*column-gap: 20px;/, 'the row gap is tight');
 			assert.match(
 				css,
+				/\.field\.field--row > select\.control \{[^}]*width: max-content;[^}]*min-width: 0;/,
+				'row selects size to their short labels',
+			);
+			assert.match(
+				css,
 				/\.field\.field--row > \.row \{[^}]*justify-content: flex-end;[^}]*max-width: 280px;/,
 				'action rows align to the right within a bounded width',
 			);
@@ -5011,7 +5027,7 @@ suite('Cordis kernel', () => {
 			assert.match(panelSource, /settingsFiles/, 'and the state names both files');
 			const renderSites = panelSource.split('\n').filter((line) => line.includes('settingsDocument(panel.webview'));
 			assert.strictEqual(renderSites.length, 1, 'the document is rendered in one place');
-			assert.match(renderSites[0]!, /scopeState\(\)/, 'the document and the state agree');
+			assert.match(renderSites[0]!, /scopeState\(initialScope\)/, 'the document and the state agree');
 		} finally {
 			panel.dispose();
 			await kernel.dispose();
@@ -5087,6 +5103,7 @@ suite('Cordis kernel', () => {
 		assert.match(guest, /local host disconnected/, 'a stale row says why it is stale');
 		const fillModels = guest.slice(guest.indexOf('function fillModels('), guest.indexOf('/** The routing pair'));
 		assert.match(fillModels, /refreshModelCombo\(node\)/, 'the empty branch resyncs the visible combo');
+		assert.ok(!fillModels.includes('choiceName'), 'model options keep their full names');
 		assert.match(chat, /Comonad: Reconnect Local Model Host/, 'the chat status line offers the command');
 	});
 
@@ -5754,6 +5771,47 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(saved?.contextForm, 'token');
 			assert.strictEqual(saved?.reasoningEffort, 'high');
 			assert.strictEqual(saved?.contextWindow, 0);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('session scope overrides settings for one chat without touching settings files', async () => {
+		const kernel = await createTestKernel();
+		try {
+			kernel.host.workspaceValues.model = 'workspace-model';
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'session-scope');
+			const writes = kernel.host.writes.length;
+			kernel.ctx.sessions.updateSettings(session, {
+				model: 'session-model',
+				mode: 'aw',
+				workingDirectory: '/tmp/session-project',
+				budget: { turns: 3, tools: 0, tokens: 0, milliseconds: 0 },
+				permissions: { allow: ['read_file'], ask: [], deny: [] },
+				contextForm: 'raw',
+				reasoningEffort: 'high',
+				contextWindow: 12_345,
+			});
+			assert.strictEqual(kernel.ctx.settings.get().model, 'workspace-model', 'the file layers are untouched');
+			assert.strictEqual(kernel.ctx.settings.get(session).model, 'session-model', 'the chat sees its own model');
+			assert.strictEqual(kernel.ctx.settings.get(session).workingDirectory, '/tmp/session-project');
+			assert.strictEqual(kernel.ctx.settings.get(session).contextForm, 'raw');
+			assert.strictEqual(kernel.ctx.settings.get(session).reasoningEffort, 'high');
+			assert.strictEqual(kernel.ctx.settings.get(session).contextWindow, 12_345);
+			assert.strictEqual(kernel.ctx.agent.policyFor(session).workMode, 'aw', 'policyFor reads the chat policy');
+			assert.strictEqual(kernel.ctx.agent.policyFor(session).rules?.allow[0]?.tool, 'read_file');
+			assert.strictEqual(kernel.host.writes.length, writes, 'a Session write never reaches a settings file');
+			session.transcript.push({ role: 'user', content: 'hi' });
+			kernel.ctx.sessions.save(session);
+			const saved = kernel.ctx.sessions.get('session-scope');
+			assert.strictEqual(saved?.settings?.model, 'session-model', 'Session settings persist with the chat');
+			assert.strictEqual(saved?.policy?.model, 'session-model', 'the policy mirror is saved too');
+			const fork = kernel.ctx.sessions.fork('session-scope');
+			assert.strictEqual(kernel.ctx.settings.get(fork).model, 'session-model', 'a fork inherits the Session layer');
+			const other = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'other');
+			assert.strictEqual(kernel.ctx.settings.get(other).model, 'workspace-model', 'another chat stays on the workspace value');
+			kernel.ctx.sessions.resetSettings(session);
+			assert.strictEqual(kernel.ctx.settings.get(session).model, 'workspace-model', 'reset returns to inheritance');
 		} finally {
 			await kernel.dispose();
 		}

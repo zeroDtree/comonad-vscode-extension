@@ -10,7 +10,7 @@ import {
 import { BUILTIN_ROLES, READ_ONLY_GRANT, type AgentRole, type SubagentGrant } from '../lib/agents';
 import { normalizeBudget, type BudgetLimits, type SubagentBudgetMode } from '../lib/budget';
 import { asReasoningEffort } from '../lib/effort';
-import { asApproval, asApprovalResponse, asDangerPolicy, asStoredWorkMode, asWorkMode, parseRules, type RuleSet } from '../lib/policy';
+import { asApproval, asApprovalResponse, asDangerPolicy, asStoredWorkMode, asWorkMode, MODE_CAPS, parseRules, type RuleSet } from '../lib/policy';
 import {
 	DEFAULT_COMPACTION_HEADROOM,
 	DEFAULT_COMPACTION_RETAIN_PERCENT,
@@ -21,7 +21,7 @@ import {
 } from '../lib/prompt';
 import { parsePromptLayout, parseToolLayout, type PromptBlockSetting, type ToolPromptSetting } from '../lib/prompt-layout';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
-import type { Approval, ApprovalResponse, Capability, DangerPolicy, ReasoningEffort, SandboxMode, WorkMode } from '../lib/types';
+import type { Approval, ApprovalResponse, Capability, DangerPolicy, ReasoningEffort, SandboxMode, SessionPolicy, WorkMode } from '../lib/types';
 import type { Host, SettingsScope } from './host';
 
 /** Typed view over the `comonad.*` settings section. */
@@ -638,6 +638,27 @@ export interface Config {
 	toolPrompts: ToolPromptSetting[];
 }
 
+/** Build the policy a turn uses from one effective Config snapshot. */
+export function policyFromConfig(config: Config): SessionPolicy {
+	return {
+		workMode: config.mode,
+		capabilities: [...MODE_CAPS[config.mode]],
+		rules: parseRules(config.permissions),
+		approval: config.approval,
+		dangerousCommands: config.dangerousCommands,
+		approvalResponse: config.approvalResponse,
+		network: config.network,
+		sandboxMode: config.sandboxMode,
+		workingDirectory: config.workingDirectory,
+		commandTimeout: config.commandTimeout,
+		commandTimeoutOverride: config.commandTimeoutOverride,
+		denyReadPaths: [...config.denyReadPaths],
+		planDirectory: config.planDirectory,
+		budget: { ...config.budget },
+		model: config.model,
+	};
+}
+
 /**
  * Every settings key the kernel reads, in one place. `Host.config()` reports the keys the manifest
  * declares, so a setting nothing lists is a setting nothing reads back. `as const`
@@ -696,6 +717,33 @@ export const CONFIG_KEYS = [
 	'toolPrompts',
 ] as const satisfies readonly (keyof Config)[];
 
+/**
+ * The keys a chat may override through its Session scope. They are the settings that shape one
+ * conversation's turns; providers, MCP servers, tools, prompts, subagents and plugins remain
+ * shared resources and deliberately stay out of this list.
+ */
+export const SESSION_KEYS = [
+	'mode',
+	'approval',
+	'dangerousCommands',
+	'approvalResponse',
+	'network',
+	'sandboxMode',
+	'workingDirectory',
+	'commandTimeout',
+	'commandTimeoutOverride',
+	'denyReadPaths',
+	'planDirectory',
+	'budget',
+	'permissions',
+	'model',
+	'reasoningEffort',
+	'contextWindow',
+	'contextForm',
+	'compactionHeadroom',
+	'compactionRetainPercent',
+] as const satisfies readonly (keyof Config)[];
+
 /** The Agent tab's keys: the settings a turn's policy is built from. */
 export const AGENT_KEYS = [
 	'model',
@@ -732,6 +780,29 @@ export function asList(value: unknown): string[] {
 				.split('\n')
 				.map((line) => line.trim())
 				.filter(Boolean);
+}
+
+/** The mutable part of a session the Settings service reads and writes for Session scope. */
+export interface SessionSettingsSource {
+	settings?: Record<string, unknown>;
+	contextForm?: ContextForm;
+	reasoningEffort?: ReasoningEffort;
+	contextWindow?: number;
+}
+
+/** A stored session's settings bag, filtered to the keys a chat may override. */
+export function sanitizeSessionSettings(value: unknown): Record<string, unknown> | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return undefined;
+	}
+	const source = value as Record<string, unknown>;
+	const settings: Record<string, unknown> = {};
+	for (const key of SESSION_KEYS) {
+		if (Object.hasOwn(source, key) && source[key] !== undefined) {
+			settings[key] = source[key];
+		}
+	}
+	return Object.keys(settings).length ? settings : undefined;
 }
 
 /**
@@ -941,8 +1012,26 @@ export class Settings extends Service {
 		return this.providerLayerState().errors;
 	}
 
-	get(): Config {
-		const raw = this.host.config();
+	/** The sparse Session layer a chat overlays on the two settings files. */
+	private sessionOverlay(session?: SessionSettingsSource): Record<string, unknown> {
+		if (!session) {
+			return {};
+		}
+		const overlay: Record<string, unknown> = { ...(sanitizeSessionSettings(session.settings) ?? {}) };
+		if (session.contextForm !== undefined) {
+			overlay.contextForm = session.contextForm;
+		}
+		if (session.reasoningEffort !== undefined) {
+			overlay.reasoningEffort = session.reasoningEffort;
+		}
+		if (session.contextWindow !== undefined) {
+			overlay.contextWindow = session.contextWindow;
+		}
+		return overlay;
+	}
+
+	get(session?: SessionSettingsSource): Config {
+		const raw = { ...this.host.config(), ...this.sessionOverlay(session) };
 		const providerState = this.providerLayerState();
 		const effectiveProviders = resolveProviderLayers(providerState.layers.user, providerState.layers.workspace).providers;
 		const folder = this.workspace();
@@ -1047,8 +1136,91 @@ export class Settings extends Service {
 		};
 	}
 
-	rules(): RuleSet {
-		return parseRules(this.get().permissions);
+	rules(session?: SessionSettingsSource): RuleSet {
+		return parseRules(this.get(session).permissions);
+	}
+
+	/**
+	 * Applies a sparse patch to one chat's Session layer. The value is normalized exactly like a
+	 * settings-file save, but only `SESSION_KEYS` may land; everything else is a shared resource.
+	 */
+	updateForSession(session: SessionSettingsSource, patch: Record<string, unknown>): void {
+		const current = this.get(session);
+		const next = normalizeAgentPatch(patch, current);
+		if (Object.hasOwn(patch, 'permissions')) {
+			const value = patch.permissions;
+			if (value && typeof value === 'object' && !Array.isArray(value)) {
+				const permissions = value as Record<string, unknown>;
+				next.permissions = {
+					allow: asList(permissions.allow ?? current.permissions.allow),
+					ask: asList(permissions.ask ?? current.permissions.ask),
+					deny: asList(permissions.deny ?? current.permissions.deny),
+				};
+			}
+		}
+		const settings = { ...(session.settings ?? {}) };
+		let changed = false;
+		for (const key of SESSION_KEYS) {
+			if (!Object.hasOwn(next, key) && !Object.hasOwn(patch, key)) {
+				continue;
+			}
+			const value = (next as Record<string, unknown>)[key] ?? patch[key];
+			if (key === 'contextForm' || key === 'reasoningEffort' || key === 'contextWindow') {
+				if (Object.hasOwn(settings, key)) {
+					delete settings[key];
+					changed = true;
+				}
+			}
+			if (key === 'contextForm') {
+				if (value === undefined) {
+					if (session.contextForm !== undefined) {
+						delete session.contextForm;
+						changed = true;
+					}
+				} else {
+					session.contextForm = value as ContextForm;
+					changed = true;
+				}
+				continue;
+			}
+			if (key === 'reasoningEffort') {
+				if (value === undefined) {
+					if (session.reasoningEffort !== undefined) {
+						delete session.reasoningEffort;
+						changed = true;
+					}
+				} else {
+					session.reasoningEffort = value as ReasoningEffort;
+					changed = true;
+				}
+				continue;
+			}
+			if (key === 'contextWindow') {
+				if (value === undefined) {
+					if (session.contextWindow !== undefined) {
+						delete session.contextWindow;
+						changed = true;
+					}
+				} else {
+					session.contextWindow = value as number;
+					changed = true;
+				}
+				continue;
+			}
+			if (value === undefined) {
+				if (Object.hasOwn(settings, key)) {
+					delete settings[key];
+					changed = true;
+				}
+			} else {
+				settings[key] = value;
+				changed = true;
+			}
+		}
+		session.settings = Object.keys(settings).length ? settings : undefined;
+		if (changed) {
+			this.ctx.emit('settings/changed');
+		}
 	}
 
 	workspace(): string {

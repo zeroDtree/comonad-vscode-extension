@@ -15,6 +15,11 @@ import { describe } from './util';
  */
 
 export type SettingsScope = 'user' | 'workspace';
+/**
+ * Where a settings surface may write. The two files, or the active chat's Session layer — a chat
+ * record, not a settings file, so it never reaches `settingsFile()` or the Host contract.
+ */
+export type SettingsTarget = SettingsScope | 'session';
 export type SettingsData = Record<string, unknown>;
 
 /** The properties a malicious JSON object must not smuggle into a spread. */

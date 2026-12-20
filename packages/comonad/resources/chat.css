@@ -3569,6 +3569,14 @@ footer {
 	flex-direction: column;
 }
 
+.pill-flyout-note {
+	padding: 7px 10px 5px;
+	border-top: 1px solid var(--vscode-widget-border, rgba(127, 127, 127, 0.25));
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	line-height: 1.35;
+}
+
 .pill-flyout-empty {
 	padding: 8px;
 	font-size: 12px;

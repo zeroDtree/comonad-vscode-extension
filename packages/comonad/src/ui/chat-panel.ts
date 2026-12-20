@@ -53,7 +53,7 @@ import {
 	type TaskGraphChildMeta,
 	type TaskNode,
 } from '../lib/task-graph';
-import { workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
+import { workspaceFirstScope } from '../lib/settings-file';
 import { countRaw, formatTokens } from '../lib/tokens';
 import { contextCardOf, type ContextCard, type ContextSnapshot, type ContextWindowSource } from '../lib/context-card';
 import { hasActiveWork } from '../lib/runs';
@@ -247,8 +247,11 @@ export function chatPanel(ctx: Context): void {
 	// mounted here because the chat panel is its only consumer, and its lifetime is the chat's.
 	ctx.plugin(ChatWebviewAssets);
 	const extensionUri = ctx.host.extensionUri as vscode.Uri;
-	/** Composer picks are a project choice: the workspace file when one is open and trusted. */
-	const composerScope = (): SettingsScope => workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted());
+	/** Composer picks are a chat choice: they belong to the active Session, not a settings file. */
+	const sessionTarget = (): Session => ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
+	const saveSessionSettings = (patch: Record<string, unknown>): void => {
+		ctx.sessions.updateSettings(sessionTarget(), patch);
+	};
 	const clients = new Set<vscode.Webview>();
 	const readyClients = new Set<vscode.Webview>();
 	const listeners = new Map<vscode.Webview, vscode.Disposable>();
@@ -468,16 +471,16 @@ export function chatPanel(ctx: Context): void {
 	 * that needs an endpoint belongs on its own message (`refreshModels`).
 	 */
 	const state = (): Record<string, unknown> => {
-		const config = ctx.settings.get();
 		const session = ctx.sessions.active();
+		const config = ctx.settings.get(session);
 		const activeRunning = sessionRunning(session?.id);
 		const all = ctx.sessions.list().filter(inHistory);
-		const effort = session?.reasoningEffort ?? config.reasoningEffort;
+		const effort = config.reasoningEffort;
 		// One resolver decides what this model can be asked for and what the pick becomes.
 		const thinking = ctx.model.thinkingFor(config.model, effort);
 		// Until the provider measures this chat, the card carries the last estimate the agent handed us, still
 		// marked provisional, so a mid-request refresh or a resync does not drop it.
-		const priced = pricedFor(ctx, session?.policy.model);
+		const priced = pricedFor(ctx, config.model);
 		return {
 			type: 'state',
 			card: cardOf(session, priced),
@@ -500,12 +503,12 @@ export function chatPanel(ctx: Context): void {
 			// What the endpoint will actually run, when its ceiling is below the pick: the menu reads
 			// `Max → high` rather than claiming a level the provider does not have.
 			reasoningEffortResolved: thinking.mode === 'level' ? thinking.level : effort,
-			contextWindow: session?.contextWindow ?? config.contextWindow,
+			contextWindow: config.contextWindow,
 			// The window this chat's requests are measured against, which is what the model menu's
 			// `Auto (…)` reads out.
 			windowTokens: session ? ctx.agent.windowFor(session) : 0,
 			// The catalog window, before any per-chat override: the context ladder is bounded by it.
-			modelWindow: ctx.model.modelInfo(session?.policy.model ?? config.model)?.contextWindow ?? 0,
+			modelWindow: ctx.model.modelInfo(config.model)?.contextWindow ?? 0,
 			modes: splitChoices(MODE_LABELS),
 			approvals: splitChoices(APPROVAL_LABELS),
 			sandboxes: splitChoices(SANDBOX_LABELS),
@@ -524,7 +527,7 @@ export function chatPanel(ctx: Context): void {
 			modelLabel: ctx.model.describe(config.model),
 			// The active chat may pin its own model; the disconnect hint follows that one, not the
 			// global default the composer pill shows.
-			sessionModel: session?.policy.model ?? config.model,
+			sessionModel: config.model,
 			// Bridge health travels with the snapshot: a stale local pick must say why it cannot run.
 			localHost: ctx.model.localStatus(),
 			// The list of models to pick from is not part of this snapshot: `refreshModels()` posts it
@@ -2570,16 +2573,16 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'notice', text: 'The chat changed — press Build again.' }, source);
 			return;
 		}
-		if (!sandboxAllowsWrites(ctx.settings.get().sandboxMode)) {
+		if (!sandboxAllowsWrites(ctx.settings.get(session).sandboxMode)) {
 			post({ type: 'notice', text: 'The sandbox is Read only — switch it to Workspace write before building the plan.' }, source);
 			return;
 		}
 		try {
-			if (modelPick) {
-				await ctx.settings.update('model', modelPick, composerScope());
-			}
-			// Only the mode moves: approval, sandbox and network stay exactly as the user set them.
-			await ctx.settings.applyPolicy({ mode: buildMode }, composerScope());
+			// Only the model and mode move: approval, sandbox and network stay exactly as set.
+			ctx.sessions.updateSettings(session, {
+				...(modelPick ? { model: modelPick } : {}),
+				mode: buildMode,
+			});
 		} catch (error) {
 			ctx.log.message(`plan build settings failed: ${describe(error)}`);
 			post({ type: 'notice', text: 'Could not save the model and mode for this build.' }, source);
@@ -2847,8 +2850,9 @@ export function chatPanel(ctx: Context): void {
 							? message.kind
 							: 'file';
 					const query = String(message.query ?? '').slice(0, REFERENCE_LIMITS.queryChars);
-					const policy = ctx.sessions.active()?.policy ?? ctx.agent.policyFor();
-					const settings = ctx.settings.get();
+					const session = ctx.sessions.active();
+					const policy = session ? ctx.agent.policyFor(session) : ctx.agent.policyFor();
+					const settings = ctx.settings.get(session);
 					const result = await mentionResults(
 						kind,
 						query,
@@ -2870,7 +2874,7 @@ export function chatPanel(ctx: Context): void {
 					break;
 				}
 				case 'openSettings':
-					await vscode.commands.executeCommand('comonad.openSettings');
+					await vscode.commands.executeCommand('comonad.openSettings', 'session');
 					break;
 				case 'configureModel':
 					await vscode.commands.executeCommand('comonad.configureModel');
@@ -2961,7 +2965,7 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'setMode':
 					if (typeof message.mode === 'string' && message.mode in MODE_LABELS) {
-						await ctx.settings.applyPolicy({ mode: message.mode as WorkMode }, composerScope());
+						saveSessionSettings({ mode: message.mode as WorkMode });
 					}
 					break;
 				case 'previewPlan':
@@ -2972,51 +2976,38 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'setApproval':
 					if (typeof message.approval === 'string' && message.approval in APPROVAL_LABELS) {
-						await ctx.settings.applyPolicy({ approval: message.approval as Approval }, composerScope());
+						saveSessionSettings({ approval: message.approval as Approval });
 					}
 					break;
 				case 'setSandboxMode':
 					if (typeof message.sandboxMode === 'string' && message.sandboxMode in SANDBOX_LABELS) {
-						await ctx.settings.applyPolicy({ sandboxMode: message.sandboxMode as SandboxMode }, composerScope());
+						saveSessionSettings({ sandboxMode: message.sandboxMode as SandboxMode });
 					}
 					break;
-				case 'setReasoningEffort': {
-					// Persist the pick as well: a new chat starts from the settings, so the effort
-					// chosen here carries over instead of snapping back to `auto`.
-					const effort = asReasoningEffort(message.effort);
-					const session = ctx.sessions.active();
-					if (session) {
-						session.reasoningEffort = effort;
-						ctx.sessions.save(session);
-						ctx.sessions.changed(session.id);
-					}
-					await ctx.settings.update('reasoningEffort', effort, composerScope());
+				case 'setReasoningEffort':
+					saveSessionSettings({ reasoningEffort: asReasoningEffort(message.effort) });
 					break;
-				}
-				case 'setContextWindow': {
-					const window = Math.max(0, Number(message.window) || 0);
-					const session = ctx.sessions.active();
-					if (session) {
-						session.contextWindow = window;
-						ctx.sessions.save(session);
-						ctx.sessions.changed(session.id);
-					}
-					await ctx.settings.update('contextWindow', window, composerScope());
+				case 'setContextWindow':
+					saveSessionSettings({ contextWindow: Math.max(0, Number(message.window) || 0) });
 					break;
-				}
 				case 'setModel': {
 					const model = String(message.model ?? 'auto');
-					// A setup row is not a ref: it opens the slim flow, which stores the final id itself.
+					// A setup row is not a ref: provider configuration is a workspace/user resource.
 					if (model.startsWith('__setup:')) {
 						const rest = model.slice('__setup:'.length);
 						const colon = rest.indexOf(':');
 						const providerId = colon < 0 ? rest : rest.slice(0, colon);
 						const presetModel = colon < 0 ? undefined : rest.slice(colon + 1) || undefined;
+						const before = ctx.settings.get().model;
 						await vscode.commands.executeCommand('comonad.configureModel', {
 							providerId,
 							model: presetModel,
-							scope: composerScope(),
+							scope: workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
 						});
+						const after = ctx.settings.get().model;
+						if (after !== before) {
+							saveSessionSettings({ model: after });
+						}
 						break;
 					}
 					if (!(await ctx.model.keyReady(model))) {
@@ -3025,11 +3016,18 @@ export function chatPanel(ctx: Context): void {
 							'Configure provider…',
 						);
 						if (action) {
-							await vscode.commands.executeCommand('comonad.configureModel', { scope: composerScope() });
+							const before = ctx.settings.get().model;
+							await vscode.commands.executeCommand('comonad.configureModel', {
+								scope: workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
+							});
+							const after = ctx.settings.get().model;
+							if (after !== before) {
+								saveSessionSettings({ model: after });
+							}
 						}
 						break;
 					}
-					await ctx.settings.update('model', model, composerScope());
+					saveSessionSettings({ model });
 					break;
 				}
 				case 'review':

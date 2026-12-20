@@ -58,13 +58,14 @@ provider 的本地/远程 **Default model** 只在该 provider 没有显式模�
 | **Sandbox** | OS 强制的读写范围（Sandbox mode） |
 | **Tool cards** | 工具卡初始状态：collapsed（默认）、preview、open |
 
-这里的每个选择都会保存到 Comonad 设置文件的对应键。有受信任的工作区时，Model、Reasoning、
-Context window 菜单以及 Mode、Tool approval、Sandbox 胶囊会写入当前工作区的文件；否则写入用户文件。
-新建聊天沿用同样的值，计划卡片的 **Build** 也以同样方式保存模型与模式。
+聊天输入区的每个选择都会保存到当前聊天的 **Session** 层，而不是设置文件。Model、Reasoning、
+Context window 菜单、Mode、Tool approval、Sandbox 胶囊以及计划卡片的 **Build** 都遵循这一规则。
+新聊天从当前 User/Workspace 值开始；Fork 会复制源聊天的 Session 值。要清除当前聊天的所有覆盖，
+使用 **Settings → Scope → Session → Reset chat**。
 
-**Context**、**Display** 和 **Network** 在设置中配置：Context 在 **Agent**，Display 在 **UI**，
-Network 在 **Policies**（或使用 **Comonad: Toggle Network** 命令）。修改 Context 会作用于当前
-聊天，并作为新聊天的默认值。
+**Context** 在 **Agent** 中配置：在 Session scope 下修改只影响当前聊天；在 User/Workspace 下修改
+会影响新聊天的默认值。**Display** 在 **UI**，**Network** 在 **Policies**（或使用
+**Comonad: Toggle Network** 命令）。
 
 **Tool cards** 就是 `comonad.toolCard` 设置，三档：
 

@@ -123,8 +123,7 @@ suite('Plan paths', () => {
 		assert.match(panel, /buildPlanPrompt\(target\.relative, content, buildMode\)/);
 		assert.match(panel, /isPlanWriterTool/);
 		assert.match(panel, /ctx\.model\.keyReady\(modelPick\)/);
-		assert.match(panel, /ctx\.settings\.update\('model', modelPick, composerScope\(\)\)/);
-		assert.match(panel, /applyPolicy\(\{ mode: buildMode \}, composerScope\(\)\)/);
+		assert.match(panel, /ctx\.sessions\.updateSettings\(session, \{[\s\S]*?modelPick \? \{ model: modelPick \}[\s\S]*?mode: buildMode/);
 		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'chat.css'), 'utf8');
 		assert.match(css, /\.plan-card/);
 		assert.match(css, /\.plan-menu\s*\{[\s\S]*?position:\s*fixed/);

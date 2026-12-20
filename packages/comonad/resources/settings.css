@@ -221,6 +221,18 @@ body.resizing {
 	font-weight: 500;
 }
 
+.tab:disabled,
+.tab.is-scope-disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.tab:disabled:hover,
+.tab.is-scope-disabled:hover {
+	background: transparent;
+	color: var(--st-muted);
+}
+
 #side-foot {
 	margin-top: auto;
 	padding-top: 12px;
@@ -371,6 +383,11 @@ body.resizing {
 #scope-path:hover:not(:disabled) {
 	background: var(--st-hover);
 	color: var(--vscode-foreground);
+}
+
+.scope-reset {
+	flex: none;
+	white-space: nowrap;
 }
 
 .scope-icon-button svg {
@@ -770,7 +787,9 @@ body.resizing {
 	max-width: 280px;
 }
 .field.field--row > select.control {
-	width: 200px;
+	/* Size to the widest short option, not a fixed control width. */
+	width: max-content;
+	min-width: 0;
 	max-width: 100%;
 }
 .field.field--row > input.control {
@@ -2100,6 +2119,12 @@ th.num {
 	#content {
 		padding-left: 12px;
 		padding-right: 12px;
+	}
+	.scope-tab {
+		padding: 0 7px;
+	}
+	.scope-tab .scope-icon {
+		display: none;
 	}
 	.scope-bar {
 		margin-left: -12px;

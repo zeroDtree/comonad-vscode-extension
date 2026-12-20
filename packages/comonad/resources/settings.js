@@ -62,11 +62,14 @@
 	const SCOPE_HINTS = {
 		user: 'Changes apply globally and become the default for every workspace.',
 		workspace: 'Applies only to this workspace. Provider entries override matching ids; other user providers remain visible.',
+		session: 'Applies only to this chat. New chats start from User/Workspace.',
 	};
 	const SCOPE_TITLES = {
 		user: 'User — global defaults for every workspace',
 		workspace: 'Workspace — this workspace only',
+		session: 'Session — this chat only',
 	};
+	const SESSION_TABS = new Set(['agent', 'policies']);
 	// The extension's first-paint answers: a fresh panel starts where the extension says, while a live
 	// webview's remembered pick still wins. The paths let the first paint name the right file before
 	// the state push arrives.
@@ -79,9 +82,17 @@
 	let scopeInfo = {
 		folderOpen: Boolean(askedScope && askedScope.dataset.folderOpen === 'true'),
 		trusted: Boolean(askedScope && askedScope.dataset.trusted === 'true'),
+		sessionAvailable: Boolean(askedScope && askedScope.dataset.sessionAvailable === 'true'),
+		sessionTitle: (askedScope && askedScope.dataset.sessionTitle) || '',
 	};
-	const scopeAvailable = (scope) => scope === 'user' || Boolean(scopeInfo.folderOpen && scopeInfo.trusted);
+	const scopeAvailable = (scope) =>
+		scope === 'user' ||
+		(scope === 'workspace' && Boolean(scopeInfo.folderOpen && scopeInfo.trusted)) ||
+		(scope === 'session' && Boolean(scopeInfo.sessionAvailable));
 	const scopeFile = (scope) => {
+		if (scope === 'session') {
+			return '';
+		}
 		const files = (state && state.settingsFiles) || askedFiles;
 		return scope === 'user' ? files.user || '~/.comonad/settings.json' : files.workspace || '';
 	};
@@ -93,41 +104,72 @@
 	 * persisted workspace scope falls back to User when the window has no trusted folder.
 	 */
 	function showScope(scope, validate) {
-		if (scope !== 'user' && scope !== 'workspace') {
+		if (scope !== 'user' && scope !== 'workspace' && scope !== 'session') {
 			scope = 'user';
 		}
+		const fallback = scopeInfo.folderOpen && scopeInfo.trusted ? 'workspace' : 'user';
 		if (validate && !scopeAvailable(scope)) {
-			scope = 'user';
+			scope = fallback;
+		}
+		if (scope === 'session' && !SESSION_TABS.has(activeTab)) {
+			scope = fallback;
+			status('This page is shared across chats — switched to ' + (fallback === 'workspace' ? 'Workspace.' : 'User.'), false);
 		}
 		if (scope !== activeScope && hasDirtyEditors()) {
 			status('Unsaved changes — save or discard them before switching scope.', true);
 			return;
 		}
+		const previous = activeScope;
 		activeScope = scope;
 		store.set({ settingsScope: scope });
-		const unavailable = scopeInfo.folderOpen
-			? 'Trust this workspace to use workspace settings.'
-			: 'Open a folder to use workspace settings.';
+		if (previous !== scope) {
+			post({ type: 'selectScope', scope });
+		}
 		for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
 			const name = button.dataset.scope;
 			const on = name === scope;
-			const available = scopeAvailable(name);
+			const available = scopeAvailable(name) && (name !== 'session' || SESSION_TABS.has(activeTab));
 			button.classList.toggle('is-on', on);
 			button.setAttribute('aria-checked', String(on));
 			button.disabled = !available;
-			const tip = available ? SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name] : unavailable;
+			let tip = SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name];
+			if (!available) {
+				tip =
+					name === 'session'
+						? scopeInfo.sessionAvailable
+							? 'Session scope is only available on the Agent and Policies tabs.'
+							: 'Open a chat to use Session settings.'
+						: scopeInfo.folderOpen
+							? 'Trust this workspace to use workspace settings.'
+							: 'Open a folder to use workspace settings.';
+			}
 			button.title = tip;
 			button.dataset.tip = tip;
 		}
+		// Session scope only covers the two tabs whose keys can live in a chat record.
+		for (const tab of document.querySelectorAll('#tabs .tab')) {
+			if (!tab.dataset.baseTitle) {
+				tab.dataset.baseTitle = tab.title;
+			}
+			const shared = !SESSION_TABS.has(tab.dataset.tab);
+			tab.disabled = scope === 'session' && shared;
+			tab.classList.toggle('is-scope-disabled', tab.disabled);
+			tab.title = tab.disabled ? 'Shared across chats — switch to User or Workspace.' : tab.dataset.baseTitle;
+		}
 		const path = $('scope-path');
 		const file = scopeFile(scope);
-		path.title = file ? 'Open ' + file + ' in the editor' : '';
+		path.title = file ? 'Open ' + file + ' in the editor' : 'Session settings are stored in this chat — no settings file.';
 		path.dataset.tip = path.title;
 		path.disabled = !file;
-		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'Open the settings file');
-		// The Models JSON editor edits this scope's raw overrides, not the effective map.
-		if (state) {
-			renderModels();
+		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'No settings file for this session');
+		const reset = $('session-reset');
+		if (reset) {
+			reset.hidden = scope !== 'session' || !scopeInfo.sessionAvailable;
+		}
+		if (state && previous !== scope) {
+			renderActive();
+			decorateFields();
+			syncScopeFields();
 		}
 	}
 
@@ -149,8 +191,15 @@
 		});
 	}
 	$('scope-path').addEventListener('click', () => {
+		if (activeScope === 'session') {
+			return;
+		}
 		post({ type: 'openConfig', scope: activeScope });
 	});
+	const sessionReset = $('session-reset');
+	if (sessionReset) {
+		sessionReset.addEventListener('click', () => post({ type: 'resetSession' }));
+	}
 	showScope(activeScope, false);
 
 	/* ------------------------------------------------------------------ tabs */
@@ -189,6 +238,12 @@
 		closePromptDialog();
 		activeTab = name;
 		vscode.setState({ ...(vscode.getState() || {}), tab: name, inspect: activeInspect });
+		if (activeScope === 'session' && !SESSION_TABS.has(name)) {
+			activeScope = scopeInfo.folderOpen && scopeInfo.trusted ? 'workspace' : 'user';
+			store.set({ settingsScope: activeScope });
+			status('This page is shared across chats — switched to ' + (activeScope === 'workspace' ? 'Workspace.' : 'User.'), false);
+			showScope(activeScope, false);
+		}
 		for (const tab of document.querySelectorAll('.tab')) {
 			const on = tab.dataset.tab === name;
 			tab.classList.toggle('is-on', on);
@@ -582,7 +637,15 @@
 	}
 	/* ------------------------------------------------------------------ form */
 
-	// `label — detail` pairs become the option text, like the rest of the extension.
+	/** The short display name of a settings choice: the part before " — ". */
+	function choiceName(label) {
+		const text = String(label ?? '');
+		const [name] = text.split(' — ');
+		return (name || text).trim();
+	}
+
+	// `label — detail` pairs stay complete in `option.title`; callers that need the short form
+	// choose it explicitly, so model/provider labels are never truncated.
 	function option(items, current) {
 		const option = document.createElement('option');
 		option.value = items[0];
@@ -605,11 +668,17 @@
 		}
 		node.innerHTML = '';
 		for (const entry of Object.entries(items || {})) {
-			node.append(option(entry, current));
+			const optionNode = option(entry, current);
+			optionNode.textContent = choiceName(entry[1]);
+			optionNode.title = String(entry[1] ?? '');
+			node.append(optionNode);
 		}
 		if (current !== undefined && node.value !== current) {
 			node.append(option([current, current], current));
 		}
+		// The closed control names only the short value; the full text stays in its tooltip.
+		const selected = node.options[node.selectedIndex];
+		node.title = selected ? String(selected.title || selected.textContent || '') : '';
 	}
 
 	/** Unique providers behind the model choices, in first-appearance order. */
@@ -947,9 +1016,10 @@
 		refreshModelCombo(node);
 	}
 
-	function fillModels(models, current) {
-		const provNode = $('model-provider');
-		const node = $('model');
+	function fillModels(models, current, prefix) {
+		prefix = prefix || '';
+		const provNode = $(prefix + 'model-provider');
+		const node = $(prefix + 'model');
 		if (!node) {
 			return;
 		}
@@ -1084,8 +1154,12 @@
 		post({ type: 'saveAgent', config: { [key]: readBudget(prefix) }, scope: activeScope });
 	}
 
+	function configOf() {
+		return activeScope === 'session' && state && state.sessionConfig ? state.sessionConfig : state && state.config;
+	}
+
 	function renderLiveForm() {
-		const config = state.config;
+		const config = configOf() || {};
 		fillSelect($('mode'), state.labels.modes, config.mode);
 		fillSelect($('approval'), state.labels.approvals, config.approval);
 		fillSelect($('dangerous-commands'), state.labels.dangerous, config.dangerousCommands);
@@ -1100,6 +1174,7 @@
 		put($('compaction-headroom'), String(config.compactionHeadroom));
 		put($('compaction-retain'), String(config.compactionRetainPercent));
 		fillModels(state.models, config.model);
+		fillModels(state.models, config.model, 'agent-');
 		const checked = (id, value) => {
 			const node = $(id);
 			if (node && document.activeElement !== node) {
@@ -1134,6 +1209,44 @@
 
 	/** The Subagents tab: its budget source/default and one card per catalog agent, with the grant
 	 *  each capability needs. The tools live behind an expander so the list stays scannable. */
+	/** Session scope only edits keys in `state.sessionKeys`; shared controls are visibly disabled. */
+	function syncScopeFields() {
+		const session = activeScope === 'session';
+		const keys = new Set((state && state.sessionKeys) || []);
+		const restore = (node) => {
+			if (node.dataset.scopeDisabled !== '1') {
+				return;
+			}
+			node.disabled = node.dataset.scopeOriginalDisabled === '1';
+			delete node.dataset.scopeDisabled;
+			delete node.dataset.scopeOriginalDisabled;
+			node.classList.remove('is-scope-disabled');
+		};
+		const setControl = (node, allowed) => {
+			if (!session || allowed) {
+				restore(node);
+				return;
+			}
+			if (node.dataset.scopeDisabled !== '1') {
+				node.dataset.scopeOriginalDisabled = node.disabled ? '1' : '0';
+			}
+			node.dataset.scopeDisabled = '1';
+			node.disabled = true;
+			node.classList.add('is-scope-disabled');
+			node.title = 'Shared across chats — switch to User or Workspace.';
+		};
+		for (const node of document.querySelectorAll('[data-key]')) {
+			const allowed = keys.has(node.dataset.key) || (keys.has('permissions') && ['allow', 'ask', 'deny'].includes(node.dataset.key));
+			setControl(node, allowed);
+		}
+		for (const container of document.querySelectorAll('[data-session-key]')) {
+			const allowed = keys.has(container.dataset.sessionKey);
+			for (const node of container.querySelectorAll('input, select, textarea, button')) {
+				setControl(node, allowed);
+			}
+		}
+	}
+
 	function renderSubagents() {
 		const config = state.config;
 		put($('subagent-budget-mode'), config.subagentBudgetMode);
@@ -1321,7 +1434,7 @@
 
 	/** The Policies tab's user rules: rendered from the state like any other control. */
 	function renderRules() {
-		const config = state.config;
+		const config = configOf() || {};
 		const rules = config.permissions || {};
 		put($('rules-allow'), (rules.allow || []).join('\n'));
 		put($('rules-ask'), (rules.ask || []).join('\n'));
@@ -1345,6 +1458,7 @@
 		scratchClean.addEventListener('click', () => post({ type: 'cleanScratch' }));
 	}
 	wirePair('model-provider', 'model', true);
+	wirePair('agent-model-provider', 'agent-model', true);
 	for (const routeKey of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 		wirePair('route-' + routeKey + '-provider', 'route-' + routeKey, false);
 	}
@@ -2803,6 +2917,7 @@
 			default:
 				break;
 		}
+		syncScopeFields();
 	}
 
 	window.addEventListener('message', (event) => {
@@ -2829,7 +2944,12 @@
 				if (Array.isArray(message.providerStatus)) {
 					providerStatus = message.providerStatus;
 				}
-				scopeInfo = { folderOpen: Boolean(message.folderOpen), trusted: Boolean(message.trusted) };
+				scopeInfo = {
+					folderOpen: Boolean(message.folderOpen),
+					trusted: Boolean(message.trusted),
+					sessionAvailable: Boolean(message.sessionAvailable ?? (message.session && message.session.id)),
+					sessionTitle: message.sessionTitle || (message.session && message.session.title) || '',
+				};
 				showScope(activeScope, true);
 				renderActive();
 				decorateFields();
@@ -2849,11 +2969,14 @@
 					status('Prompts saved.');
 				}
 				break;
-			case 'models':
+			case 'models': {
 				state.models = Array.isArray(message.models) ? message.models : state.models;
-				fillModels(message.models, state ? state.config.model : '');
+				const config = configOf() || (state && state.config) || {};
+				fillModels(message.models, config.model);
+				fillModels(message.models, config.model, 'agent-');
 				fillRoutes();
 				break;
+			}
 			case 'dirs':
 				dirs = message;
 				renderDirs();
@@ -2872,6 +2995,11 @@
 					}
 				}
 				status(message.message);
+				break;
+			case 'scope':
+				if (typeof message.scope === 'string') {
+					showScope(message.scope, true);
+				}
 				break;
 			case 'error':
 				pendingSave = '';

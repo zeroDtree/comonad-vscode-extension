@@ -118,7 +118,7 @@ import { planRules } from '../lib/plan-rules';
 import { KeyedMutex } from '../lib/locks';
 import { skillLines } from './catalog';
 import type { JournalApi } from '../lib/journal';
-import { DEFAULT_CONTEXT_WINDOW, subagentGrant } from './settings';
+import { DEFAULT_CONTEXT_WINDOW, policyFromConfig, subagentGrant } from './settings';
 import {
 	budgetLabel,
 	resolveSubagentBudget,
@@ -534,26 +534,9 @@ export class Agent extends Service {
 		});
 	}
 
-	/** Snapshot of the current settings as a session policy. */
-	policyFor(): SessionPolicy {
-		const config = this.ctx.settings.get();
-		return {
-			workMode: config.mode,
-			capabilities: [...MODE_CAPS[config.mode]],
-			rules: this.ctx.settings.rules(),
-			approval: config.approval,
-			dangerousCommands: config.dangerousCommands,
-			approvalResponse: config.approvalResponse,
-			network: config.network,
-			sandboxMode: config.sandboxMode,
-			workingDirectory: config.workingDirectory,
-			commandTimeout: config.commandTimeout,
-			commandTimeoutOverride: config.commandTimeoutOverride,
-			denyReadPaths: [...config.denyReadPaths],
-			planDirectory: config.planDirectory,
-			budget: { ...config.budget },
-			model: config.model,
-		};
+	/** Snapshot of the current settings (global, or one chat's Session scope) as a session policy. */
+	policyFor(session?: Session): SessionPolicy {
+		return policyFromConfig(this.ctx.settings.get(session));
 	}
 
 	/** The live session of a running turn, for code that must see what the turn has written so far. */
@@ -776,7 +759,7 @@ export class Agent extends Service {
 				// tighten it further. Settings do not overwrite it.
 				session.policy = this.tightenChildSession(session) ?? session.policy;
 			} else {
-				const policy = { ...session.policy, ...this.policyFor(), ...(input.policy ?? {}) };
+				const policy = { ...session.policy, ...this.policyFor(session), ...(input.policy ?? {}) };
 				// A slash command can replace the mode for this turn; the capability set follows it unless
 				// the caller supplied an explicit set.
 				if (input.policy?.workMode && input.policy.capabilities === undefined) {
@@ -814,7 +797,7 @@ export class Agent extends Service {
 						? 'Reference prompt'
 						: 'Attachment prompt';
 			}
-			const config = this.ctx.settings.get();
+			const config = this.ctx.settings.get(session);
 			const contexts: string[] = [];
 			if (!this.greeted.has(session.id)) {
 				this.greeted.add(session.id);
@@ -1060,9 +1043,9 @@ export class Agent extends Service {
 			// set for a quiet turn.
 			const tools = this.offeredTools(trigger, session.policy);
 			const budget = this.budgetFor(session.policy, session.contextWindow, system, tools);
-			const room = this.roomFor(budget);
+			const room = this.roomFor(budget, session);
 			const toolCost = this.toolTokens(tools);
-			const form = session.contextForm ?? config.contextForm;
+			const form = config.contextForm;
 			let history = buildModelHistory(seeded, session.modelContext, form, runtimeSnapshots);
 			const compaction: CompactionGuard = { attempts: 0, failed: false, notified: false, trimmed: false, blocked: false };
 			const model = session.policy.model;
@@ -1419,8 +1402,8 @@ export class Agent extends Service {
 	}
 
 	/** Where this request compacts and how much it may keep; the settings are read live. */
-	private roomFor(budget: Budget): CompactionLimits & { overhead: number; window: number } {
-		const config = this.ctx.settings.get();
+	private roomFor(budget: Budget, session?: Session): CompactionLimits & { overhead: number; window: number } {
+		const config = this.ctx.settings.get(session);
 		const limits = resolveCompactionLimits(
 			budget.window,
 			budget.reserve,
@@ -1582,7 +1565,7 @@ export class Agent extends Service {
 		signal: AbortSignal,
 	): Promise<{ messages: Message[]; transcript?: Message[] }> {
 		const budget = this.budgetFor(state.policy, session?.contextWindow, this.systemText(state.messages), tools);
-		const room = this.roomFor(budget);
+		const room = this.roomFor(budget, session);
 		const toolCost = this.toolTokens(tools);
 		const model = state.policy.model;
 		const guard = (state.compaction ??= { attempts: 0, failed: false, notified: false, trimmed: false, blocked: false });
@@ -1775,7 +1758,7 @@ export class Agent extends Service {
 				messages: this.ctx.attachments.resolveMessages(messages),
 				tools,
 				ctx: freshRequestId(callCtx),
-				options: { reasoningEffort: session?.reasoningEffort ?? 'auto' },
+				options: { reasoningEffort: this.ctx.settings.get(session).reasoningEffort },
 				onEvent: (event) => {
 					if (event.type === 'text') {
 						streamed = true;
@@ -2129,8 +2112,8 @@ export class Agent extends Service {
 		if (!session) {
 			return 'No active session.';
 		}
-		const config = this.ctx.settings.get();
-		const form = session.contextForm ?? config.contextForm;
+		const config = this.ctx.settings.get(session);
+		const form = config.contextForm;
 		this.ctx.sessions.verifyModelContext(session);
 		const runtimeEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.runtime)?.enabled !== false;
 		const modelHistory = buildModelHistory(session.transcript, session.modelContext, form, runtimeEnabled ? session.runtime : []);
@@ -2157,7 +2140,7 @@ export class Agent extends Service {
 		const providerId = this.ctx.model.providerIdFor(session.policy.model);
 		const system = this.systems.get(session.id) ?? '';
 		const budget = this.budgetFor(session.policy, session.contextWindow, system, visible);
-		const room = this.roomFor(budget);
+		const room = this.roomFor(budget, session);
 		const sample = this.requestSample(session, session.policy.model);
 		const ratio = calibrationRatio(sample);
 		const currentPressure = calibrate(estimateMessages(modelHistory) + budget.overhead, sample);
@@ -2330,7 +2313,16 @@ export class Agent extends Service {
 						: 'the approval surface allowed the call';
 				if (answer === 'always' && calls[0]) {
 					const rule = suggestAllowRule(calls[0], this.ctx.tools.get(calls[0].name));
-					await this.ctx.settings.addAllowRule(rule).catch(() => undefined);
+					const permissions = this.ctx.settings.get(session).permissions;
+					if (!permissions.allow.includes(rule)) {
+						this.ctx.sessions.updateSettings(session, {
+							permissions: {
+								allow: [...permissions.allow, rule],
+								ask: [...permissions.ask],
+								deny: [...permissions.deny],
+							},
+						});
+					}
 					this.notice(state.ref, `Added allow rule: ${rule}`);
 				}
 				session.cursor = null;

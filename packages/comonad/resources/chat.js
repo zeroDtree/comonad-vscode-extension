@@ -759,6 +759,10 @@
 		menu.append(flyoutRow('reasoning', 'Reasoning', reasoningValue()));
 		menu.append(flyoutRow('context', 'Context window', formatLimit(modelState.contextWindow)));
 		menu.append(flyoutRow('model', 'Model', modelState.modelLabel));
+		const note = document.createElement('div');
+		note.className = 'pill-flyout-note';
+		note.textContent = 'These picks apply only to this chat.';
+		menu.append(note);
 	}
 
 	function updateModelPill() {

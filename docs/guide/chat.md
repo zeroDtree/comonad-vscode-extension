@@ -74,14 +74,15 @@ Below the input:
 | **Sandbox** | The OS-enforced read and write range |
 | **Tool cards** | How a tool card starts: collapsed (default), preview or open |
 
-Every pick is saved under its key in Comonad's settings files. With a trusted folder open, the
-Model, Reasoning and Context window menus and the Mode, Tool approval and Sandbox pills are saved
-in this workspace's file; without one they go to your user file. A new chat starts from the same
-values, and the plan card's **Build** saves its model and mode the same way.
+Every pick in the chat composer is saved to the active chat's **Session** scope, not to a
+settings file. The Model, Reasoning and Context window menus, the Mode, Tool approval and Sandbox
+pills, and the plan card's **Build** all follow this rule. A new chat starts from the current
+User/Workspace values; a fork copies its source chat's Session values. Use **Settings → Scope →
+Session → Reset chat** to clear every override for the active chat.
 
-**Context**, **Display** and **Network** are set in Settings instead: Context under **Agent**,
-Display under **UI**, and Network under **Policies** (or with **Comonad: Toggle Network**).
-Changing Context applies to the active chat and is the default for new chats.
+**Context** is set under **Agent**; set it while the Session scope is selected to change it for this
+chat, or in User/Workspace to change the default for new chats. **Display** is under **UI** and
+**Network** under **Policies** (or with **Comonad: Toggle Network**).
 
 **Tool cards** is the `comonad.toolCard` setting. Its three modes:
 

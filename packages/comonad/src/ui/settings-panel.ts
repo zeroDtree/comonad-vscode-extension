@@ -20,7 +20,7 @@ import {
 	SANDBOX_LABELS,
 } from '../lib/policy';
 import { type ContextForm } from '../lib/prompt';
-import { ensureSettingsFile, settingsDisplayPath, workspaceFirstScope, type SettingsScope } from '../lib/settings-file';
+import { ensureSettingsFile, settingsDisplayPath, workspaceFirstScope, type SettingsScope, type SettingsTarget } from '../lib/settings-file';
 import { estimateTokens } from '../lib/tokens';
 import { describe } from '../lib/util';
 import {
@@ -30,6 +30,7 @@ import {
 	sanitizeProviderLayer,
 	sanitizeSubagentGrants,
 	subagentGrant,
+	SESSION_KEYS,
 	type ToolCardMode,
 } from '../services/settings';
 import { formatModelId, groupModelChoices, providerLabelFor } from '../services/model';
@@ -41,7 +42,17 @@ import { registerCommand } from './register';
 /** Webview settings panel: the core tabs. */
 
 /** A message's scope, defaulting to the user's own file when an older client sends none. */
-const panelScope = (value: unknown): SettingsScope => (value === 'workspace' ? 'workspace' : 'user');
+const panelScope = (value: unknown): SettingsTarget =>
+	value === 'workspace' || value === 'session' ? value : 'user';
+
+/** The same message for a control that can only live in one of the two settings files. */
+const fileScope = (value: unknown): SettingsScope => {
+	const scope = panelScope(value);
+	if (scope === 'session') {
+		throw new Error('This page is shared across chats — switch to User or Workspace.');
+	}
+	return scope;
+};
 
 const DISPLAY_LABELS: Record<ContextForm, string> = {
 	rendered: 'Rendered — folded thoughts, tool cards',
@@ -134,6 +145,10 @@ export function providerStatusRow(
 
 export function settingsPanel(ctx: Context): void {
 	let panel: vscode.WebviewPanel | null = null;
+	/** The scope the webview last selected, so chat switches only repaint while Session is open. */
+	let panelScopeName: SettingsTarget = 'workspace';
+	/** The last active-chat availability, so creating/deleting a chat updates the Session button. */
+	let lastSessionAvailable = false;
 	// One message at a time: two live saves must not interleave their writes.
 	let queue: Promise<void> = Promise.resolve();
 	// The plugin list is the host's own service, and the host is what mounts this row: it is read when
@@ -151,15 +166,21 @@ export function settingsPanel(ctx: Context): void {
 			usedBy: row.usedBy,
 		}));
 	/** What the document and the first state push both say about the scope selector. */
-	const scopeState = (): SettingsDocumentScope => {
+	const scopeState = (initialScope?: SettingsTarget): SettingsDocumentScope => {
 		const workspace = ctx.settings.workspace();
 		const trusted = ctx.settings.trusted();
+		const session = ctx.sessions.active();
+		const fallback = workspaceFirstScope(workspace, trusted);
+		const defaultScope =
+			initialScope === 'session' ? (session ? 'session' : fallback) : (initialScope ?? fallback);
 		return {
-			defaultScope: workspaceFirstScope(workspace, trusted),
+			defaultScope,
 			folderOpen: Boolean(workspace),
 			trusted,
 			userFile: settingsDisplayPath(ctx.host.settingsPath('user'), homedir()),
 			workspaceFile: settingsDisplayPath(ctx.host.settingsPath('workspace'), homedir()),
+			sessionAvailable: Boolean(session),
+			sessionTitle: session?.title ?? '',
 		};
 	};
 
@@ -267,8 +288,10 @@ export function settingsPanel(ctx: Context): void {
 	 * Writes what the panel sent. Only keys the patch actually carries are touched: the live controls
 	 * send one key at a time, and none may write a stale value for something it does not own.
 	 */
-	const apply = async (patch: Record<string, unknown>, scope: SettingsScope): Promise<void> => {
-		const current = ctx.settings.get();
+	const apply = async (patch: Record<string, unknown>, scope: SettingsTarget): Promise<void> => {
+		const session =
+			scope === 'session' ? (ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor())) : undefined;
+		const current = ctx.settings.get(session);
 		const next: Record<string, unknown> = { ...normalizeAgentPatch(patch, current) };
 		if (Object.hasOwn(patch, 'allow') || Object.hasOwn(patch, 'ask') || Object.hasOwn(patch, 'deny')) {
 			next.permissions = {
@@ -276,6 +299,13 @@ export function settingsPanel(ctx: Context): void {
 				ask: ruleList(patch.ask ?? current.permissions.ask, 'ask'),
 				deny: ruleList(patch.deny ?? current.permissions.deny, 'deny'),
 			};
+		}
+		if (scope === 'session') {
+			if (patch.mcpServers) {
+				throw new Error('MCP servers are shared across chats — switch to User or Workspace.');
+			}
+			ctx.sessions.updateSettings(session!, next);
+			return;
 		}
 		const mcpServers =
 			patch.mcpServers && typeof patch.mcpServers === 'object'
@@ -291,18 +321,6 @@ export function settingsPanel(ctx: Context): void {
 		}
 		if (mcpServers) {
 			await ctx.settings.update('mcpServers', mcpServers, scope);
-		}
-		// The composer's Context pill used to write the chat and this setting together. With the
-		// pill gone, a Settings pick must reach the active chat too, or `session.contextForm`
-		// would keep shadowing the new default.
-		if (Object.hasOwn(patch, 'contextForm')) {
-			const session = ctx.sessions.active();
-			const form = ctx.settings.get().contextForm;
-			if (session && session.contextForm !== form) {
-				session.contextForm = form;
-				ctx.sessions.save(session);
-				ctx.sessions.changed(session.id);
-			}
 		}
 		if (mcpServers) {
 			await ctx.mcp.reload();
@@ -386,6 +404,9 @@ export function settingsPanel(ctx: Context): void {
 			return;
 		}
 		const config = ctx.settings.get();
+		const session = ctx.sessions.active();
+		lastSessionAvailable = Boolean(session);
+		const sessionConfig = session ? ctx.settings.get(session) : null;
 		const scope = scopeState();
 		// One walk of the plugin tree answers every question the panel asks about it.
 		const dependencies = pluginDependencies();
@@ -393,6 +414,11 @@ export function settingsPanel(ctx: Context): void {
 			type: 'state',
 			providerLayers: ctx.settings.providerLayers(),
 			providerIssues: ctx.settings.providerIssues(),
+			sessionConfig,
+			sessionAvailable: Boolean(session),
+			sessionTitle: session?.title ?? '',
+			session: session ? { id: session.id, title: session.title, overrides: Object.keys(session.settings ?? {}) } : null,
+			sessionKeys: [...SESSION_KEYS],
 			config: {
 				mode: config.mode,
 				approval: config.approval,
@@ -418,6 +444,8 @@ export function settingsPanel(ctx: Context): void {
 				autoCollapseProcess: config.autoCollapseProcess,
 				promptFoldLines: config.promptFoldLines,
 				contextForm: config.contextForm,
+				reasoningEffort: config.reasoningEffort,
+				contextWindow: config.contextWindow,
 				compactionHeadroom: config.compactionHeadroom,
 				compactionRetainPercent: config.compactionRetainPercent,
 				questionNotification: config.questionNotification,
@@ -533,9 +561,9 @@ export function settingsPanel(ctx: Context): void {
 	 */
 	const promptsSlice = async (): Promise<Record<string, unknown>> => {
 		const session = ctx.sessions.active();
-		// The pane answers "what would the next turn carry": the settings the chat's mode/approval
-		// pills just changed, merged exactly as `runTurn` merges them.
-		const policy = session ? { ...session.policy, ...ctx.agent.policyFor() } : undefined;
+		// The pane answers "what would the next turn carry": the active chat's effective policy,
+		// including its Session scope.
+		const policy = session ? ctx.agent.policyFor(session) : undefined;
 		const effective = session && policy ? { ...session, policy } : undefined;
 		const visible = new Set(effective && policy ? ctx.tools.visible(policy).map((tool) => tool.name) : []);
 		const blocks = effective ? await ctx.agent.promptBlocks(effective) : [];
@@ -702,6 +730,19 @@ export function settingsPanel(ctx: Context): void {
 				case 'listDirs':
 					void panel.webview.postMessage({ type: 'dirs', ...listDirs(String(message.path ?? '')) });
 					return;
+				case 'selectScope':
+					panelScopeName = panelScope(message.scope);
+					return;
+				case 'resetSession': {
+					const session = ctx.sessions.active();
+					if (!session) {
+						void panel.webview.postMessage({ type: 'error', message: 'No active chat to reset.' });
+						return;
+					}
+					ctx.sessions.resetSettings(session);
+					void panel.webview.postMessage({ type: 'ok', message: 'Session settings reset to User/Workspace.' });
+					return;
+				}
 				case 'close':
 					panel.dispose();
 					return;
@@ -722,7 +763,7 @@ export function settingsPanel(ctx: Context): void {
 					await ctx.settings.update(
 						'subagents',
 						sanitizeSubagentGrants(message.subagents),
-						panelScope(message.scope),
+						fileScope(message.scope),
 					);
 					break;
 				case 'openLocalModels':
@@ -740,7 +781,7 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'configureModel':
-					await vscode.commands.executeCommand('comonad.configureModel', { scope: panelScope(message.scope) });
+					await vscode.commands.executeCommand('comonad.configureModel', { scope: fileScope(message.scope) });
 					// A newly added provider shows without another click on List models. The probe goes
 					// first: `refreshModels` invalidates every catalog it touches, and a status read that
 					// ran after it would start from a cold cache for no reason.
@@ -755,7 +796,7 @@ export function settingsPanel(ctx: Context): void {
 						void panel.webview.postMessage({ type: 'error', message: 'Providers must be a JSON object.' });
 						return;
 					}
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const result = sanitizeProviderLayer(parsed, `${scope}.providers`);
 					if (result.errors.length) {
 						void panel.webview.postMessage({ type: 'error', message: result.errors.join('\n') });
@@ -788,7 +829,7 @@ export function settingsPanel(ctx: Context): void {
 						}
 						clean[key] = ref;
 					}
-					await ctx.settings.update('modelRoutes', clean, panelScope(message.scope));
+					await ctx.settings.update('modelRoutes', clean, fileScope(message.scope));
 					void panel.webview.postMessage({ type: 'ok', message: 'Model routing saved.' });
 					break;
 				}
@@ -798,7 +839,7 @@ export function settingsPanel(ctx: Context): void {
 					return;
 				case 'forgetKey': {
 					const id = String(message.id ?? '');
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const answer = await vscode.window.showWarningMessage(
 						scope === 'workspace'
 							? `Forget the workspace key for ${id}? The user key, if any, remains as the fallback.`
@@ -817,7 +858,7 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'disableProvider': {
 					const id = String(message.id ?? '');
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const info = await ctx.model.keyInfo(id);
 					let forget = false;
 					if (info.stored && info.storedScope === scope) {
@@ -844,7 +885,7 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'resetProvider': {
 					const id = String(message.id ?? '');
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const layers = ctx.settings.providerLayers();
 					const target: ProviderLayer = { ...layers[scope] };
 					delete target[id];
@@ -858,7 +899,7 @@ export function settingsPanel(ctx: Context): void {
 					// Both a keychain key and an env var exist: the endpoint records which wins.
 					const id = String(message.id ?? '');
 					const source = message.source === 'env' ? 'env' : 'keychain';
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					if (!(await patchProvider(ctx, id, scope, { keySource: source }))) {
 						return;
 					}
@@ -886,7 +927,7 @@ export function settingsPanel(ctx: Context): void {
 						return;
 					}
 					const names = answer.split(',').map((name) => name.trim()).filter(Boolean);
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					if (!(await patchProvider(ctx, id, scope, { keyEnv: names.length ? (names.length === 1 ? names[0] : names) : null }))) {
 						return;
 					}
@@ -900,7 +941,7 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'saveMcp': {
 					const parsed = JSON.parse(String(message.json ?? '{}')) as Record<string, unknown>;
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					await ctx.settings.update('mcpServers', parsed, scope);
 					await ctx.mcp.reload();
 					void panel.webview.postMessage({
@@ -935,7 +976,7 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'savePrompts': {
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const prompts = parsePromptLayout(message.prompts);
 					const nextTools = parseToolLayout(message.toolPrompts);
 					// A tool that is temporarily unregistered keeps its saved place and switch: the editor
@@ -955,7 +996,7 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'openConfig': {
-					const scope = panelScope(message.scope);
+					const scope = fileScope(message.scope);
 					const file = ctx.host.settingsPath(scope);
 					if (!file) {
 						throw new Error('Open a workspace folder before using workspace settings.');
@@ -976,14 +1017,20 @@ export function settingsPanel(ctx: Context): void {
 	};
 
 	/** Reveal the panel. */
-	const open = (): void => {
+	const open = (initialScope?: SettingsTarget): void => {
 		if (panel) {
 			panel.reveal();
+			if (initialScope) {
+				panelScopeName = initialScope;
+				void panel.webview.postMessage({ type: 'scope', scope: initialScope });
+			}
 			pushState();
 			void postProviderStatus();
 			return;
 		}
 		const extensionUri = ctx.host.extensionUri as vscode.Uri;
+		const first = scopeState(initialScope);
+		panelScopeName = first.defaultScope;
 		panel = vscode.window.createWebviewPanel('comonad.settings', 'Comonad Settings', vscode.ViewColumn.Active, {
 			enableScripts: true,
 			retainContextWhenHidden: true,
@@ -992,7 +1039,7 @@ export function settingsPanel(ctx: Context): void {
 		panel.onDidDispose(() => {
 			panel = null;
 		});
-		panel.webview.html = settingsDocument(panel.webview, extensionUri, scopeState());
+		panel.webview.html = settingsDocument(panel.webview, extensionUri, scopeState(initialScope));
 		panel.webview.onDidReceiveMessage((message: Record<string, unknown>) => {
 			queue = queue.then(() => handle(message));
 		});
@@ -1013,6 +1060,16 @@ export function settingsPanel(ctx: Context): void {
 	ctx.on('tools/changed', schedulePush);
 	ctx.on('plugins/changed', schedulePush);
 	ctx.on('catalog/changed', schedulePush);
+	// Session scope follows the active chat. Other scopes don't care about transcript updates, so a
+	// streaming turn must not repaint the Settings panel.
+	ctx.on('sessions/changed', () => {
+		const available = Boolean(ctx.sessions.active());
+		if (panelScopeName === 'session' || available !== lastSessionAvailable) {
+			lastSessionAvailable = available;
+			schedulePush();
+		}
+	});
+	ctx.on('sessions/deleted', schedulePush);
 	// A saved key changes both the no-key markers and the lists each endpoint can now report. The
 	// key is not part of the endpoint signature, so this wake-up may not be skipped.
 	ctx.on('llm/keys-changed', () => {
@@ -1035,7 +1092,7 @@ export function settingsPanel(ctx: Context): void {
 	ctx.on('model/local-status-changed', schedulePush);
 	lastProviderSignature = providerSignature();
 
-	registerCommand(ctx, 'comonad.openSettings', () => open());
+	registerCommand(ctx, 'comonad.openSettings', (scope?: SettingsTarget) => open(scope));
 	registerCommand(ctx, 'comonad.reconnectLocalModelHost', async () => {
 		const ok = await ctx.model.reconnectLocalHost();
 		void vscode.window.showInformationMessage(
@@ -1482,6 +1539,7 @@ const SCOPE_ICONS = {
 	scope: tabIcon('<path d="M2.6 8a5.4 5.4 0 1 0 10.8 0A5.4 5.4 0 0 0 2.6 8z"/><path d="M8 5.2v3.2l2.1 1.2"/>'),
 	user: tabIcon('<circle cx="8" cy="5" r="2.4"/><path d="M3.6 13c.5-2.2 2.1-3.4 4.4-3.4s3.9 1.2 4.4 3.4"/>'),
 	workspace: tabIcon('<path d="M2.5 4.2h4l1.2 1.4h5.8v6.2h-11z"/><path d="M2.5 6.2h11"/>'),
+	session: tabIcon('<path d="M3 3.5h10v7H7l-2.6 2.2v-2.2H3z"/><path d="M5.4 6.2h5.2M5.4 8.4h3.4"/>'),
 	file: tabIcon('<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>'),
 } as const;
 
@@ -1491,12 +1549,15 @@ const tabButton = (id: string, label: string, title: string, icon: string): stri
 /** What the scope selector needs before the first state push arrives. */
 export interface SettingsDocumentScope {
 	/** The scope a fresh document (no remembered pick) starts on. */
-	defaultScope: SettingsScope;
+	defaultScope: SettingsTarget;
 	folderOpen: boolean;
 	trusted: boolean;
 	/** Display paths, so the first paint names the right file. */
 	userFile: string;
 	workspaceFile: string;
+	/** Whether the Session scope has an active chat to edit. */
+	sessionAvailable?: boolean;
+	sessionTitle?: string;
 }
 
 export function settingsDocument(
@@ -1545,7 +1606,9 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       <div id="scope-tabs" class="scope-tabs" role="radiogroup" aria-label="Where settings are saved">
         <button class="scope-tab" type="button" role="radio" data-scope="user" aria-checked="${scope.defaultScope === 'user'}" title="User — global defaults for every workspace"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.user}</span><span>User</span></button>
         <button class="scope-tab" type="button" role="radio" data-scope="workspace" aria-checked="${scope.defaultScope === 'workspace'}" title="Workspace — this workspace only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.workspace}</span><span>Workspace</span></button>
+        <button class="scope-tab" type="button" role="radio" data-scope="session" aria-checked="${scope.defaultScope === 'session'}" title="Session — this chat only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.session}</span><span>Session</span></button>
       </div>
+      <button id="session-reset" class="secondary scope-reset" type="button" hidden title="Clear every Session override for this chat">Reset chat</button>
       <span id="save-status" class="scope-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
       <button id="scope-path" class="link scope-icon-button" type="button" aria-label="Open the settings file" title="Open the settings file"><span aria-hidden="true">${SCOPE_ICONS.file}</span></button>
     </div>
@@ -1586,6 +1649,14 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h2 class="group-title">Conversation</h2>
     <div class="group">
       <div class="field">
+        <label for="agent-model">Model</label>
+        <p class="hint">The model this chat talks to. New chats start from Models → Default model.</p>
+        <div class="row">
+          <select id="agent-model-provider" class="control" title="Provider"></select>
+          <select id="agent-model" class="control" data-key="model" title="Model"></select>
+        </div>
+      </div>
+      <div class="field">
         <label for="context">Context</label>
         <p class="hint">What the model actually receives: rendered text, token counts or raw form. Applies to the active chat and is the default for new chats.</p>
         <select id="context" class="control" data-key="contextForm"></select>
@@ -1604,7 +1675,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h2 class="group-title">Run budgets</h2>
     <div class="group">
       <p class="hint">Four independent hard limits for the main agent. Each one stops the run at its limit and keeps a partial transcript; 0 means no limit. Tokens are input + output; time is wall clock in milliseconds.</p>
-      <div class="grid budget-grid">
+      <div class="grid budget-grid" data-session-key="budget">
         <div class="field">
           <label for="budget-turns">Turns</label>
           <input id="budget-turns" class="control" type="number" min="0" step="1" />
@@ -1737,7 +1808,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
       </div>
     </div>
     <h2 class="group-title">3 · User rules</h2>
-    <div class="group">
+    <div class="group" data-session-key="permissions">
       <div class="field">
         <label for="rules-deny">Deny</label>
         <p class="hint">Checked first and rejects the call, whatever the tool approval policy says.</p>
@@ -2048,7 +2119,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
   </section>
   </main>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.min.js"></script>
-<script nonce="${nonce}" src="${script}" data-scope="${scope.defaultScope}" data-folder-open="${scope.folderOpen}" data-trusted="${scope.trusted}" data-user-file="${escapeHtml(scope.userFile)}" data-workspace-file="${escapeHtml(scope.workspaceFile)}"></script>
+<script nonce="${nonce}" src="${script}" data-scope="${scope.defaultScope}" data-folder-open="${scope.folderOpen}" data-trusted="${scope.trusted}" data-user-file="${escapeHtml(scope.userFile)}" data-workspace-file="${escapeHtml(scope.workspaceFile)}" data-session-available="${scope.sessionAvailable ? 'true' : 'false'}" data-session-title="${escapeHtml(scope.sessionTitle ?? '')}"></script>
 </body>
 </html>`;
 }

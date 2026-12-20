@@ -12,6 +12,7 @@ import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleS
 import { asReferenceSpans } from '../lib/reference-spans';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
+import { policyFromConfig, sanitizeSessionSettings } from './settings';
 import { sanitizeTaskGraph, type RunNotification, type TaskGraph, type TaskRun } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
 import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, PromptNotice, PromptNoticeItem, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
@@ -183,6 +184,8 @@ export interface Session {
 	 * switching models re-resolves it. It overrides the model's window, it does not cap history.
 	 */
 	contextWindow?: number;
+	/** Session-scope overrides: sparse settings that belong to this chat only. */
+	settings?: Record<string, unknown>;
 	/** The model-facing summary and coverage; the canonical transcript below is never rewritten by it. */
 	modelContext?: ModelContext;
 	/**
@@ -741,6 +744,9 @@ export class SessionStore {
 			// Only a string is a workspace; a hand-edited value falls back to the directory the chat ran
 			// in, which is what the history uses for sessions written before the field existed.
 			workspace: typeof session.workspace === 'string' ? session.workspace : undefined,
+			// A session file is untrusted input: only the chat-scoped keys survive, and the Settings
+			// service validates their values again when it builds the effective Config.
+			settings: sanitizeSessionSettings(session.settings),
 			// Levels come from a menu in one build and from a JSON file the next: an unknown value must
 			// not travel to an endpoint. A session without one keeps inheriting the setting.
 			reasoningEffort: session.reasoningEffort === undefined ? undefined : asReasoningEffort(session.reasoningEffort),
@@ -1265,6 +1271,34 @@ export class Sessions extends Service {
 		if (this._draft?.id === session.id) {
 			this._draft = null;
 		}
+	}
+
+	/**
+	 * Writes one chat's Session scope. The policy mirror keeps every surface that reads
+	 * `session.policy` (history, plan paths, mentions) in step before the next turn; the next turn
+	 * rebuilds it from the same effective Config anyway.
+	 */
+	updateSettings(session: Session, patch: Record<string, unknown>): void {
+		this.ctx.settings.updateForSession(session, patch);
+		if (!session.parentId && !session.subagent) {
+			session.policy = policyFromConfig(this.ctx.settings.get(session));
+		}
+		this.save(session);
+		this.changed(session.id);
+	}
+
+	/** Clears every Session override so the chat inherits User/Workspace again. */
+	resetSettings(session: Session): void {
+		delete session.settings;
+		delete session.contextForm;
+		delete session.reasoningEffort;
+		delete session.contextWindow;
+		if (!session.parentId && !session.subagent) {
+			session.policy = policyFromConfig(this.ctx.settings.get(session));
+		}
+		this.save(session);
+		this.changed(session.id);
+		this.ctx.emit('settings/changed');
 	}
 
 	/**

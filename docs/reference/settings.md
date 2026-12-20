@@ -2,14 +2,24 @@
 
 Settings live in Comonad's own files, not in VS Code's configuration:
 
-| Scope | File | What it is |
+| Scope | Where it lives | What it is |
 | --- | --- | --- |
 | **User** | `~/.comonad/settings.json` | Defaults for every workspace |
 | **Workspace** | `<workspace>/.comonad/settings.json` | This workspace only; provider entries override the same ids |
+| **Session** | The active chat record (`sessions/<id>.json`) | This chat only; sparse overrides over User/Workspace |
 
 The Settings panel's scope selector chooses where a save lands, and a newly opened panel starts on
-**Workspace** when a folder is open and trusted and on **User** otherwise. Scalar keys use the
-workspace value when present. Keys are stored bare (`model`, not `comonad.model`).
+**Workspace** when a folder is open and trusted and on **User** otherwise. Scalar keys are resolved
+in the order **User → Workspace → Session**; a Session value only exists when this chat has
+explicitly overridden that key. Keys are stored bare (`model`, not `comonad.model`).
+
+**Session scope is for conversation behavior only.** It covers `model`, `reasoningEffort`,
+`contextWindow`, `contextForm`, `mode`, `approval`, `dangerousCommands`, `approvalResponse`,
+`network`, `sandboxMode`, `workingDirectory`, `commandTimeout`, `commandTimeoutOverride`,
+`denyReadPaths`, `planDirectory`, `budget`, `permissions`, `compactionHeadroom` and
+`compactionRetainPercent`. Providers, MCP servers, tools, prompts, subagents, plugins and other
+machine-level resources remain User/Workspace settings; the Settings panel disables those pages
+while Session is selected.
 
 Provider entries are the exception: they are a **per-id overlay**. The effective list is the user
 layer first, then the workspace layer; a workspace entry replaces the same id in place, and a new
@@ -19,10 +29,12 @@ edits the selected scope's raw layer, not the effective list; `{}` means no over
 
 Picks made in the chat composer — **Model**, **Reasoning**, **Context window**, and the **Mode**,
 **Tool approval** and **Sandbox** pills, including the plan card's **Build** — are written to the
-workspace's file when a folder is open and trusted, and to your user file otherwise. The Add
-Provider flow and key/env controls write to the scope selected in Settings. Two windows on
+active chat's **Session** layer by default. A new chat starts from the User/Workspace values, and
+a fork carries its source chat's Session values. The Add Provider flow and key/env controls still
+write to the scope selected in Settings, because providers are shared resources. Two windows on
 different projects therefore keep their own picks. In a multi-root workspace the first folder is
-the workspace.
+the workspace. Use **Reset chat** in the Session scope to clear every override for the active
+chat.
 
 The workspace file is read and written only in a trusted workspace. The Model, display and policy
 tabs save each control as it changes, and a running turn keeps the policy it started with, so a
