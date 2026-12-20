@@ -470,8 +470,7 @@ export function chatPanel(ctx: Context): void {
 	 * the turn it describes, landing after `turn-end` and re-arming the guest's running state. Anything
 	 * that needs an endpoint belongs on its own message (`refreshModels`).
 	 */
-	const state = (): Record<string, unknown> => {
-		const session = ctx.sessions.active();
+	const state = (session = ctx.sessions.active()): Record<string, unknown> => {
 		const config = ctx.settings.get(session);
 		const activeRunning = sessionRunning(session?.id);
 		const all = ctx.sessions.list().filter(inHistory);
@@ -995,9 +994,10 @@ export function chatPanel(ctx: Context): void {
 		if (assetsDirty && !runs.size) {
 			rebuildAssets();
 		}
-		refreshState();
+		const session = ctx.sessions.active();
+		refreshState(session);
 		refreshModels();
-		void refreshChanges();
+		void refreshChanges(session);
 	};
 
 	/** A chat that may have missed messages while hidden: forget what it was sent and hand it the session again. */
@@ -1044,14 +1044,13 @@ export function chatPanel(ctx: Context): void {
 		return streamed ? null : { type: 'command', text: text || '(no reply)' };
 	};
 
-	const refreshState = (): void => {
+	const refreshState = (session = ctx.sessions.active()): void => {
 		if (!clients.size) {
 			return;
 		}
 		// Composed and posted in one turn, so it is enqueued in call order with turn-start/turn-end: a
 		// snapshot can never arrive behind the turn it describes.
-		post(state());
-		const session = ctx.sessions.active();
+		post(state(session));
 		const activeRunning = sessionRunning(session?.id);
 		if (panel) {
 			panel.title = session ? `Comonad · ${trimTitle(session.title)}` : 'Comonad';
@@ -1090,14 +1089,13 @@ export function chatPanel(ctx: Context): void {
 	// Pending checkpoint changes: the list above the composer, with the per-file counts the review
 	// would show. The journal is a feature plugin of its own, so without it the list is simply empty.
 	let changesRun = 0;
-	const refreshChanges = async (): Promise<void> => {
+	const refreshChanges = async (session = ctx.sessions.active()): Promise<void> => {
 		if (!clients.size) {
 			return;
 		}
 		// The journal announces every write: two reads can overlap, and the older answer must not
 		// overwrite the newer list.
 		const run = ++changesRun;
-		const session = ctx.sessions.active();
 		const workspace = session?.policy.workingDirectory;
 		const journal = ctx.get('checkpoints') as JournalApi | undefined;
 		let files: unknown[] = [];
@@ -1140,6 +1138,20 @@ export function chatPanel(ctx: Context): void {
 			changesTimer = undefined;
 			void refreshChanges();
 		}, 60);
+	};
+
+	/** A chat switch or a metadata save needs the chat snapshot and changes — not the model list. */
+	const refreshSession = (session = ctx.sessions.active()): void => {
+		refreshState(session);
+		void refreshChanges(session);
+	};
+	let sessionRefreshTimer: NodeJS.Timeout | undefined;
+	const scheduleSessionRefresh = (): void => {
+		clearTimeout(sessionRefreshTimer);
+		sessionRefreshTimer = setTimeout(() => {
+			sessionRefreshTimer = undefined;
+			refreshSession();
+		}, 25);
 	};
 
 	/** Only this panel's quiet turn accumulates; another trigger or chat is ignored. */
@@ -1446,7 +1458,7 @@ export function chatPanel(ctx: Context): void {
 			refresh();
 		}, 50);
 	};
-	ctx.on('sessions/changed', refresh);
+	ctx.on('sessions/changed', scheduleSessionRefresh);
 	ctx.on('settings/changed', () => {
 		mentionFiles.clear();
 		refreshSoon();

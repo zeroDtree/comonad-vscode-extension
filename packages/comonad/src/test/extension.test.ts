@@ -3087,6 +3087,9 @@ suite('Comonad domain', () => {
 			assert.ok(panel.includes(call), `${call} writes the active chat`);
 		}
 		assert.match(panel, /ctx\.sessions\.updateSettings\(session, \{[\s\S]*?mode: buildMode/, 'the plan card writes its model and mode to the chat');
+		assert.match(panel, /const refreshSession = \(session = ctx\.sessions\.active\(\)\): void/, 'a session refresh resolves the active chat once');
+		assert.match(panel, /ctx\.on\('sessions\/changed', scheduleSessionRefresh\)/, 'session changes use the coalesced refresh');
+		assert.ok(!panel.includes("ctx.on('sessions/changed', refresh)"), 'a session change no longer rebuilds the model list');
 		const status = readFileSync(join(root, 'src', 'ui', 'status.ts'), 'utf8');
 		assert.ok(!status.includes('composerScope'), 'the status bar keeps the implicit rule');
 	});
@@ -5812,6 +5815,29 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(kernel.ctx.settings.get(other).model, 'workspace-model', 'another chat stays on the workspace value');
 			kernel.ctx.sessions.resetSettings(session);
 			assert.strictEqual(kernel.ctx.settings.get(session).model, 'workspace-model', 'reset returns to inheritance');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('session documents stay warm across reads and a save normalizes the reload', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const created = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'cached-session');
+			created.transcript.push({ role: 'user', content: 'hello' });
+			kernel.ctx.sessions.save(created);
+			const listed = kernel.ctx.sessions.list();
+			const first = kernel.ctx.sessions.get('cached-session');
+			const second = kernel.ctx.sessions.get('cached-session');
+			assert.ok(first);
+			assert.strictEqual(second, first, 'a warm get returns the loaded document');
+			assert.strictEqual(listed.find((item) => item.id === 'cached-session'), first, 'the history shares the cached document');
+			first.title = 'Renamed cached chat';
+			kernel.ctx.sessions.save(first);
+			const reloaded = kernel.ctx.sessions.get('cached-session');
+			assert.ok(reloaded);
+			assert.notStrictEqual(reloaded, first, 'a save invalidates the normalized cache entry');
+			assert.strictEqual(reloaded.title, 'Renamed cached chat');
 		} finally {
 			await kernel.dispose();
 		}

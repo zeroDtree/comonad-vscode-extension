@@ -36,6 +36,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 - feat(settings): add a Session scope for per-chat settings; chat composer picks (model, reasoning, context window, mode, approval, sandbox and plan Build) now default to the active chat instead of the workspace file.
 - fix(settings): collapsed choice controls show only the short label; the full description remains in the option tooltip and above the control.
+- perf(sessions): cache loaded chat documents and coalesce session refreshes so switching or creating a chat no longer reparses every session file.
 - fix(chat): the context-window menu reads the model's catalog window again (`modelWindow`), and DeepSeek declares its five-rung thinking ladder instead of inheriting the protocol's six-rung default with `minimal`.
 - feat(sandbox): workspace-write shells now use the session scratch's `tmp` instead of the project's `.comonad/tmp`. macOS points `TMPDIR` there; Linux keeps bwrap's private `/tmp`; the old workspace temp path is no longer created. Existing `<workspace>/.comonad/tmp` directories are not cleaned automatically; remove them by hand. Scratch cleanup is configurable (`scratchCleanup`, `scratchRetainDays`) and exposed through `/clean` and a Settings button.
 - feat(chat): the composer's permanent status line is gone; its session totals live in the Context usage card. Approval waits and local-model disconnects remain as a conditional notice.

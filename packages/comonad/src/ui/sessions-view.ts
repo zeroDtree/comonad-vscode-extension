@@ -84,11 +84,20 @@ export function sessionsView(ctx: Context): void {
 		},
 	};
 	const tree = vscode.window.createTreeView('comonad.sessions', { treeDataProvider: provider });
+	let refreshTimer: NodeJS.Timeout | undefined;
 	ctx.effect(() => () => {
+		clearTimeout(refreshTimer);
 		tree.dispose();
 		emitter.dispose();
 	});
-	ctx.on('sessions/changed', () => emitter.fire());
+	// Chat saves arrive in bursts; the tree needs one repaint after the burst, not every step.
+	ctx.on('sessions/changed', () => {
+		clearTimeout(refreshTimer);
+		refreshTimer = setTimeout(() => {
+			refreshTimer = undefined;
+			emitter.fire();
+		}, 50);
+	});
 
 	registerCommand(ctx, 'comonad.openSession', (id) => {
 		if (typeof id === 'string') {

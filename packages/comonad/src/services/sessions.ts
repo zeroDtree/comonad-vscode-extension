@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
@@ -670,6 +670,16 @@ export class SessionStore {
 		return join(this.dir, `${safeId(id)}.json`);
 	}
 
+	/** A cheap identity for a stored document; a changed file must bypass a warm cache. */
+	stamp(id: string): string | undefined {
+		try {
+			const stat = statSync(this.file(id));
+			return `${stat.mtimeMs}:${stat.size}`;
+		} catch {
+			return undefined;
+		}
+	}
+
 	private normalize(session: Session): Session {
 		// A summary message at the head belongs to the old destructive model; the canonical transcript
 		// never holds one. Keep the text as model context, then remove the message.
@@ -1215,6 +1225,12 @@ export class Sessions extends Service {
 	private _activeId: string | null = null;
 	/** A chat that has been created but never used yet: it stays in memory until its first turn. */
 	private _draft: Session | null = null;
+	/** Loaded session documents, keyed by id. The file store is the source of truth on first load. */
+	private readonly loaded = new Map<string, Session>();
+	/** File stamps for cached documents, so a hand edit still reloads like before. */
+	private readonly loadedStamp = new Map<string, string>();
+	/** The root-session history, in updatedAt order; undefined means it has not been loaded yet. */
+	private historyCache: Session[] | undefined;
 	/** Sessions whose model context hash this process already checked against the covered prefix. */
 	private readonly verified = new WeakSet<Session>();
 
@@ -1242,16 +1258,78 @@ export class Sessions extends Service {
 		this.ctx.emit('sessions/changed', id);
 	}
 
+	/** Load every session once and build both caches. */
+	private loadAll(): Session[] {
+		const all = this.store.list();
+		for (const session of all) {
+			this.loaded.set(session.id, session);
+			this.loadedStamp.set(session.id, this.store.stamp(session.id) ?? '');
+		}
+		this.historyCache = all.filter((session) => !session.parentId);
+		return all;
+	}
+
+	/** Update the history cache after a write; the document itself is reloaded on next read. */
+	private rememberHistory(session: Session): void {
+		if (this.historyCache !== undefined) {
+			const rest = this.historyCache.filter((item) => item.id !== session.id);
+			this.historyCache = session.parentId ? rest : [session, ...rest];
+		}
+	}
+
+	/** Cache a document that was just built or copied and is already normalized. */
+	private remember(session: Session): void {
+		this.loaded.set(session.id, session);
+		this.loadedStamp.set(session.id, this.store.stamp(session.id) ?? '');
+		this.rememberHistory(session);
+	}
+
+	/** Every loaded session, children included; used by the rare whole-store passes. */
+	private allSessions(): Session[] {
+		if (this.historyCache === undefined) {
+			return this.loadAll();
+		}
+		return [...this.loaded.values()];
+	}
+
 	/**
 	 * The history: chats that have been used. An unused draft is not part of it, and neither is a
 	 * subagent session — it is reached from the `agent` card that spawned it, not from the chat list.
+	 * The documents are cached; `sessions/changed` no longer walks the session directory.
 	 */
 	list(): Session[] {
-		return this.store.list().filter((session) => !session.parentId);
+		if (this.historyCache === undefined) {
+			this.loadAll();
+		}
+		return (this.historyCache ?? []).slice();
 	}
 
 	get(id: string): Session | undefined {
-		return this._draft?.id === id ? this._draft : this.store.get(id);
+		if (this._draft?.id === id) {
+			return this._draft;
+		}
+		const loaded = this.loaded.get(id);
+		const stamp = this.store.stamp(id);
+		if (loaded && stamp !== undefined && this.loadedStamp.get(id) === stamp) {
+			return loaded;
+		}
+		// A hand-edited or removed file wins over the cache, exactly as a fresh store read would.
+		const session = this.store.get(id);
+		if (session) {
+			this.loaded.set(id, session);
+			this.loadedStamp.set(id, this.store.stamp(id) ?? '');
+			// A session created outside `list()` still belongs in the history cache when it is a root.
+			if (this.historyCache !== undefined && !session.parentId) {
+				this.historyCache = [session, ...this.historyCache.filter((item) => item.id !== id)];
+			}
+		} else {
+			this.loaded.delete(id);
+			this.loadedStamp.delete(id);
+			if (this.historyCache !== undefined) {
+				this.historyCache = this.historyCache.filter((item) => item.id !== id);
+			}
+		}
+		return session;
 	}
 
 	require(id: string): Session {
@@ -1268,6 +1346,11 @@ export class Sessions extends Service {
 			return;
 		}
 		this.store.save(session);
+		// A save may carry a hand-edited shape (or a caller's mutable object); a later read must
+		// normalize the file like it always did. Keep only the history row warm.
+		this.loaded.delete(session.id);
+		this.loadedStamp.delete(session.id);
+		this.rememberHistory(session);
 		if (this._draft?.id === session.id) {
 			this._draft = null;
 		}
@@ -1433,6 +1516,7 @@ export class Sessions extends Service {
 		session.transcript = [...init.transcript];
 		session.turnIndex = init.transcript.some((message) => message.role === 'user') ? 1 : 0;
 		this.store.save(session);
+		this.remember(session);
 		return session;
 	}
 
@@ -1454,6 +1538,7 @@ export class Sessions extends Service {
 			});
 		}
 		const copy = this.store.copy(source, undefined, this.forkTitle(source.title));
+		this.remember(copy);
 		this._activeId = copy.id;
 		this.changed(copy.id);
 		return copy;
@@ -1503,6 +1588,10 @@ export class Sessions extends Service {
 		} else {
 			this.store.remove(id);
 		}
+		this.loaded.delete(id);
+		if (this.historyCache !== undefined) {
+			this.historyCache = this.historyCache.filter((session) => session.id !== id);
+		}
 		if (this._activeId === id) {
 			this._activeId = null;
 		}
@@ -1512,11 +1601,12 @@ export class Sessions extends Service {
 
 	/** Removes a session's descendants, deepest first: a removed chat cannot leave a child behind. */
 	private removeChildren(id: string): void {
-		for (const child of this.store.list().filter((session) => session.parentId === id)) {
+		for (const child of this.allSessions().filter((session) => session.parentId === id)) {
 			this.ctx.broker?.closeSession(child.id);
 			this.removeChildren(child.id);
 			this.forgetTodos(child.id);
 			this.store.remove(child.id);
+			this.loaded.delete(child.id);
 		}
 	}
 
@@ -1534,7 +1624,7 @@ export class Sessions extends Service {
 			}
 		};
 		// Every stored chat, hidden subagent sessions included: their images are still in use.
-		for (const session of this.store.list()) {
+		for (const session of this.allSessions()) {
 			collect(session.transcript);
 			const state = session.cursor?.state as { messages?: Message[]; transcript?: Message[] } | undefined;
 			collect(state?.messages);

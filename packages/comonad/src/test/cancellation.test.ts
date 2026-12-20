@@ -526,7 +526,7 @@ suite('Cancellation', () => {
 
 	test('a state snapshot cannot outlive the turn it describes', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /const state = \(\): Record<string, unknown> => \{/);
+		assert.match(panel, /const state = \(session = ctx\.sessions\.active\(\)\): Record<string, unknown> => \{/);
 		const start = panel.indexOf('const state = ');
 		const end = panel.indexOf('/** run_shell_readonly', start);
 		assert.ok(start >= 0 && end > start, 'state() sits before the shell helpers');
@@ -534,7 +534,7 @@ suite('Cancellation', () => {
 		assert.ok(!/\bawait\b/.test(body), 'the snapshot has no suspension point');
 		assert.ok(!body.includes('availableModels'), 'the model list is not part of the snapshot');
 		const refresh = panel.slice(panel.indexOf('const refreshState ='), panel.indexOf('// Pending checkpoint changes'));
-		assert.match(refresh, /post\(state\(\)\)/, 'the snapshot is posted, not awaited');
+		assert.match(refresh, /post\(state\(session\)\)/, 'the snapshot is posted, not awaited');
 		assert.ok(!panel.includes('await state()'), 'no sender waits before posting a snapshot');
 	});
 
