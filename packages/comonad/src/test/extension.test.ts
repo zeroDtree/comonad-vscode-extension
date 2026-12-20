@@ -4950,6 +4950,9 @@ suite('Cordis kernel', () => {
 			assert.match(hostScript, /Applies only to this workspace/, 'the workspace hint says what it overrides');
 			assert.match(hostScript, /Applies only to this chat/, 'the session hint says what it affects');
 			assert.match(hostScript, /SESSION_TABS/, 'the client knows which tabs Session can edit');
+			assert.match(hostScript, /function syncScopeControls\(/, 'scope availability has one owner');
+			const showTabBody = hostScript.slice(hostScript.indexOf('function showTab('), hostScript.indexOf('const tabButtons'));
+			assert.match(showTabBody, /syncScopeControls\(\)/, 'a tab switch re-enables Session on Agent/Policies');
 			assert.match(hostScript, /sessionConfig/, 'the client keeps the chat-effective config beside the global one');
 			assert.match(hostScript, /configOf/, 'and chooses the right effective view per scope');
 			assert.match(hostScript, /scope: activeScope/, 'every save payload carries the selected scope');

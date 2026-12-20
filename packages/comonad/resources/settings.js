@@ -100,6 +100,55 @@
 	/* ------------------------------------------------------------- scope selector */
 
 	/**
+	 * Redraws the scope controls for the current `activeScope` and `activeTab`. This has no scope
+	 * side effects; `showTab()` calls it after every tab change so the Session button is re-enabled
+	 * when the reader returns to Agent or Policies.
+	 */
+	function syncScopeControls() {
+		for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
+			const name = button.dataset.scope;
+			const on = name === activeScope;
+			const available = scopeAvailable(name) && (name !== 'session' || SESSION_TABS.has(activeTab));
+			button.classList.toggle('is-on', on);
+			button.setAttribute('aria-checked', String(on));
+			button.disabled = !available;
+			let tip = SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name];
+			if (!available) {
+				tip =
+					name === 'session'
+						? scopeInfo.sessionAvailable
+							? 'Session scope is only available on the Agent and Policies tabs.'
+							: 'Open a chat to use Session settings.'
+						: scopeInfo.folderOpen
+							? 'Trust this workspace to use workspace settings.'
+							: 'Open a folder to use workspace settings.';
+			}
+			button.title = tip;
+			button.dataset.tip = tip;
+		}
+		// Session scope only covers the two tabs whose keys can live in a chat record.
+		for (const tab of document.querySelectorAll('#tabs .tab')) {
+			if (!tab.dataset.baseTitle) {
+				tab.dataset.baseTitle = tab.title;
+			}
+			const shared = !SESSION_TABS.has(tab.dataset.tab);
+			tab.disabled = activeScope === 'session' && shared;
+			tab.classList.toggle('is-scope-disabled', tab.disabled);
+			tab.title = tab.disabled ? 'Shared across chats — switch to User or Workspace.' : tab.dataset.baseTitle;
+		}
+		const path = $('scope-path');
+		const file = scopeFile(activeScope);
+		path.title = file ? 'Open ' + file + ' in the editor' : 'Session settings are stored in this chat — no settings file.';
+		path.dataset.tip = path.title;
+		path.disabled = !file;
+		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'No settings file for this session');
+		const reset = $('session-reset');
+		if (reset) {
+			reset.hidden = activeScope !== 'session' || !scopeInfo.sessionAvailable;
+		}
+	}
+
+	/**
 	 * Draws the selector for one scope and remembers it. `validate` is what a state push uses: a
 	 * persisted workspace scope falls back to User when the window has no trusted folder.
 	 */
@@ -125,47 +174,7 @@
 		if (previous !== scope) {
 			post({ type: 'selectScope', scope });
 		}
-		for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
-			const name = button.dataset.scope;
-			const on = name === scope;
-			const available = scopeAvailable(name) && (name !== 'session' || SESSION_TABS.has(activeTab));
-			button.classList.toggle('is-on', on);
-			button.setAttribute('aria-checked', String(on));
-			button.disabled = !available;
-			let tip = SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name];
-			if (!available) {
-				tip =
-					name === 'session'
-						? scopeInfo.sessionAvailable
-							? 'Session scope is only available on the Agent and Policies tabs.'
-							: 'Open a chat to use Session settings.'
-						: scopeInfo.folderOpen
-							? 'Trust this workspace to use workspace settings.'
-							: 'Open a folder to use workspace settings.';
-			}
-			button.title = tip;
-			button.dataset.tip = tip;
-		}
-		// Session scope only covers the two tabs whose keys can live in a chat record.
-		for (const tab of document.querySelectorAll('#tabs .tab')) {
-			if (!tab.dataset.baseTitle) {
-				tab.dataset.baseTitle = tab.title;
-			}
-			const shared = !SESSION_TABS.has(tab.dataset.tab);
-			tab.disabled = scope === 'session' && shared;
-			tab.classList.toggle('is-scope-disabled', tab.disabled);
-			tab.title = tab.disabled ? 'Shared across chats — switch to User or Workspace.' : tab.dataset.baseTitle;
-		}
-		const path = $('scope-path');
-		const file = scopeFile(scope);
-		path.title = file ? 'Open ' + file + ' in the editor' : 'Session settings are stored in this chat — no settings file.';
-		path.dataset.tip = path.title;
-		path.disabled = !file;
-		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'No settings file for this session');
-		const reset = $('session-reset');
-		if (reset) {
-			reset.hidden = scope !== 'session' || !scopeInfo.sessionAvailable;
-		}
+		syncScopeControls();
 		if (state && previous !== scope) {
 			renderActive();
 			decorateFields();
@@ -242,8 +251,10 @@
 			activeScope = scopeInfo.folderOpen && scopeInfo.trusted ? 'workspace' : 'user';
 			store.set({ settingsScope: activeScope });
 			status('This page is shared across chats — switched to ' + (activeScope === 'workspace' ? 'Workspace.' : 'User.'), false);
-			showScope(activeScope, false);
 		}
+		// Scope availability depends on activeTab; a tab switch must recompute it even when the
+		// scope itself did not change (Models -> Agent re-enables Session).
+		syncScopeControls();
 		for (const tab of document.querySelectorAll('.tab')) {
 			const on = tab.dataset.tab === name;
 			tab.classList.toggle('is-on', on);
