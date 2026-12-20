@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.0.2] — 2026-12-20
+
+- feat(inspect): add Prompts sub-tab for viewing assembled message sequences and update related UI components
+
 ## [1.0.1] — 2026-12-20
 
 - refactor: enhance scope control synchronization and update related tests

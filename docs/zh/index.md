@@ -33,7 +33,7 @@ code --install-extension zeroDtree.comonad
 
 ```sh
 ./scripts/reinstall.sh --build-only
-code --install-extension comonad-1.0.1.vsix
+code --install-extension comonad-1.0.2.vsix
 code --install-extension comonad-local.vsix   # 本地 provider；可选
 ```
 
