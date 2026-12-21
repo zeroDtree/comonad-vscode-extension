@@ -31,7 +31,7 @@ From a local VSIX:
 
 ```sh
 ./scripts/reinstall.sh --build-only
-code --install-extension comonad-1.1.0.vsix
+code --install-extension comonad-1.1.1.vsix
 code --install-extension comonad-local.vsix   # local providers; optional
 ```
 

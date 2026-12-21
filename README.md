@@ -53,8 +53,8 @@ Press `F5` to launch the Extension Development Host.
 To build an installable VSIX locally:
 
 ```sh
-./scripts/reinstall.sh --build-only   # writes comonad-1.1.0.vsix
-code --install-extension comonad-1.1.0.vsix
+./scripts/reinstall.sh --build-only   # writes comonad-1.1.1.vsix
+code --install-extension comonad-1.1.1.vsix
 ```
 
 **2 · Add a provider.** Open **Settings → Models**.

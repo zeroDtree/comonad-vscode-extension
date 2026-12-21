@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.1.1] — 2026-12-21
+
+- docs: remove redundant provider details from README
+
 ## [1.1.0] — 2026-12-21
 
 - docs: remove "not for you" disclaimer from README and documentation files
