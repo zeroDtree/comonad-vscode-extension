@@ -27,8 +27,6 @@ Work mode, tool approval and sandbox mode decide what a turn may do.
 
 It is for you if you bring your own model, want explicit control over tools, or use a remote window and want local-provider keys to stay on your computer.
 
-It is not for you if you need a built-in model and account with nothing to configure.
-
 ## Quick start
 
 **1 · Install.** Search for **Comonad Agent** in the Extensions view, or run:
