@@ -151,8 +151,9 @@ Hooks 在生命周期点运行：`SessionStart`、`UserPromptSubmit`、`PreToolU
 }
 ```
 
-项目 hooks 在 `.comonad/hooks.json`；用户 hooks 在 `globalStorage/hooks.json`。只在受信任工作区加载，
-退出码 2 表示阻断。
+项目 hooks 在 `.comonad/hooks.json`。
+用户 hooks 在扩展的 global storage 中，文件名为 `hooks.json`。
+只在受信任工作区加载，退出码 2 表示阻断。
 
 ## 其他扩展点
 
@@ -205,11 +206,11 @@ frontmatter **选择**工具；写能力还需要 `subagents` 设置中的授权
 毫秒；`0` 表示无限制。在 `comonad.subagentBudgetMode: custom` 下，每个字段只能收紧
 `comonad.subagentBudget`，不会放宽；默认的 `inherit` 使用父级上限，忽略这些角色字段。任务的
 `budget` 在两种模式下都能进一步收紧。被上限暂停的子代理保留会话与 transcript，可以用新的分段预算
-`resume`。见[设置](/zh/reference/settings#子-agent)。
+`resume`。见[设置](/zh/reference/settings#编排器与子-agent)。
 
 ### MCP
 
-MCP 服务器在[设置文件](/zh/reference/settings)的 `mcpServers` 设置中配置：
+MCP 服务器在[设置文件](/zh/reference/settings#mcp)的 `mcpServers` 设置中配置：
 
 ```json
 {

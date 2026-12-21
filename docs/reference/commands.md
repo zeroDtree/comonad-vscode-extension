@@ -37,15 +37,9 @@ a command — elsewhere it is ordinary text.
 
 ## Skills
 
-`/skills` only browses: it lists the skills you can mention with their source and scope, and
-`/skills <name>` shows one skill's metadata and file path without starting a turn. A skill runs only
-through a `$name` mention in an ordinary message — `$demo summarize the notes` injects the skill's
-instructions into that turn and runs it. One message may mention several skills, and a mention lasts
-for its own turn only; a later turn needs the mention again. An unmatched `$name` stays literal with
-a hint. A name that exists in more than one source answers with the candidates to mention by id,
-and a skill with `user-invocable: false` cannot be mentioned — it is left to the model. Every
-mentioned skill is audited with `via: "mention"`. Typing `$` in the composer opens skill completion.
-See [Skills](/guide/skills).
+`/skills` only browses.
+A skill runs through a `$name` pick in an ordinary message.
+See [Skills](/guide/skills#running-a-skill).
 
 ## Custom commands
 

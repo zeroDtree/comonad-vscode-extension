@@ -74,6 +74,26 @@ npm run build
 When changing user-visible behavior, update the page that owns it — not the README. The README is a
 landing page and should stay short.
 
+The root `README.md` and `packages/comonad/README.md` must stay identical. The Marketplace listing
+uses the package copy.
+
+| Topic | Page |
+| --- | --- |
+| Chat UI | `docs/guide/chat.md` |
+| Providers, wires, local bridge | `docs/guide/models.md` |
+| Policy, sandbox, presets | `docs/guide/safety.md` |
+| Decision records | `docs/guide/audit.md` |
+| Context and compaction | `docs/guide/context.md` |
+| Turn graph | `docs/guide/graphs.md` |
+| Task graph and roles | `docs/guide/orchestration.md` |
+| Journal and review | `docs/guide/checkpoints.md` |
+| Skills | `docs/guide/skills.md` |
+| Plugins, hooks, MCP | `docs/guide/extend.md` |
+| Remote hosts | `docs/guide/remote.md` |
+| Commands, tools, settings keys | `docs/reference/` |
+
+`docs/zh/` is the Chinese translation of the same pages.
+
 ### Style
 
 - One idea per paragraph; one sentence per line in the source.

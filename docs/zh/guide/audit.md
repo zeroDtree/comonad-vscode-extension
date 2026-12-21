@@ -28,7 +28,7 @@
 | `node_id` | 节点唯一标识 |
 | `parent_id` | 前一个节点；根节点为 `null` |
 | `call_id` | 审计用调用 id（UUID，不是供应商的 call id） |
-| `layer` | `capability`、`network`、`rules`、`approval`、`danger-review`、`response`、`sandbox`、`hook` 或 `plugin` |
+| `layer` | `capability`、`network`、`rules`、`approval`、`danger-review`、`response`、`sandbox`、`hook` 或 `plugin`。见[安全](/zh/guide/safety) |
 | `decision` | `allow`、`ask`、`deny` 或 `no_match` |
 | `matched_rule` | 命中的用户规则或策略项；没有则为 `""` |
 | `policy_revision` | 本次决定所使用的有效策略版本 |

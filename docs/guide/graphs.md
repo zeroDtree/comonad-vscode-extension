@@ -1,8 +1,14 @@
 # Graphs
 
 The inner loop of a turn is a compiled Mermaid graph: the model call, the policy gate, the approval
-suspension, the tool step and the routes between them. The source lives in the `comonad.graph`
-setting; an empty value uses the shipped `agent` loop. A source may hold several named graphs:
+suspension, the tool step and the routes between them.
+
+This page is about that turn graph.
+It is not the Orchestrator's task DAG, and it is not the plan file.
+See [Orchestration](/guide/orchestration).
+
+The source lives in the `comonad.graph` setting; an empty value uses the shipped `agent` loop.
+A source may hold several named graphs:
 
 ```mermaid
 %% default: agent
@@ -55,7 +61,25 @@ to the turn; the graph engine also keeps an internal node cap so a custom loop c
 Plugins register node implementations and routes on `ctx.graphs`, so a custom graph can use any
 implementation the loaded plugins provide.
 
+## Nodes
+
+| Node | Role |
+| --- | --- |
+| `llm.complete` | One model call |
+| `agent.calls` | Start one tool batch |
+| `agent.gate` | Map the policy outcome onto a route |
+| `agent.tools` | Run authorised tools |
+| `agent.approval` | Suspend until the call is answered |
+| `agent.reject` | Record a rejected batch and return to the model |
+| `End` | Reachable only from the model node |
+
 ## Plugins
 
 Graph is a row in the shipped `cordis.yml`. Turning **graph** off leaves the agent with no engine,
 which the Plugins tab shows as a dependency.
+
+## Next
+
+- [Orchestration](/guide/orchestration) — the task DAG, distinct from this turn graph
+- [Safety](/guide/safety) — the policy the gate evaluates
+- [Settings](/reference/settings#graph) — the `graph` key

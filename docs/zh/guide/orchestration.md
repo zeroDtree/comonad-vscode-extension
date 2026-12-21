@@ -24,9 +24,11 @@ agent 循环外加四个工具。
 根会话上。修订是声明式的：每次重发仍需要的全部节点。**Build plan** 会归档任务图，并在没有活动任务图的
 情况下开始实现轮次，因此新的 `task_graph` 从版本 1 开始。
 
-**计划文件**是持久的交付物。`write_plan` 创建或整体替换它，写到 `<planDirectory>/<根会话 id>/`；
-`edit_plan` 对已有计划做精确文本增量修订。计划卡负责预览，**Build plan** 把内容交给下一轮。文件在
-任务图归档后仍然存在，是用户构建时的事实来源。
+**计划文件**是持久的 Markdown 交付物。`write_plan` 创建或整体替换它，写到
+`<planDirectory>/<根会话 id>/`，没有 Markdown 扩展名的名字会补上 `.md`；
+`edit_plan` 用精确文本替换修订已有计划，并保持记录的名字不变，因此没有扩展名的旧计划仍可读可改。
+计划卡负责预览——即使是旧的无扩展名文件，Preview 也会按 Markdown 渲染——**Build plan** 把内容交给下一轮。
+文件在任务图归档后仍然存在，是用户构建时的事实来源。
 
 Plan 会话是只读的，因为它的模式不授予 `rw`；其能力为 `ro`、`shell_ro`、`ro_plan`、`rw_plan`。
 该阶段可以包含只读研究节点，并以计划文件作为交付物。
@@ -51,7 +53,7 @@ Plan 会话是只读的，因为它的模式不授予 `rw`；其能力为 `ro`�
 | `architect` | `ro`、`ro_plan`、`shell_ro` | 关 | 方案、接口、权衡与演进 |
 
 角色的 `capabilities` 就是它的能力上限。父策略、任务级 filter 与子代理硬上限会继续收窄。`shell_test`
-只写测试 scratch；有效能力含 `rw` 才算**写任务**。默认授权见[设置](/zh/reference/settings#子-agent)。
+只写测试 scratch；有效能力含 `rw` 才算**写任务**。默认授权见[设置](/zh/reference/settings#编排器与子-agent)。
 
 ## 任务图
 
@@ -96,10 +98,19 @@ Task Graph 能在同批其他 worker 仍在运行时先显示它的完成状态�
 3. `command` 标准派生一个**固定内置 `tester`** 子代理，用只写 scratch 的测试 shell 执行原命令并报告
    退出码。
 
-review 验收可并行，command 验收串行。验证者最终消息也是 JSON envelope；每条 `acceptance` 必须使用任务的
-精确标准 id，一条标准一个条目。运行时会按位置映射“数量相等且 id 全不相同”的列表并记录映射；覆盖不全或
-数量不等会以 `invalid_output` 拒绝，而不是静默记成 0 条检查。验证者自报的 `verdict` 仅供参考，验收由
-每条标准的 `met` 重新计算；command 标准还要求精确命令字符串对应的 `exitCode: 0` 证据。
+review 验收可并行，command 验收串行。验证者最终消息也是 JSON envelope。
+envelope 按宽松方式读取：格式错误的 evidence 条目会被丢掉，过长列表会被裁剪（command 证据优先），
+报告带警告接受；只有非 JSON 正文或无效的 `status`/`verdict` 才是致命错误。
+仍不符合约定的报告会在同一子会话里得到**一轮修复**，并附上确切的校验错误；这不消耗节点 attempt。
+每条 `acceptance` 必须使用任务的精确标准 id，一条标准一个条目。
+运行时会按位置映射“数量相等且 id 全不相同”的列表并记录映射。
+覆盖不全或数量不等是 `verification_unavailable` 拒绝——“工作未被判定”，不是检查失败。
+验证者自报的 `verdict` 仅供参考，验收由每条标准的 `met` 重新计算；command 标准还要求精确命令字符串对应的 `exitCode: 0` 证据。
+
+command 证据从子会话转录中采集：运行时把每次 `run_shell_test`/`run_shell_readonly`/`run_shell`
+调用与真实 `exit_code` 配对，使用该退出码，而不是模型的转写。
+`cd <copy> && <command>` 镜像包装仍匹配该标准。
+只报告决定性的文件/搜索/笔记证据；命令以转录为准。
 
 command 标准在只读工作区中运行，只有 scratch 树可写。优先选择能在该环境中通过的命令（no-emit 类型检查，
 或缓存指向 `$COMONAD_SCRATCH` 的测试）；必须写构建产物的检查改用 `review` 标准。若精确命令仅因工作区
@@ -121,7 +132,7 @@ accepted/rejected/paused；`mode: "any"` 在第一个满足时返回，`mode: "a
 
 **用户可以不等模型决定，自己停掉工作。** 每个 live 任务在 Task Graph 卡片、delegation 卡片和子会话
 overlay 上都有 **Stop**；任务图头部的 **Stop all (n)** 一次停掉当前聊天的全部 live 任务，命令面板的
-*Comonad: Stop All Subagents* 等效。用户 Stop 是**中断（interrupt），不是丢弃（discard）**：节点变为
+**Comonad: Stop All Subagents** 等效。用户 Stop 是**中断（interrupt），不是丢弃（discard）**：节点变为
 `interrupted`，原因记为 `stopped by the user`，子会话 transcript 和已写入的文件全部保留；点 **Resume**
 会在同一子会话里继续，只消耗一次 resume，不消耗 attempt。已经进入结算（settling）的 run 会正常结算，
 `paused` 任务不受影响。聊天里的 **Stop** 仍然只停当前 turn：委派是 durable 后台工作，会一直跑到结算或
@@ -131,7 +142,7 @@ overlay 上都有 **Stop**；任务图头部的 **Stop all (n)** 一次停掉当
 
 `task_graph({ mode: "auto" })` 让运行时在依赖 accepted 后自动启动 ready 节点；`mode: "model"`（默认）
 仍由模型显式 `delegate`/`resume`。auto 模式会拒绝与活跃写任务声明 `writes` 重叠的写启动，并在启动前
-重新校验当前策略。后台完成通知与 inbox 见 [设置](/reference/settings)。
+重新校验当前策略。后台完成通知与 inbox 见[设置](/zh/reference/settings)。
 
 ## 并行写与邮箱
 
@@ -173,10 +184,14 @@ Build 会归档研究任务图，因此实现轮次从空任务图开始，以�
 的 `dangerousCommands` 是什么，因此会被固定的 `never` 响应拒绝。
 
 其他上限：32 节点、每批 8 个任务（delegate 或 resume）、4 个并发子代理、6 次重规划、每节点默认 2 次
-尝试、`paused` 节点默认最多 resume 3 次。停止会中止根轮次与子代理；被中断的 `running` 节点会在下一次
-根轮次开始时标为 `interrupted`；`paused` 节点不会被中断，保留子会话等待 `resume`。当 pause 用完最后一次
-resume 时，原因会说明这一点，并指向改定义（会重置 resumes）、换新节点 id 或自己接管，而不再写
-“resume to continue”。
+尝试、`paused` 节点默认最多 resume 3 次。
+
+聊天的 **Stop** 只停当前回合。
+委派工作是 durable 的，会一直跑到结算或用户停掉它。
+任务上的用户 **Stop**、**Stop all**，或 **Comonad: Stop All Subagents** 是中断；节点变为 `interrupted`。
+`task_cancel` 是丢弃。
+`paused` 节点不会被中断，保留子会话等待 `resume`。
+当 pause 用完最后一次 resume 时，原因会说明这一点，并指向改定义（会重置 resumes）、换新节点 id 或自己接管。
 
 ## 一个小任务图
 
@@ -214,3 +229,10 @@ tester；最终回答前用 `task_status` 检查任务板。
 `edit_plan` 记录或修订实现计划，把 `code` 节点留给 **Build plan** 启动的写模式轮次。
 
 自定义角色是 Markdown 文件；见[扩展](/zh/guide/extend#子-agent-角色)。
+
+## 下一步
+
+- [图](/zh/guide/graphs) — 运行编排工具的回合循环
+- [安全](/zh/guide/safety#编排器与子-agent) — 子级如何继承策略
+- [工具](/zh/reference/tools#编排工具) — 编排工具名
+- [聊天](/zh/guide/chat) — Task Graph 胶囊与计划卡

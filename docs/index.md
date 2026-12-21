@@ -1,10 +1,60 @@
-# Comonad Agent for VS Code
+<div align="center">
 
-**A local-first, auditable coding agent for VS Code — with precise control over what it can do.**
-It runs a tool loop against the model provider you configure — a preset such as
-OpenAI, Anthropic, Google Gemini or DeepSeek, or a custom endpoint on OpenAI Chat Completions,
-Anthropic Messages or Gemini. No provider is configured out of the box. It journals every file it
-writes, and asks before anything leaves the sandbox.
+<img src="/icon.png" width="112" alt="Comonad">
+
+# Comonad
+
+### A coding agent for VS Code. You choose the model. You decide what it can do.
+
+It runs a tool loop against the provider you configure.
+No provider is configured out of the box.
+
+</div>
+
+## Is Comonad for you?
+
+Comonad is a VS Code extension.
+You add the model provider.
+Work mode, tool approval and sandbox mode decide what a turn may do.
+
+It is for you if you bring your own model, want explicit control over tools, or use a remote window and want local-provider keys to stay on your computer.
+
+It is not for you if you need a built-in model and account with nothing to configure.
+
+## Quick start
+
+**1 · Install**
+
+```sh
+code --install-extension zeroDtree.comonad
+```
+
+From a local VSIX:
+
+```sh
+./scripts/reinstall.sh --build-only
+code --install-extension comonad-1.0.2.vsix
+code --install-extension comonad-local.vsix   # local providers; optional
+```
+
+From source:
+
+```sh
+pnpm install
+pnpm build
+```
+
+Press `F5` in VS Code to launch the Extension Development Host.
+
+**2 · Add a provider.** Open **Settings → Models**.
+See [Models](/guide/models).
+
+**3 · Open chat.** Run **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+Ask a question, or describe a change.
+Approvals appear inline: **Allow once**, **Always allow**, or **Deny**.
+Review pending files above the composer with **Keep**, **Undo**, or **Review**.
+
+## How it fits together
 
 ```mermaid
 flowchart LR
@@ -17,78 +67,54 @@ flowchart LR
   Journal --> Review["Keep / Undo / Review"]
 ```
 
-## Why Comonad
+## What it does
 
-- **Local-first.** Local-provider keys live in the **Comonad Local Model Host** extension's
-  `SecretStorage` on your computer, and model HTTP traffic leaves from your machine. A Remote SSH,
-  WSL or Dev Containers window uses those providers as `local/...`; keys never cross the remote
-  connection, and no tunnel is needed. Sessions, checkpoints and logs stay with the host that runs
-  the agent.
-- **Precise control.** **Work mode** sets which tool capabilities exist at all: Chat, Read, Edit,
-  Execute or Plan. **Tool approval** sets whether a call runs, asks or is refused. **Sandbox mode**
-  sets the read/write range every approved call runs under. Per-tool rules and a network switch
-  tighten them further; Ask, Auto, Read only and Unrestricted presets bundle common settings.
-- **Cordis plugins all the way down.** The kernel, tools, model adapters and UI are plugins on one
-  [Cordis](https://github.com/cordiverse/cordis) context, configured as rows in `cordis.yml`. Turn a
-  row off, configure it, or mount your own; everything a plugin registers — tools, commands, panels,
-  policy hooks — is disposed with its row.
-- **Auditable by construction.** Every tool call carries a reconstructable decision trace
-  (`/audit <call_id>`), and every file write is journaled per file, so nothing is silently
-  overwritten.
+### Models
 
-## Install
+Add a preset for a major API, or a custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini.
+See [Models](/guide/models).
 
-**From the Marketplace**
+### Local and remote hosts
 
-```sh
-code --install-extension zeroDtree.comonad
-```
+The workspace extension can call providers on the remote host.
+**Comonad Local Model Host** keeps local-provider keys and model HTTP on your computer.
+See [Remote and containers](/guide/remote).
 
-**From a local VSIX**
+### Safety
 
-```sh
-./scripts/reinstall.sh --build-only
-code --install-extension comonad-1.0.2.vsix
-code --install-extension comonad-local.vsix   # local providers; optional
-```
+**Work mode**, **Tool approval** and **Sandbox mode** decide which tools exist, whether a call runs, and the read/write range.
+Without an OS sandbox, including on Windows, a writable shell is refused unless the documented combination of sandbox mode and network is set.
+See [Safety](/guide/safety).
 
-**From source**
+### Checkpoints and review
 
-```sh
-pnpm install
-pnpm build
-```
+File-tool writes are journaled per file.
+Shell writes are not.
+See [Checkpoints and review](/guide/checkpoints).
 
-Press `F5` in VS Code to launch the Extension Development Host.
+### Decision trace
 
-Then configure a model:
+`/audit <call_id>` reconstructs the decision path of one tool call.
+See [Decision trace](/guide/audit).
 
-- **Remote providers** live in the remote window's `~/.comonad/settings.json` and are added with
-  **Comonad: Configure Model Provider**.
-- **Local providers** live on your computer in `~/.comonad-local/settings.json` and are added with
-  **Comonad Local: Open Model Settings**; their keys and HTTP traffic stay local.
+### Plugins, skills, orchestration
 
-The model menu groups `local/...` and `remote/...` refs. `auto` prefers a key-ready local provider.
-A provider's **Default model** is only its default, not a whitelist. There is no default provider;
-add one in **Settings → Models**. A DeepSeek entry can read its key from `DEEPSEEK_API_KEY`.
-Open the chat with **Comonad: Open Chat**
-(`Cmd+Alt+C` / `Ctrl+Alt+C`).
-
-## First five minutes
-
-1. Open the chat from the Secondary Side Bar.
-2. Ask a question, or describe a change.
-3. Approval prompts run inline: **Allow once**, **Always allow**, or **Deny**.
-4. Shell and file changes are shown as tool cards; click a card to open the command and output.
-5. Review pending files above the composer with **Keep**, **Undo**, or **Review**.
+The kernel, tools, model adapters and UI are Cordis plugins.
+Skills load from `SKILL.md` folders.
+The Orchestrator records a task graph and delegates ready nodes to leaf roles.
+See [Extending](/guide/extend), [Skills](/guide/skills) and [Orchestration](/guide/orchestration).
 
 ## Documentation
 
 | Start | What it covers |
 | --- | --- |
 | [Chat](/guide/chat) | Sessions, composer, transcript, tool cards, `@` references |
+| [Models](/guide/models) | Providers, wires, local and remote refs |
 | [Safety](/guide/safety) | Modes, approval policies, rules, sandboxing, secrets |
+| [Decision trace](/guide/audit) | `/audit <call_id>` and the record behind each tool call |
 | [Context](/guide/context) | Window budget, compaction, `/context` |
+| [Graphs](/guide/graphs) | The Mermaid turn loop |
+| [Orchestration](/guide/orchestration) | Task graph, 14 roles, delegation, acceptance |
 | [Checkpoints and review](/guide/checkpoints) | Journal, Keep/Undo, restore points |
 | [Skills](/guide/skills) | `SKILL.md` folders, loading stages, `$name` mentions |
 | [Extending](/guide/extend) | Plugins, hooks, skills, subagents, MCP |
@@ -102,7 +128,7 @@ Also available in [中文](/zh/).
 
 ## License
 
-Comonad Agent for VS Code is licensed under **AGPL-3.0-only**. See
-[LICENSE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE). Third-party
-components are listed in
+Comonad Agent for VS Code is licensed under **AGPL-3.0-only**.
+See [LICENSE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE).
+Third-party components are listed in
 [THIRD_PARTY_NOTICES.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/THIRD_PARTY_NOTICES.md).

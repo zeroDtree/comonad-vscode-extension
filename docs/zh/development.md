@@ -127,6 +127,8 @@ npm run dev
 
 ## 下一步
 
+- [模型](/zh/guide/models) — provider 与本地宿主
+- [图](/zh/guide/graphs) — 回合循环
 - [参考：设置](/zh/reference/settings)
 - [扩展](/zh/guide/extend)
 - [GitHub 仓库](https://github.com/zeroDtree/comonad-vscode-extension)

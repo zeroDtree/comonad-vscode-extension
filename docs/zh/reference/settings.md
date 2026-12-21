@@ -41,7 +41,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
 | `model` | `auto` | `auto` 优先 key-ready 的本地 provider，其次远程 provider；也可写 scoped ref：`local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
-| `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family（自定义网关用）；否则由模型 catalog 的 family 选择——OpenCode Go 的 `claude-*` 因此走 Messages API。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。OpenCode Go 添加时预填 `https://opencode.ai`，读取 `OPENCODE_API_KEY`。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[聊天](/zh/guide/chat) |
+| `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family；否则由模型 catalog 的 family 选择。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[模型](/zh/guide/models) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 scoped ref 或 `auto`）。`local/...` route 走本地 host；缺省使用聊天自己的模型 |
 | `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off），或模型目录条目声明的任意档位（`minimal`…`max`）；超出梯子的选择会被裁到最近一档，输入区显示裁剪结果（`Max → High`） |
 | `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商。输入区的菜单提供模型声明的窗口以及它以下的固定档位 |
@@ -66,15 +66,8 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 
 ### Provider 预设
 
-这些只是可选 definition：出现在 **Add provider** 中，添加后才产生 provider entry。
-
-| Provider | Base URL | Key env | 说明 |
-| --- | --- | --- | --- |
-| GLM | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY`、`ZHIPUAI_API_KEY`、`GLM_API_KEY` | GLM-5.3/5.4 始终思考；`/models` 不可用时使用 catalog |
-| Kimi | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY`、`KIMI_API_KEY` | 国际站 `https://api.moonshot.ai/v1`；两站 key 不通用 |
-| MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan 使用地区 base，可在条目中覆盖 |
-| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 模型 ID 含 `/`，可能含 `:` 后缀；公共模型列表 |
-| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | 也支持 workspace 地区 base；思考使用 `enable_thinking` |
+预设出现在 **Add provider** 中，添加后才产生 provider entry。
+完整表格，包括 DeepSeek、OpenAI、Anthropic、Gemini、OpenCode Go 和 Custom，见[模型](/zh/guide/models#预设)。
 
 ## 上下文压缩
 
@@ -110,6 +103,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `approvalResponse` | `ask` | Approval response policy：`ask` 交给应答方并失败关闭；`never` 直接拒绝 |
 | `network` | `false` | Network access policy：网络工具与 shell 内网络；回环仍可用 |
 | `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`（Workspace read）、`read-only`（Read only）、`workspace-write`（Workspace write）、`danger-full-access`（No sandbox） |
+| `denyReadPaths` | `.env`、`**/.env` | 文件工具与沙箱拒绝读取的路径 |
 | `scratchCleanup` | `on-open` | 启动时清理过期会话 scratch（`on-open`），或只由 `/clean` / 设置按钮手动清理（`manual`） |
 | `scratchRetainDays` | `7` | scratch 树闲置多少天后清理；`0` 表示清理所有过期树 |
 | `workingDirectory` | 工作区根目录 | 文件与 shell 工具的工作目录 |
@@ -120,8 +114,11 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `budget` | `{turns:0, tools:0, tokens:0, milliseconds:0}` | 主 Agent 的四维原生硬预算；`0` 表示无限制 |
 | `subagentBudget` | `{turns:24, tools:100, tokens:0, milliseconds:0}` | `subagentBudgetMode: custom` 下的子 Agent 预算；角色或任务只能收紧各维度 |
 | `subagentBudgetMode` | `inherit` | `inherit` 复制主 Agent 的四维上限；`custom` 使用 `subagentBudget` |
+| `subagentConcurrency` | `4` | 所有聊天中活跃 worker/verifier 子级的全局上限；1..32 |
+| `orchestrationMode` | `model` | `model`：编排器委派每一批；`auto`：运行时自行启动 ready 节点 |
+| `backgroundNotifications` | `true` | 后台工作结算或暂停时，用运行时任务更新唤醒主 Agent；关闭则把更新留在 inbox，等下一轮用户回合 |
 | `filterSensitiveEnv` | `true` | 从命令环境中移除 key、token 与密码 |
-| `permissions` | `{allow:[], ask:[], deny:[]}` | 用户规则；见[安全](/zh/guide/safety#_3-user-rule) |
+| `permissions` | `{allow:[], ask:[], deny:[]}` | 用户规则；见[安全](/zh/guide/safety#_3-user-rules) |
 | `subagents` | `{}` | 子角色的逐角色授权：`files`（可跟踪文件工具）与 `test`（`run_shell_test`）。默认值来自角色表：`coder`、`tester`、`data-analyst`、`scientist` 两者都有；`technical-writer` 只有 files；`math-researcher` 只有 test；其它内置角色默认只读。 |
 
 ## 图
@@ -132,9 +129,9 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 
 每个回合只运行默认图；命名图仍可供插件通过 `ctx.graphs.get(id)` 使用。详见[图](/zh/guide/graphs)。
 
-## 子 Agent
+## 编排器与子 Agent
 
-`subagents` 覆盖角色的默认授权；默认值来自角色表，授权与角色不会互相矛盾：
+`subagents` 覆盖角色的默认授权：
 
 ```json
 {
@@ -147,24 +144,16 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 }
 ```
 
-只读工具始终可用。只有 `files` 和 `test` 两种授权；`run_shell`、`start_shell`、`run_task` 和计划写入永远
-不会授予子级。计划读工具（`list_plans`、`read_plan`）使用 `ro_plan`，仅在父级有效能力含它时可用。没有
-`tools` 列表的自定义角色视为只读；复用内置 id 的自定义角色不继承内置默认授权。父级有效能力仍需包含该
-能力。
+只读工具始终可用。
+只有 `files` 和 `test` 两种授权。
+策略继承、预算和 notification turn 见[安全](/zh/guide/safety#编排器与子-agent)与[编排](/zh/guide/orchestration)。
+键本身在上面的策略表中。
 
-委派继承父级有效策略并只能收紧，也继承父级的工具审批策略；审批应答固定为 `never`，任何需要询问的调用
-都会被拒绝。因此写任务需要父策略自动放行写（`universal_accept`、`blacklist_reject` 或 allow 规则）；
-否则请在主线程完成写。子会话保存完整有效策略、revision 和父会话。见
-[安全](/zh/guide/safety#编排器与子-agent)与[编排](/zh/guide/orchestration)。
+## MCP
 
-预算：每次运行有四个独立原生上限——`turns`（模型往返次数）、`tools`（工具调用次数）、`tokens`
-（输入 + 输出 token）、`milliseconds`（墙钟毫秒）。`0` 表示无限制。`subagentBudgetMode` 默认
-`inherit`：子代理复制主 Agent 当前的四维上限（不是剩余预算），忽略 `subagentBudget` 与角色预算；
-任务预算仍可收紧。`custom` 下则按维度取 `subagentBudget`、角色预算、任务 `budget` 中最小的非零值。
-任务预算只是上限：实质性工作应省略它，而不是抄角色默认值。任一维触顶后，运行停在消息边界，保留
-partial transcript；子任务进入 `paused`。`resume` 用新的分段预算继续同一子会话，不消耗 attempt，且
-新分段不能小于上一段（更小的维度会被抬高并报告）。因为 root 默认全 0，默认 `inherit` 下子代理也不限；
-需要上限时给 root 设置有限值。见[设置](/zh/reference/settings#编排器与子-agent)。
+| 键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `mcpServers` | `{}` | 服务器 id 到 `{ command, args, env }` 或 `{ url, headers }` 的映射。可选字段：`enabled`、`capability`、`writeTools`、`exclude`、`overrides`、`timeoutMs`。见[扩展](/zh/guide/extend#mcp) |
 
 ## Skill
 
@@ -180,7 +169,9 @@ partial transcript；子任务进入 `paused`。`resume` 用新的分段预算�
 | --- | --- | --- |
 | `checkpoints` | `true` | 记录 agent 写过的每个文件 |
 
-日志是插件树里的一行；关掉它会连同审查命令一起移除。见[检查点](/zh/guide/checkpoints)。
+`checkpoints` 设置会记录文件工具写入。
+关掉 `checkpoints` 插件行会连同服务和审查命令一起移除。
+见[检查点](/zh/guide/checkpoints)。
 
 ## 审查
 

@@ -14,7 +14,7 @@
 | 数学 | `calculate`、`describe_numbers`、`percentile`、`convert_units` |
 | Web | `fetch_url`、`web_search` |
 | VS Code | `find_files`、`find_symbols`、`get_diagnostics`、`edit_ranges`、`git_diff`、`run_task` |
-| 编排 | `task_graph`、`delegate`、`task_status`、`task_report`、`resume`（仅编排器）、`message` |
+| 编排 | `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、`task_cancel`、`resume`（仅编排器）、`message` |
 | Agent | `ask_user`、`skill`、`memory` |
 | MCP | 每个服务器暴露的 `server__tool` |
 
@@ -33,38 +33,18 @@
 
 ## 编排工具
 
-`task_graph` 记录或修订编排器的任务图；`delegate` 并行执行 1–8 个 ready 任务；`task_status` 返回任务板、
-ready 节点、拒绝原因、子会话和最近邮箱消息；`task_report` 取回某个 worker 的最终报告，用 `offset`/`limit`
-分页（默认 4,000、上限 20,000 字符）——完成通知只带被裁剪的摘要，所以被截断的报告要用它读，它会说明
-落盘副本是否为更长报告的截断前缀；`resume` 用新的分段预算继续 paused 任务，分段预算不能小于
-上一段（更小的维度会被抬高并报告），用完最后一次 resume 的 pause 会提示改定义或换新节点 id。只有根轮次
-能看到这些工具，子级白名单永远排除它们。
+只有根轮次能看到 `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、
+`task_cancel` 和 `resume`。
+子级白名单永远排除它们。
+`message` 由编排器和所有子级共享。
 
-只读会话只运行只读任务：`task_graph`、`delegate`、`resume` 拒绝新的或修订过的、有效能力含 `rw` 或验收
-需要 `command` 的任务；`accepted` 节点是历史，会保留。Plan 模式下用 `write_plan` 创建或整体替换实现计划，用 `edit_plan` 增量修订已记录的计划，然后停止本轮；
-**Build plan** 切到 Edit 或 Execute 后才恢复写委派。Build 会归档研究任务图，因此构建轮次从空
-任务图开始，以计划文件作为交接物。
+`delegate` 与 `resume` 派发后台工作并立即返回。
+`task_wait` 是显式前台等待。
+`task_cancel` 丢弃选定的 run。
+聊天的 **Stop** 则是中断，保留转录并提供 **Resume**。
 
-有效能力含 `rw` 的任务必须至少有一条 `review` 或 `command` 验收标准。worker 批次结束后，运行时派生
-**固定内置**的 `reviewer` 或 `tester` 子代理；项目里的同名文件不能削弱验收。worker/验证者的最终消息必须
-是单个 JSON envelope，格式错误即 `invalid_output`。每条 acceptance 必须使用任务的精确标准 id，一条标准
-一个条目；数量相等且 id 全不相同的列表会按位置映射并记录映射，覆盖不全则是 `invalid_output`。
-`command` 标准在只读工作区中运行，测试 shell 只写 scratch；若精确命令必须写工作区，tester 可以在
-`$COMONAD_SCRATCH` 下的逐字节副本中运行，并报告精确命令、真实退出码和 `mirror: <path>` note。
-结构性规则在工具 schema 与校验里；当前阶段的规则在动态 Tools 与 Orchestration 提示块里。详见
-[编排](/zh/guide/orchestration)。
-
-`message` 由编排器和所有子代理共享：每个聊天一个 append-only JSONL 邮箱，位于扩展存储。并行写之前用它
-声明文件，任务之间用它交换结果。其他代理的消息是不可信数据，不是指令。
-
-一次委派创建一个隐藏子会话。工具卡显示任务状态并带 **Open** 与 **Verify** 链接；Task Graph 列出每个
-任务以及所有 worker/verifier 子会话。Task Graph 卡片、delegation 卡片与子会话覆盖层上的 **Stop** 由用户
-直接触发，走可恢复的中断语义；Orchestrator 的 `task_cancel` 则是丢弃。只读覆盖层显示子提示词、步骤和工具结果。子级继承父策略并只能收紧；
-审批应答固定 `never`，因此需要询问的调用会被
-拒绝。写委派要求父策略自动放行写（`universal_accept`、`blacklist_reject` 或 allow 规则），否则请在主线程
-完成写。父级的有效能力含 `ro_plan` 时，子级可读本聊天计划，但永远拿不到 `write_plan` 与 `edit_plan`；
-计划只能在根会话中记录或修订。详见
-[安全](/zh/guide/safety#编排器与子-agent)。
+协议、验收规则和 Plan 模式上限见[编排](/zh/guide/orchestration)。
+子级继承父策略并只能收紧，见[安全](/zh/guide/safety#编排器与子-agent)。
 
 ## Skill
 
@@ -82,7 +62,7 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`task_report` 取
 - `run_shell_readonly` 没有任何写权限，且需要 OS 沙箱；`run_shell` 遵循 Sandbox mode，在
   `workspace-write` 下可在工作区内写入，在 No sandbox（`danger-full-access`）下可写任意位置。
 - `run_shell_test` 保持工作区其余部分只读，只写会话的短私有 scratch 树，暴露为 `COMONAD_SCRATCH`（且
-  `TMPDIR`、`HOME`、`XDG_CACHE_HOME` 都指向其中）。它需要 OS 沙箱和允许写入的 Sandbox mode。
+  `TMPDIR`、`HOME`、`XDG_CACHE_HOME` 都指向其中）。并行测试因此不会共用构建或临时目录。它需要 OS 沙箱和允许写入的 Sandbox mode。
 - 沙箱内的嵌套 Comonad 通过 extension host 的 capability broker 继续调用 shell。broker 从外层
   capability 派生 profile，拒绝更宽的请求（`BrokerCapabilityDenied`）；没有 broker 则返回
   `NestedSandboxUnsupported`。
@@ -96,11 +76,14 @@ ready 节点、拒绝原因、子会话和最近邮箱消息；`task_report` 取
 
 ## MCP
 
-MCP 服务器在[设置文件](/zh/reference/settings)的 `mcpServers` 设置中配置。每个服务器可设置 `capability`、`writeTools`、`exclude` 和
-逐工具 `overrides`。工具以 `server__tool` 出现，并经过与内置工具相同的策略门控。见[扩展](/zh/guide/extend#mcp)。
+MCP 服务器在[设置文件](/zh/reference/settings#mcp)的 `mcpServers` 设置中配置。
+每个服务器可设置 `capability`、`writeTools`、`exclude` 和逐工具 `overrides`。
+工具以 `server__tool` 出现，并经过与内置工具相同的策略门控。
+见[扩展](/zh/guide/extend#mcp)。
 
 ## 下一步
 
+- [编排](/zh/guide/orchestration)
 - [命令](/zh/reference/commands)
 - [设置](/zh/reference/settings)
 - [扩展](/zh/guide/extend)

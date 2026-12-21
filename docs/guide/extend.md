@@ -160,8 +160,9 @@ return a permission decision (`deny` / `ask` / `allow`), additional context, or 
 }
 ```
 
-Project hooks live in `.comonad/hooks.json`; user hooks in `globalStorage/hooks.json`. They load only
-in trusted workspaces, and exit code 2 blocks.
+Project hooks live in `.comonad/hooks.json`.
+User hooks live in the extension's global storage as `hooks.json`.
+They load only in trusted workspaces, and exit code 2 blocks.
 
 ## Other extension points
 
@@ -226,7 +227,7 @@ See [Settings](/reference/settings#orchestrator-and-subagents).
 
 ### MCP
 
-MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings):
+MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings#mcp):
 
 ```json
 {

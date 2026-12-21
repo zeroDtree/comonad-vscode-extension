@@ -1,9 +1,11 @@
 # Comonad Extension Pack
 
-This is an install-only extension pack. It installs both halves of Comonad:
+This pack installs both halves of Comonad:
 
-- `zeroDtree.comonad` — the Agent workspace extension (remote host);
-- `zeroDtree.comonad-local` — the local model/credential host (client).
+- `zeroDtree.comonad` — the workspace extension, which runs the agent on the remote host
+- `zeroDtree.comonad-local` — the local model and credential host, which runs on the client
 
-VS Code installs each member where its `extensionKind` belongs. No SSH tunnel
-or `RemoteForward` is required when the local host is available.
+VS Code installs each member where its `extensionKind` belongs.
+When the local host is available, a remote window can use local providers without an SSH tunnel or `RemoteForward`.
+
+See the [main README](https://github.com/zeroDtree/comonad-vscode-extension#readme).

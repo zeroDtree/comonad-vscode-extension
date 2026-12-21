@@ -29,7 +29,7 @@ A node is one layer's decision:
 | `node_id` | Unique node id |
 | `parent_id` | The node before it; `null` at the root |
 | `call_id` | The audit call id (a UUID; not the provider's call id) |
-| `layer` | `capability`, `network`, `rules`, `approval`, `danger-review`, `response`, `sandbox`, `hook` or `plugin` |
+| `layer` | `capability`, `network`, `rules`, `approval`, `danger-review`, `response`, `sandbox`, `hook` or `plugin`. See [Safety](/guide/safety) |
 | `decision` | `allow`, `ask`, `deny` or `no_match` |
 | `matched_rule` | The matching user rule or policy entry, or `""` |
 | `policy_revision` | The effective policy used for this decision |

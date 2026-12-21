@@ -135,6 +135,8 @@ for the development setup, test expectations and documentation style.
 
 ## Next
 
+- [Models](/guide/models) — providers and the local host
+- [Graphs](/guide/graphs) — the turn loop
 - [Reference: settings](/reference/settings)
 - [Extending](/guide/extend)
 - [GitHub repository](https://github.com/zeroDtree/comonad-vscode-extension)

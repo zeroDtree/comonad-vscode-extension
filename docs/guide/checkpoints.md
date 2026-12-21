@@ -17,13 +17,15 @@ flowchart LR
 
 ## Pending changes
 
-The list above the composer shows each file with `+N −M` counts. **Undo** and **Keep** act on all of
-them; clicking a row opens the **File Review** tab: an ordinary, editable file tab with the deleted
-lines drawn in place, complete and wrapping, and **Undo** / **Keep** under every block. Type in it
-and press `Cmd/Ctrl+S` like any other file; the tab carries VS Code's own dirty dot and close prompt.
-**Open in Editor** switches to VS Code's editor when you want its language services. Once everything is
-reviewed, the list stays on screen as a **reviewed** list, newest decision first. A new pending
-change switches it back to the pending files.
+| Surface | Action |
+| --- | --- |
+| Pending list above the composer | **Keep** or **Undo** every pending file; click a row to open **File Review** |
+| **File Review** tab | Edit the real file; **Undo** / **Keep** under every block |
+| **Review Changes** tab | File list, diff, and **Keep** / **Undo** per block, file, or everything |
+
+The list shows each file with `+N −M` counts.
+Once everything is reviewed, the list stays on screen as a **reviewed** list, newest decision first.
+A new pending change switches it back to the pending files.
 
 Files under the workspace's `.comonad` folder — plans and Comonad's own bookkeeping — are left out
 of the pending list, the Review tab and Keep All / Undo All by default. They stay pending in
@@ -102,10 +104,14 @@ without the result that answers it.
 | `Cmd+Alt+D` / `Ctrl+Alt+D` | The same review |
 | `/review [focus]` | Ask the agent to review pending changes read-only |
 
-The journal is a row of the shipped plugin tree. Turning off `checkpoints` removes the service, the
-review commands and the keybinding together; writes then simply write, with no undo story.
+The `checkpoints` setting journals every file-tool write.
+The journal is also a row of the shipped plugin tree.
+Turning the setting off stops new journal entries.
+Turning the plugin row off removes the service, the review commands and the keybinding together;
+writes then simply write, with no undo story.
 
 ## Next
 
 - [Context](/guide/context) — compaction and restore points
 - [Safety](/guide/safety) — what the agent may write
+- [Settings](/reference/settings#checkpoints) — the `checkpoints` key

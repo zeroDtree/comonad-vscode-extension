@@ -154,7 +154,7 @@ sibling fails: failures are data, and the Orchestrator decides whether to cancel
 
 **The user can stop work without asking the model.** Every live task carries **Stop** in the Task
 Graph card, on its delegation card, and in the child overlay; the graph header offers **Stop all (n)**
-for the whole chat, and *Comonad: Stop All Subagents* does the same from the palette. A user stop is
+for the whole chat, and **Comonad: Stop All Subagents** does the same from the palette. A user stop is
 an **interrupt, not a discard**: the node becomes `interrupted` with `stopped by the user` as its
 reason, the child transcript and every file it wrote stay, and **Resume** continues the same child
 session without spending an attempt (it spends one resume). A task that was already settling is left
@@ -221,11 +221,16 @@ dangerous commands stay `ask` regardless of the parent's `dangerousCommands`, so
 response denies them.
 
 Other limits: 32 nodes, 8 tasks per delegate or resume batch, 4 concurrent children, 6 replans, 2
-attempts per node and 3 resumes of a paused node by default. Stop aborts the root and its children;
-an interrupted running node is marked `interrupted` at the next root turn. A paused node is not
-interrupted: it keeps its child session and waits for `resume`. When the pause used its last resume,
-the pause reason says so and points at a changed definition (which resets resumes), a new node id, or
-taking the task over; it no longer says "resume to continue".
+attempts per node and 3 resumes of a paused node by default.
+
+The chat **Stop** button stops only the running turn.
+Delegated work is durable and keeps running until it settles or the user stops it.
+A user **Stop** on a task, **Stop all**, or **Comonad: Stop All Subagents** interrupts; the node
+becomes `interrupted`.
+`task_cancel` discards.
+A paused node is not interrupted: it keeps its child session and waits for `resume`.
+When the pause used its last resume, the pause reason says so and points at a changed definition
+(which resets resumes), a new node id, or taking the task over.
 
 ## A small task graph
 
@@ -264,3 +269,10 @@ alone, record or revise the implementation plan with `write_plan` or `edit_plan`
 node to the write-capable turn started by **Build plan**.
 
 Custom roles are Markdown files; see [Extending](/guide/extend#subagent-roles).
+
+## Next
+
+- [Graphs](/guide/graphs) — the turn loop that runs the Orchestrator tools
+- [Safety](/guide/safety#orchestrator-and-subagents) — how a child inherits policy
+- [Tools](/reference/tools#orchestration-tools) — the orchestration tool names
+- [Chat](/guide/chat) — the Task Graph pill and plan cards

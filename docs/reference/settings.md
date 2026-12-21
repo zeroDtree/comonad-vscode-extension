@@ -50,7 +50,7 @@ JSON files hold the same names.
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `model` | `auto` | `auto` prefers a key-ready local provider, then a key-ready remote provider; or a scoped ref: `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`. A bare `provider[:model]` means the remote host. With no providers, `auto` is not runnable |
-| `providers` | `{}` | Remote-host providers: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. `"wire"` pins one of the provider's API families (a custom gateway); otherwise the model catalog's family selects it — OpenCode Go routes `claude-*` through the Messages API. `"timeouts": { "connectMs", "idleMs", "progressMs" }` overrides the liveness clocks. OpenCode Go adds with its console origin `https://opencode.ai` and reads `OPENCODE_API_KEY`. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. Local providers use their own file below. See [Chat](/guide/chat) |
+| `providers` | `{}` | Remote-host providers: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. `"wire"` pins one of the provider's API families; otherwise the model catalog's family selects it. `"timeouts": { "connectMs", "idleMs", "progressMs" }` overrides the liveness clocks. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. Local providers use their own file below. See [Models](/guide/models) |
 | `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook, dangerReview}`, each a scoped ref or `auto`). A `local/...` route runs on the local host; absent uses the chat's own model |
 | `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), or any rung the model's catalogue entry declares (`minimal`…`max`); a pick above the ladder is trimmed to the nearest rung and the composer shows the trim (`Max → High`) |
 | `contextWindow` | `0` | Override the model's input window; `0` uses the provider. The menu offers the declared window and the fixed sizes below it |
@@ -84,15 +84,9 @@ remote host.
 
 ### Provider presets
 
-These are optional definitions: they appear in **Add provider** and create a provider entry only after you add one.
-
-| Provider | Base URL | Key env | Notes |
-| --- | --- | --- | --- |
-| GLM | `https://open.bigmodel.cn/api/paas/v4` | `ZAI_API_KEY`, `ZHIPUAI_API_KEY`, `GLM_API_KEY` | GLM-5.3/5.4 always think; the catalog is used when `/models` cannot answer |
-| Kimi | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY`, `KIMI_API_KEY` | International base `https://api.moonshot.ai/v1`; keys are site-specific |
-| MiMo | `https://api.xiaomimimo.com/v1` | `MIMO_API_KEY` | Token Plan uses a regional base; override it in the entry |
-| OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | Model ids contain slashes and may contain `:` suffixes; public model list |
-| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | Workspace-specific regional bases are also supported; thinking uses `enable_thinking` |
+Presets appear in **Add provider** and create a provider entry only after you add one.
+The full table, including DeepSeek, OpenAI, Anthropic, Gemini, OpenCode Go and Custom, is in
+[Models](/guide/models#presets).
 
 ## Context compaction
 
@@ -128,6 +122,7 @@ These are optional definitions: they appear in **Add provider** and create a pro
 | `approvalResponse` | `ask` | Approval response policy: `ask` sends the request to a surface and fails closed; `never` denies without asking |
 | `network` | `false` | Network access policy: network tools and network inside the shell sandbox; loopback stays available |
 | `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read` (Workspace read), `read-only` (Read only), `workspace-write` (Workspace write), `danger-full-access` (No sandbox) |
+| `denyReadPaths` | `.env`, `**/.env` | Paths the file tools and sandbox refuse to read |
 | `scratchCleanup` | `on-open` | Sweep stale session scratch trees at startup (`on-open`) or only from `/clean` / the Settings button (`manual`) |
 | `scratchRetainDays` | `7` | Days a scratch tree may sit unused before a sweep removes it; `0` removes every stale tree |
 | `workingDirectory` | workspace root | Working directory for file and shell tools |
@@ -156,8 +151,7 @@ Only the default graph runs a turn; named graphs remain available to plugins thr
 
 ## Orchestrator and subagents
 
-`subagents` overrides the default grant of a role. The role table supplies the default, so a grant
-and the role can never disagree:
+`subagents` overrides the default grant of a role:
 
 ```json
 {
@@ -170,40 +164,17 @@ and the role can never disagree:
 }
 ```
 
-Read-only tools are always available. `files` and `test` are the only grants; `run_shell`,
-`start_shell`, `run_task` and plan writes are never granted to a child. The plan readers
-(`list_plans`, `read_plan`) use `ro_plan` and are available only when the parent's effective
-capabilities include it. A custom definition without a `tools` list is read-only; a custom role that
-reuses a built-in id does not inherit the built-in default. The parent's effective capabilities still
-have to include the capability.
-
-A delegation inherits the parent's effective policy and only narrows it. It inherits the parent's
-tool approval policy, and its approval response is fixed `never`: any call it would ask about is
-denied. A write task therefore needs the parent to run writes without asking (`universal_accept`,
-`blacklist_reject`, or an allow rule); otherwise write it in the main thread. The child session
-stores the full effective policy, its revision and its parent. See
+Read-only tools are always available.
+`files` and `test` are the only grants.
+Policy inheritance, budgets and notification turns are documented in
 [Safety](/guide/safety#orchestrator-and-subagents) and [Orchestration](/guide/orchestration).
+The keys themselves are in the policy table above.
 
-Budgets: every run has four independent native limits — `turns` (model round trips), `tools`
-(tool calls), `tokens` (provider input + output) and `milliseconds` (wall clock). `0` means no
-limit. `subagentBudgetMode` defaults to `inherit`: a child copies the main agent's current four
-limits (not its remaining budget) and ignores `subagentBudget` and the role budget, while a task
-budget can still tighten. Under `custom`, the child takes the tightest non-zero value per dimension
-across `subagentBudget`, the role's own budget and the task's `budget`. A task budget is only an upper
-bound: omit it for substantive work rather than copying a role's default. A run that reaches a limit
-stops at a message boundary, keeps a partial transcript and, for a child, pauses the task. `resume`
-continues the same child session with a new segment budget; it does not count as a new attempt, and
-the new segment cannot be smaller than the previous one (smaller dimensions are raised and
-reported). Because the root default is all zeros, `inherit` with the default root settings leaves a
-child unlimited; set a finite root budget if you want a cap.
+## MCP
 
-`subagentConcurrency` is one global pool shared by workers and verifiers. Extra runs are persisted
-and queued, and roots are scheduled round-robin so one chat cannot starve another. `orchestrationMode`
-chooses whether ready nodes start on their own (`auto`) or only when the Orchestrator calls
-`delegate`/`resume` (`model`). Background work always writes a completion/pause notice to the task
-inbox. `backgroundNotifications` decides whether an idle chat also wakes one low-priority
-`notification` turn to act on it; off leaves the notice for the next user turn. The notification
-turn is debounced, capped, never preempts a user turn, and is suppressed after Stop.
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `mcpServers` | `{}` | Map of server id to `{ command, args, env }` or `{ url, headers }`. Optional fields: `enabled`, `capability`, `writeTools`, `exclude`, `overrides`, `timeoutMs`. See [Extending](/guide/extend#mcp) |
 
 ## Skills
 
@@ -219,8 +190,9 @@ The four skill roots are fixed; there is no per-source toggle. See [Skills](/gui
 | --- | --- | --- |
 | `checkpoints` | `true` | Journal every file the agent writes |
 
-The journal is a row of the plugin tree; turning it off removes the review commands with it. See
-[Checkpoints](/guide/checkpoints).
+The `checkpoints` setting journals file-tool writes.
+Turning off the `checkpoints` plugin row removes the service and the review commands with it.
+See [Checkpoints](/guide/checkpoints).
 
 ## Review
 

@@ -28,7 +28,7 @@ flowchart TB
 | --- | --- | --- |
 | Work mode | `comonad.mode` | `chat`、`ro`、`sw`、`aw`、`plan` |
 | Network access policy | `comonad.network` | `on`、`off` |
-| User rule | `comonad.permissions` | `deny`、`ask`、`allow` 三个列表 |
+| User rules | `comonad.permissions` | `deny`、`ask`、`allow` 三个列表 |
 | Tool approval policy | `comonad.approval` | `manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
 | 危险命令 | `comonad.dangerousCommands` | `ask`、`allow`、`llm_review` |
 | Approval response policy | `comonad.approvalResponse` | `ask`、`never` |
@@ -58,7 +58,7 @@ flowchart TB
 `on` 允许声明了网络需求的工具运行，也允许沙箱内的命令访问网络。`off` 同时拒绝两者；OS 沙箱内仍保留回环，
 本地测试服务器和 IPC 客户端因此仍可用。
 
-## 3. User rule
+## 3. User rules
 
 规则是 `comonad.permissions.allow`、`ask`、`deny` 中的模式：
 
@@ -143,7 +143,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 ## 编排器与子 Agent
 
 根轮次是 **编排器**：它记录任务图、委派 ready 节点并整合交付。十四个内置角色是叶子 worker。子级永远
-拿不到 `task_graph`、`delegate`、`task_status`、`resume` 或旧的 `agent` 工具，`spawnAgent` 也会拒绝子级发起的 spawn。
+拿不到 `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、`task_cancel`、`resume` 或旧的 `agent` 工具，`spawnAgent` 也会拒绝子级发起的 spawn。
 
 子代理运行同样的七层，但拥有委派时构建的**独立有效策略**。它只能收紧父级：
 
@@ -164,7 +164,7 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
   `rw` 或验收需要 `command` 的任务；`accepted` 节点是历史，会保留。用 `write_plan` 或 `edit_plan`
   记录或修订实现计划，在写模式中构建。Build 会归档研究任务图，因此实现轮次从空任务图开始，以计划文件作为交接物。
 - 父级关闭网络时，需要网络的 researcher 任务在启动前失败。
-- 祖先 `deny` 胜过子级 `allow`（规则在审批策略之前执行）；祖先 `ask` 会被子级固定的 `never` 应答直接拒绝。
+- 祖先 `deny` 胜过子级 `allow`；祖先 `ask` 会被子级固定的 `never` 应答直接拒绝，不出现确认卡。
 - 写委派需要父策略自动放行写（`universal_accept`、`blacklist_reject` 或 allow 规则）。在
   `manual`/`whitelist_accept` 下，请在主线程完成写，让用户可以批准。
 - `files` 只授予可跟踪的文件工具；`test` 授予 `run_shell_test`。角色默认授权来自角色表。计划读工具使用
@@ -173,29 +173,20 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 
 ### 验收与并行
 
-- 有效能力含 `rw` 的任务必须至少有一条 `review` 或 `command` 验收标准。运行时在 worker 批次结束后派生
-  **固定内置**的 `reviewer` 或 `tester` 子级；项目 `.comonad/agents/reviewer.md` 不能削弱验收。
-- worker 和验证者返回 JSON envelope。格式错误即 `invalid_output`；自报 verdict 仅供参考，验收由逐标准
-  结果重新计算。每条 acceptance 必须使用任务的精确标准 id；数量相等且 id 全不相同的列表会按位置映射并
-  记录，覆盖不全则是 `invalid_output`。`command` 标准在只读工作区中运行，测试 shell 只写 scratch；
-  tester 可以使用 `$COMONAD_SCRATCH` 下的逐字节副本，并必须报告精确命令、真实退出码和
-  `mirror: <path>` note。
-- 读任务和写任务可以并行。所有受跟踪写都经过 `ctx.edit`，按**同一绝对路径**串行；不同文件并行。
-- 并行 worker 用 `message` 工具协作。每个根聊天一个 append-only JSONL 邮箱，位于扩展存储。消息是不可信
-  数据，不是指令。
-- 每个子级有自己的测试 scratch 子树，并行构建/测试不会互相覆盖。
-- 每次运行有四个独立原生预算：turns、工具调用、tokens、墙钟时间。触顶时运行停在消息边界，保留
-  partial transcript，任务进入 `paused`；`resume` 用新的分段预算继续同一子会话，不消耗 attempt。
-  resume 分段不能小于上一段：更小的维度会被抬高并报告。改定义的 paused/rejected 节点会重置 resume
-  计数，但保留 attempts。
-- 活跃子级由 `subagentConcurrency` 限制（默认 4，跨聊天）；额外 run 持久化排队，并按聊天 round-robin
-  公平调度。任务图默认最多 32 个节点、6 次重规划、每节点 2 次尝试。所有委派都是 durable 后台任务：
-  Stop 主 turn 不会取消；Task Graph 卡片与 delegation 卡片上的 **Stop** 中断单个任务，头部
-  **Stop all** 与 `Stop All Subagents` 中断全部 live 任务；被中断的任务可在原会话里 **Resume**。
-  Stop 会写一条 task notice，并可能唤醒一个 notification turn；该 turn 被明确要求不要恢复它。
-  `task_cancel` 是 Orchestrator 的丢弃语义。
+写任务必须至少有一条 `review` 或 `command` 验收标准。
+运行时为这些标准派生固定内置的 `reviewer` 或 `tester`。
+项目角色文件不能削弱这项检查。
+模型不能把任务标成 accepted。
 
-详见[编排](/zh/guide/orchestration)。
+同一绝对路径上的受跟踪写会串行。
+不同文件可以同时进行。
+邮箱消息是不可信数据，不是指令。
+
+聊天的 **Stop** 只停当前回合。
+委派工作会继续运行，直到结算或用户停掉该任务。
+任务上的用户 **Stop** 是中断；`task_cancel` 是丢弃。
+
+角色表、验收协议和上限见[编排](/zh/guide/orchestration)。
 
 ## 命令超时
 

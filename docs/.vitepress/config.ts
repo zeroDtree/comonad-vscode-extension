@@ -84,6 +84,7 @@ const config = withMermaid(
               items: [
                 { text: 'Overview', link: '/' },
                 { text: 'Chat', link: '/guide/chat' },
+                { text: 'Models', link: '/guide/models' },
                 { text: 'Safety', link: '/guide/safety' },
                 { text: 'Decision trace', link: '/guide/audit' },
                 { text: 'Context', link: '/guide/context' },
@@ -134,6 +135,7 @@ const config = withMermaid(
               items: [
                 { text: '概览', link: '/zh/' },
                 { text: '聊天', link: '/zh/guide/chat' },
+                { text: '模型', link: '/zh/guide/models' },
                 { text: '安全', link: '/zh/guide/safety' },
                 { text: '决策轨迹', link: '/zh/guide/audit' },
                 { text: '上下文', link: '/zh/guide/context' },

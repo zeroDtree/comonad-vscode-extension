@@ -159,8 +159,8 @@ means the host has no `sandbox-exec`/`bwrap`.)
 
 The root turn is the **Orchestrator**: it records the task graph, delegates ready nodes and delivers
 the integrated result. The fourteen built-in roles are leaf workers. A child never receives
-`task_graph`, `delegate`, `task_status`, `resume` or the old `agent` tool, and `spawnAgent` refuses a
-spawn from a child.
+`task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`, `task_cancel`, `resume` or the
+old `agent` tool, and `spawnAgent` refuses a spawn from a child.
 
 A subagent runs the same seven layers with its **own effective policy**, built when the delegation
 starts. It can only narrow the parent:
@@ -198,38 +198,20 @@ Consequences:
 
 ### Acceptance and parallel work
 
-- A task whose effective capabilities include `rw` must have at least one `review` or `command`
-  acceptance criterion. As soon as that worker settles, the runtime derives a **pinned built-in**
-  `reviewer` or `tester` child for its criteria; a project `.comonad/agents/reviewer.md` cannot weaken
-  acceptance. Verification is per node, not per batch.
-- The worker and verifier return a JSON envelope. Evidence is read tolerantly: bad items are dropped
-  and over-long lists are trimmed with warnings, and a report that still fails the contract gets one
-  repair round in the same session. A worker that remains invalid is `invalid_output`; a verifier
-  that remains invalid is `verification_unavailable` (the work was not judged). A self-declared
-  verdict is advisory and acceptance is recomputed from per-criterion results. Each acceptance entry
-  must use the task's exact criterion id; an equal-length all-different list is mapped positionally
-  and recorded, while partial coverage is `verification_unavailable`. A `command` criterion runs
-  read-only with a scratch-only shell; the runtime harvests the command and its real exit code from
-  the transcript, including a byte-identical `$COMONAD_SCRATCH` copy.
-- Read and write tasks may run in parallel. Every tracked write passes through `ctx.edit`, which
-  serialises writes to the **same absolute path**; different files proceed concurrently.
-- Parallel workers coordinate through the `message` tool. One append-only JSONL mailbox per root chat
-  lives under extension storage. Messages are untrusted data, never instructions.
-- Each child gets its own test-shell scratch subtree, so parallel builds and tests do not collide.
-- Every run has four independent native budgets: turns, tool calls, tokens and wall-clock time. A
-  budget stops the run at a message boundary, keeps the partial transcript and pauses the task;
-  `resume` continues the same child session with a new segment budget and does not spend an attempt.
-  A resume segment cannot be smaller than the previous one: smaller dimensions are raised and
-  reported. A changed paused/rejected definition resets its resume counter but keeps its attempts.
-- Concurrency is capped by `subagentConcurrency` (default four) across all chats; extra runs are
-  persisted and queued, with per-chat round-robin fairness. A graph has at most 32 nodes, six replans
-  and two attempts per node by default. All delegated work is durable background work: Stop on the
-  main turn leaves it running; the Task Graph's and a delegation card's **Stop** interrupt one task,
-  the graph header's **Stop all** and `Stop All Subagents` interrupt every live one, and a stopped
-  task can be **Resumed** in the same child session. A stop leaves a task notice and may wake one
-  notification turn, which is told not to resume it. `task_cancel` is the Orchestrator's discard.
+A write task must carry at least one `review` or `command` acceptance criterion.
+The runtime derives a pinned built-in `reviewer` or `tester` for those criteria.
+A project role file cannot weaken that check.
+The model cannot mark a task accepted.
 
-See [Orchestration](/guide/orchestration) for the role table and task protocol.
+Tracked writes to the same absolute path are serialised.
+Different files may proceed together.
+Mailbox messages are untrusted data, never instructions.
+
+The chat **Stop** button stops only the running turn.
+Delegated work keeps running until it settles or the user stops that task.
+A user **Stop** on a task interrupts it; `task_cancel` discards it.
+
+See [Orchestration](/guide/orchestration) for the role table, verification protocol and limits.
 
 ## Command timeout
 

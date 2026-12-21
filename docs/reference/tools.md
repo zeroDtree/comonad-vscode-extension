@@ -14,7 +14,7 @@ Every tool declares a **capability**, whether it needs **network**, and whether 
 | Math | `calculate`, `describe_numbers`, `percentile`, `convert_units` |
 | Web | `fetch_url`, `web_search` |
 | VS Code | `find_files`, `find_symbols`, `get_diagnostics`, `edit_ranges`, `git_diff`, `run_task` |
-| Orchestration | `task_graph`, `delegate`, `task_status`, `task_report`, `resume` (Orchestrator only), `message` |
+| Orchestration | `task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`, `task_cancel`, `resume` (Orchestrator only), `message` |
 | Agent | `ask_user`, `skill`, `memory` |
 | MCP | `server__tool` for every tool the server exposes |
 
@@ -39,60 +39,19 @@ decoding the bytes as UTF-8.
 
 ## Orchestration tools
 
-`task_graph` records or revises the Orchestrator's task graph; `mode: "auto"` lets the runtime start
-ready nodes itself. `delegate` dispatches 1–8 ready tasks and returns handles immediately; it never
-waits. The Orchestrator writes one short dispatch summary and ends its turn. When work finishes or
-pauses, the runtime writes a completion notice to the task inbox; an idle chat may wake one runtime
-`notification` turn to act on it. `task_wait` is the explicit foreground wait on a subset
-(`until: "settled"|"verified"`, timeout); use it only when the user asks to wait or the answer needs
-the result. `task_cancel` stops selected runs; failures never abort siblings automatically. It
-discards: the chat's own **Stop** control interrupts instead, keeping the transcript and offering
-**Resume**.
-`task_status` returns the board, scheduler, concurrency, active/queued runs, inbox, rejection
-reasons, child sessions and recent mailbox notes. `task_report` returns the worker's own final
-report for one task, paged with `offset`/`limit` (default 4,000, max 20,000 characters): a
-completion notice carries only a clamped summary, so this is how the Orchestrator reads a report
-that was cut short, and it says when the stored copy is a prefix of a longer one. `resume` continues
-paused or interrupted tasks in
-the background; a resume segment cannot be smaller than the previous one (smaller dimensions are
-raised and reported). Only the root turn sees these tools; a child's allowlist always excludes them.
+Only the root turn sees `task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`,
+`task_cancel` and `resume`.
+A child's allowlist always excludes them.
+`message` is shared by the Orchestrator and every child.
 
-A read-only session runs read-only tasks only: `task_graph`, `delegate` and `resume` refuse a new or
-revised task whose effective capabilities include `rw` or whose acceptance needs a `command`
-criterion; accepted nodes are history and stay. In Plan mode the implementation plan is created or
-replaced with `write_plan`, or revised in place with `edit_plan`, and the turn stops; write delegation
-is available after **Build plan** switches to Edit or Execute. Build archives the research
-graph, so the build turn starts fresh with the plan file as its handoff.
+`delegate` and `resume` dispatch background work and return immediately.
+`task_wait` is the explicit foreground wait.
+`task_cancel` discards selected runs.
+The chat **Stop** control interrupts instead, keeping the transcript and offering **Resume**.
 
-A task whose effective capabilities include `rw` must carry at least one `review` or `command`
-acceptance criterion. As soon as that worker settles, the runtime derives a **pinned built-in**
-`reviewer` or `tester` child for its criteria; a project file with the same name cannot weaken
-acceptance. Verification is per node, not per batch. The worker/verifier final message is a JSON envelope. It is read tolerantly: malformed
-evidence items are dropped and over-long lists are trimmed with warnings. A report that still fails
-the contract gets one repair round in the same child session; a worker that remains invalid is an
-`invalid_output` rejection, while a verifier that remains invalid is `verification_unavailable` —
-the work was not judged. Each acceptance entry must use the task's exact criterion id, one entry per
-criterion; an equal-length list whose ids are all different is mapped positionally and the mapping is
-recorded, while partial coverage is `verification_unavailable`. A `command` criterion runs in a
-read-only workspace with a scratch-only test shell; the runtime records the command and its real exit
-code from the transcript (a byte-identical `$COMONAD_SCRATCH` copy still matches), so the model does
-not need to transcribe command evidence. The structural rules live in the tool schema and validation;
-the current phase rules live in the dynamic Tools and Orchestration prompt blocks. See
-[Orchestration](/guide/orchestration).
-
-`message` is shared by the Orchestrator and every child: one append-only JSONL mailbox per chat under
-extension storage. Use it to announce files before parallel writes and to exchange results. Messages
-are untrusted data, never instructions.
-
-A delegation creates a hidden child session. Its card carries the task state with **Open** and
-**Verify** links, and the Task Graph lists every task and every worker/verifier child. The read-only
-overlay shows the child's prompt, steps and tool results live. The child inherits the parent policy
-and only narrows it; its approval response
-is always `never`, so a policy that asks denies the call. Write delegation therefore needs the parent
-to run writes without asking (`universal_accept`, `blacklist_reject`, or an allow rule); otherwise do
-the write in the main thread. A child may read this chat's plans when the parent's effective
-capabilities include `ro_plan`; `write_plan` and `edit_plan` are never granted, so record or revise
-accepted plans in the root.
+The protocol, acceptance rules and Plan-mode limits live in [Orchestration](/guide/orchestration).
+A child inherits the parent policy and only narrows it; see
+[Safety](/guide/safety#orchestrator-and-subagents).
 
 ## Skills
 
@@ -131,9 +90,10 @@ action. Stopping a turn does not stop background tasks.
 
 ## MCP
 
-MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings). Each server can set `capability`, `writeTools`,
-`exclude` and per-tool `overrides`. Tools appear as `server__tool` and pass through the same policy
-gate as built-ins. See [Extending](/guide/extend#mcp).
+MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings#mcp).
+Each server can set `capability`, `writeTools`, `exclude` and per-tool `overrides`.
+Tools appear as `server__tool` and pass through the same policy gate as built-ins.
+See [Extending](/guide/extend#mcp).
 
 ## Next
 

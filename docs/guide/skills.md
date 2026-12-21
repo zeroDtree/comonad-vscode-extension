@@ -123,9 +123,8 @@ with `$name` text.
 | Several pills | One message may carry any number of skill pills; every one of them is loaded |
 | Scope | A pill loads its skill for its own turn only; a later turn runs the skill only when the message carries the pill again |
 | Injection | The message keeps its text exactly as written, and the skill's `SKILL.md` body is injected for that turn as a `<skill>` fragment, followed by the fixed guidance note and a `## Task` heading over the message |
-| Plain text | A `$name` typed or pasted by hand is plain text: it loads nothing and raises no hint — nothing is guessed or rewritten |
-| Not a mention | Only a pick's pill is a mention. A `$name` sitting in the text is not one: nothing loads |
-| Gating | A skill with `user-invocable: false` is hidden from the `$` completion and cannot be picked; a pill that ends up on one is refused with a hint that leaves it to the model, which can still load it. `disable-model-invocation: true` still runs from a pick while the `skill` tool refuses it |
+| Plain text | Only a pick's pill loads a skill. A `$name` typed or pasted by hand is ordinary text |
+| Gating | A skill with `user-invocable: false` is hidden from the `$` completion and cannot be picked. `disable-model-invocation: true` still runs from a pick while the `skill` tool refuses it |
 
 Typing `$` in the composer opens skill completion, beside the `@` reference picker and the `/`
 command picker. The list shows each skill's full name — nothing is truncated — and hovering a row
@@ -136,13 +135,10 @@ completes it into a pill, and pressing Enter again sends the message. The fullwi
 same completion.
 
 A pill is one unit of the text: Backspace or Delete removes it whole, and the caret never lands
-inside it. Skill pills and `@` reference pills are the same pills and mix in one message, which
-carries at most 20 of them, skill and reference together. Only a pick makes a pill: `$name` typed
-or pasted by hand is ordinary text — a pasted notation is not a pick — and ordinary text loads
-nothing. A sent message renders its mentions as the same pills in the bubble, they are kept when
-the session is reopened, and clicking a skill pill opens that skill's `SKILL.md`. A pill still
-sitting in the composer is clickable the same way: clicking it opens its target — a `$` skill pill
-opens that skill's `SKILL.md` — and only a folder pill merely places the caret.
+inside it.
+Skill pills and `@` reference pills mix in one message, which carries at most 20 of them together.
+A sent message renders its mentions as the same pills, and clicking a skill pill opens that skill's
+`SKILL.md`.
 
 A bare name that exists in more than one source loads only when exactly one of the candidates is
 user-invocable; otherwise the message keeps its text and a hint lists the candidates — pick one by

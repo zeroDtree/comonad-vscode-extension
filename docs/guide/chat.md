@@ -114,25 +114,18 @@ its shape.
   **Show process** in that same footer button, or the **› Process** anchor above the answer, brings
   them back. **Settings → UI → Auto-collapse thinking & tool calls** makes hiding the default once a
   reply finishes.
-- **The Task Graph** is a pill beside the model picker whenever the chat has a graph: accepted/total
-  plus a status dot. Clicking it opens the Agent-Map-style **Task Graph** modal — the chat/orchestrator
-  as the root card, one card per task with its state (a rejected node names the rejection code, e.g.
-  `stopped`), duration and token total, and a chip for every worker/verifier child with its own
-  duration and tokens. A child chip opens that read-only session; **← Back** returns to the map.
-  Every live card carries **Stop**, the header carries **Stop all (n)**, and an interrupted card
-  carries **Resume**; the same Stop sits on a delegation card and in the child overlay. A user stop
-  interrupts: the transcript and its writes stay, and Resume continues the same session.
-  The pill and the map follow `orchestrator/changed` while the turn runs.
+- **The Task Graph** is a pill beside the model picker whenever the chat has a graph.
+  Clicking it opens the task map: one card per task, chips for worker and verifier children, and
+  **Stop** / **Stop all** / **Resume**.
+  A user stop interrupts; the transcript and writes stay.
+  See [Orchestration](/guide/orchestration).
 - A `write_plan` call renders a **Plan ready** card; an `edit_plan` call renders a **Plan updated**
-  card. Both carry **Preview** and **Build plan**. Build plan switches the chat to Edit or
-  Execute, archives the research task graph and sends a new implementation turn; the build turn starts
-  with a fresh graph and the plan file as its handoff.
-- **A delegation opens its conversations.** A `delegate`/`resume` card carries the task's state
-  plus an **Open** link named for the worker's role (for example **Open coder**) and **Verify** for
-  the active verifier; both links follow the task as it moves from running to verifying. The
-  read-only overlay lists the task's worker and verifier sessions as chips, marks which one is
-  finished or working, and switches between them. It shows the child's prompt, steps and tool
-  results and follows the run as it works; **← Back** returns to the parent chat unchanged.
+  card. Both carry **Preview** and **Build plan**.
+  Build plan switches the chat to Edit or Execute and starts a new implementation turn.
+  See [Orchestration](/guide/orchestration#plan-mode).
+- A `delegate`/`resume` card carries **Open** and **Verify** links into the child session.
+  **← Back** returns to the parent chat.
+  See [Orchestration](/guide/orchestration).
 - **Display** (Settings → UI) switches the whole transcript: **Rendered** folds thoughts and draws tool cards,
   **Token** shows assistant text plus a call count, **Raw** shows the full record as plain text.
 
@@ -159,10 +152,10 @@ are highlighted, and the bar above the composer counts them. **Delete…** asks 
 modal with the exact number of turns and messages; **Cancel**, `Esc` or dismissing the dialog leaves
 the chat unchanged.
 
-Deletion follows SillyTavern's rule: the selected turn is removed too, together with every later
-message — replies, tool calls and their results, fold markers and quiet cards. The cut always falls
-on a user prompt, so a tool call can never be left without its result. A summary that covered a
-removed message is dropped; a summary of a kept prefix stays.
+The selected turn is removed together with every later message: replies, tool calls and their
+results, fold markers and quiet cards.
+The cut always falls on a user prompt, so a tool call is never left without its result.
+A summary that covered a removed message is dropped; a summary of a kept prefix stays.
 
 Files the agent wrote are **not** restored: they remain in the Changes panel for Keep/Undo. Child
 sessions, the Task Graph, usage totals and the audit trail are kept as well. Deletion is one-way;
@@ -279,6 +272,7 @@ decoded as text.
 
 ## Next
 
+- [Models](/guide/models) — providers, wires, local and remote refs
 - [Safety](/guide/safety) — modes, approvals, rules and the sandbox
 - [Checkpoints and review](/guide/checkpoints) — what happens to files a turn writes
 - [Commands](/reference/commands) — every slash command

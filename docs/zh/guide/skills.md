@@ -7,7 +7,7 @@ skill 可以直接加载，不需要任何 Comonad 专属字段。
 提示里只有 skill 的名字和描述。正文在消息带着 skill pill（从 `$` 补全选中的 `$name`）的那一轮注入，或在
 模型调用 `skill` 工具时返回，资源在任务需要时由 `read_file` 读取。发现和加载都不执行任何东西。
 
-## 目录
+## 技能位置
 
 skill 是下列根目录的直接子文件夹，文件夹名就是它的 `name`：
 
@@ -83,7 +83,7 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
    被截成半行。没有有效 skill 时整块省略。进入提示的只有名字和描述，正文永远不进。
 3. **加载。** `skill({ "name": "claude:pdf-processing" })` 返回正文、skill 的根路径、`sha256` 和
    资源清单。模型只在任务需要时用 `read_file` 读某个资源，照常经过路径守卫和沙箱。用户选中的 `$name`
-   pill 不经工具拿到同一份正文，见[使用](#使用)。
+   pill 不经工具拿到同一份正文，见[运行一个 skill](#运行一个-skill)。
 
 ## 身份与覆盖
 
@@ -97,7 +97,7 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
 设置里的 `skills` 只门控提示索引；`$` 补全的 pick 和 `skill` 工具不依赖它。要彻底关闭，在 `cordis.yml`
 中关掉 `tools-skill` 或 `catalog` 行。
 
-## 使用
+## 运行一个 skill
 
 用户通过 `$` 补全选中 skill 来运行它：pick 把 **pill**（胶囊）写进消息——`$name`，名字出现在多个
 来源时是 `$source:name`——只有 pill 才会加载 skill。手输或粘贴的 `$name` 是纯文本：不加载正文、
@@ -109,21 +109,17 @@ issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map �
 | 多个 pill | 一条消息可以带任意多个 skill pill，全部加载 |
 | 作用域 | pill 只在当轮生效；下一轮要消息再次带上该 pill 才会再加载 |
 | 注入 | 消息原文原样保留，skill 的 `SKILL.md` 正文以 `<skill>` 片段随该轮注入，其后是固定指导声明和覆盖消息的 `## Task` 标题 |
-| 纯文本 | 手输或粘贴的 `$name` 是纯文本：不加载正文、不产生提示，不猜测、不改写原文 |
-| 不是提及 | 只有 pick 产生的 pill 才是提及；文本里的 `$name` 不是提及，什么都不加载 |
-| 门控 | `user-invocable: false` 不出现在 `$` 补全、选不中，落在它身上的 pill 会被拒绝并提示，留给模型，模型仍可加载；`disable-model-invocation: true` 可被 pick 运行，而 `skill` 工具仍拒绝 |
+| 纯文本 | 只有 pick 产生的 pill 会加载 skill。手输或粘贴的 `$name` 是普通文本 |
+| 门控 | `user-invocable: false` 不出现在 `$` 补全，也不能被选中。`disable-model-invocation: true` 仍可由 pick 运行，而 `skill` 工具仍拒绝 |
 
 输入区里敲 `$` 会弹出 skill 补全，与 `@` 引用选择器、`/` 命令选择器并列。列表显示 skill 的完整名字，
 不截断，悬停一行可以看到它的描述。选中补全会把提及写成 **pill**（胶囊），和 `@` 引用的 pill 是同一
 种，写在你输入的位置：`$name`；名字出现在多个来源时是 `$source:name`。Enter 或 Tab 把高亮行补成
 pill；手输全名后按 Enter 会把提及补成 pill（再按 Enter 发送）。全角 `＄` 同样打开补全。
 
-pill 是文本中的一个整体：Backspace 或 Delete 一次删掉整个 pill，光标不会落进它里面。skill pill 和
-`@` 引用 pill 可以在同一条消息里混用；每条消息最多 20 个，skill 与引用共用这个上限。只有选中补全
-才会产生 pill：手输或粘贴的 `$name` 是普通文本——粘贴的记号不是 pick——普通文本不加载任何 skill。
-消息发送后，气泡里的提及渲染成同样的 pill，重新打开会话后仍然保留；点击 skill pill 会打开该
-skill 的 `SKILL.md`。还在输入框里的 pill 同样可点击跳转：点击即打开对应目标——`$` skill pill 打开该
-skill 的 `SKILL.md`——只有文件夹 pill 仅落光标。
+pill 是文本中的一个整体：Backspace 或 Delete 一次删掉整个 pill，光标不会落进它里面。
+skill pill 和 `@` 引用 pill 可以在同一条消息里混用；每条消息最多 20 个，skill 与引用共用这个上限。
+消息发送后，提及渲染成同样的 pill；点击 skill pill 会打开该 skill 的 `SKILL.md`。
 
 裸名存在于多个来源时，只有恰好一个候选是 user-invocable 才会加载；否则保留原文并提示候选——按 id
 选中，如 `$claude:demo`。
