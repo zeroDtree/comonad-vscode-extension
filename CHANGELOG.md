@@ -4,6 +4,15 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.1.0] — 2026-12-21
+
+- docs: remove "not for you" disclaimer from README and documentation files
+- docs: update documentation files and add Models guide for improved structure and coverage
+- feat(docs): update README and index documentation for improved clarity on model configuration and capabilities
+- feat(chat): update footer background and add row-modes styling for improved UI clarity
+- feat(chat): add message timestamps for sent, received, and replied messages with styling
+- Refactor orchestration and tool policies for improved clarity and functionality
+
 ## [1.0.2] — 2026-12-20
 
 - feat(inspect): add Prompts sub-tab for viewing assembled message sequences and update related UI components
