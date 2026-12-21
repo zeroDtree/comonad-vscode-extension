@@ -15,6 +15,7 @@ import type { Message, RuntimeSnapshot, ToolSpec } from './types';
 export const CONTEXT_ROWS = [
 	'identity',
 	'tools',
+	'modes',
 	'instructions',
 	'memory',
 	'skills',
@@ -31,6 +32,7 @@ export type ContextRow = (typeof CONTEXT_ROWS)[number];
 export const CONTEXT_ROW_LABELS: Record<ContextRow, string> = {
 	identity: 'Identity',
 	tools: 'Tools',
+	modes: 'Work modes',
 	instructions: 'Instructions',
 	memory: 'Memory',
 	skills: 'Skills',
@@ -51,6 +53,7 @@ export type ContextWindowSource = 'chat' | 'model' | 'fallback';
 const BLOCK_ROW: Partial<Record<string, ContextRow>> = {
 	[COMONAD_BLOCK.identity]: 'identity',
 	[COMONAD_BLOCK.tools]: 'tools',
+	[COMONAD_BLOCK.modes]: 'modes',
 	[COMONAD_BLOCK.instructions]: 'instructions',
 	[COMONAD_BLOCK.memory]: 'memory',
 	[COMONAD_BLOCK.skills]: 'skills',

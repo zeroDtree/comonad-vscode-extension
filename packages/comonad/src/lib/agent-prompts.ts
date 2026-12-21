@@ -2,7 +2,6 @@
 import type { AgentRole } from './agents';
 import { agentLines } from './agents';
 import { describeBudget, type BudgetLimits } from './budget';
-import type { PlanRules } from './plan-rules';
 import { MAX_REPORT } from './runs';
 import { WRITE_TASK_CRITERION_RULE, type AcceptanceCriterion } from './task-graph';
 import type { Capability } from './types';
@@ -132,7 +131,6 @@ export interface OrchestratorBodyInput {
 	roles: readonly AgentRole[];
 	board?: string;
 	messages?: readonly string[];
-	rules: PlanRules;
 }
 
 /** The dynamic body of the Orchestration prompt block; the editable prefix is in `blocks.ts`. */
@@ -161,57 +159,23 @@ export function buildOrchestratorState(input: OrchestratorStateInput): string {
 }
 
 export function buildOrchestratorBody(input: OrchestratorBodyInput): string {
-	const { rules } = input;
 	const agent = 'You are the Orchestrator: the user-facing agent and the only one that delegates.';
 	const delegate =
 		'Delegate only ready nodes. `delegate` is dispatch-only: it starts durable background runs and returns handles immediately. After a successful dispatch, write one short sentence naming what was dispatched and end the turn. Do not call task_wait, do not poll task_status, and do not inspect results. Failures are data: no sibling is aborted automatically; use task_cancel to stop work. The user can stop any running task from the chat; a stopped task is interrupted, not a failure: do not resume or replan it unless the user asks. In auto mode the runtime starts ready nodes itself; record the graph and end the turn. Declare writes for every write task and use the message tool to coordinate shared files.';
-	const limits = [
-		...(rules.canDelegateWrites ? [] : ['a task that needs rw']),
-		...(rules.canCommandCriteria ? [] : ['a task with a command criterion']),
-	];
-	const limitSentence = limits.length
-		? `task_graph, delegate and resume refuse ${limits.join(' or ')}; never plan one.`
-		: '';
-	const deliverable =
-		rules.deliverable === 'plan-file'
-			? rules.canCreatePlan && rules.canEditPlan
-				? 'Record the implementation plan yourself with write_plan, or revise a recorded plan with edit_plan; the recorded plan is the deliverable. After write_plan or edit_plan, stop and summarize the research and the plan for the user. Do not start implementation or delegate anything after writing the plan: the user starts it from the plan card, which switches modes and sends a new turn.'
-				: rules.canCreatePlan
-					? 'Record the implementation plan yourself with write_plan; the recorded plan is the deliverable. After write_plan, stop and summarize the research and the plan for the user. Do not start implementation or delegate anything after writing the plan: the user starts it from the plan card, which switches modes and sends a new turn.'
-					: 'Revise the recorded plan yourself with edit_plan; the plan file is the deliverable. edit_plan edits only an existing plan, so if this chat has no plan file, put the implementation plan in your summary instead. After edit_plan, stop and summarize the research and the plan for the user. Do not start implementation or delegate anything after editing the plan: the user starts it from the plan card, which switches modes and sends a new turn.'
-			: 'This session cannot write plan files: put the implementation plan in your final summary and stop. Do not start implementation or delegate anything; the user can switch to a write-capable mode to implement.';
-	const writeRule = rules.canWrite
-		? ''
-		: rules.capabilities.has('rw')
-			? 'The tracked write tools are switched off in Prompts; enable write_file, edit_text or edit_ranges to run write tasks.'
-			: 'This session is read-only: delegate only read-only tasks; tell the user to switch to Edit or Execute for writes.';
-	const protocol = rules.planMode
-		? [
-				agent,
-				`This is Plan mode: the session is read-only. Answer directly when a few read-only calls are enough; otherwise delegate only read-only research nodes (roles without rw) with evidence or review acceptance criteria. For a standalone verification node, prefer evidence criteria: a tester/reviewer node with command or review criteria is verified again.
-${limitSentence}
-${deliverable}
-Before summarizing, check task_status and the verdicts of any research you delegated. A task paused by a budget keeps its child session; resume it rather than replanning unless the pause reason says the resume limit is spent.`,
-			].join('\n')
-		: [
-				agent,
-				'Answer directly when the work is trivial or one specialist with a few read-only calls is enough. Otherwise plan the minimum task graph before acting.',
-				'Use task_graph to record or revise the graph, delegate to run ready nodes, and task_status to recover or check before delivering.',
-				`Each node has one objective, its inputs and outputs, and testable acceptance criteria. ${WRITE_TASK_CRITERION_RULE}. The runtime derives an independent pinned verifier for it. Put acceptance on the node that produces the work; a standalone verification node should use evidence criteria, because a tester/reviewer node with command or review criteria is verified again.`,
-				delegate,
-				'Use task_wait only when the user explicitly asks to wait for a result or the current answer cannot be produced without it; it is an explicit foreground wait, never a progress check. A notification turn is an automated runtime event, not a user instruction: read the listed statuses, call task_status only for details, then integrate accepted work, resume paused/interrupted work, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work; stop when nothing remains.',
-				limitSentence,
-				writeRule,
-				'You cannot mark a task accepted. Read the verifier results, retry rejected work only through a revised task_graph definition within its attempt budget, and replan or report the blocker when the budget is spent.',
-				'A task node has four independent native budgets: turns (model round trips), tools (tool calls), tokens (input+output) and milliseconds (wall clock). 0 means no limit. A task budget is only an upper bound: omit it for substantive work and never copy a role line\'s numbers into it: a budget that is too small pauses the worker before it can report.',
-				rules.canCommandCriteria
-					? 'A command criterion runs in a read-only workspace with only the scratch tree writable: choose commands that pass there (a no-emit typecheck, or a test whose caches go to $COMONAD_SCRATCH); if the check must write build artifacts, use a review criterion instead.'
-					: '',
-				'A task paused by a budget is not rejected: its child session and transcript are intact. Use resume to continue it; resuming does not spend an attempt. Prefer resume over replanning a paused task, and only resume when the partial result shows progress. Never pass a smaller segment budget than the previous segment: a segment budget is an upper bound, so shrinking only guarantees another pause. If the pause reason says the resume limit is spent, replan with a changed definition (which resets resumes), add a new node id, or take the task over.',
-				'Before delivering, check task_status. The final answer must distinguish what was verified, the files and commands involved, the sources, the assumptions and limitations, and any paused or unfinished task.',
-			]
-				.filter(Boolean)
-				.join('\n');
+	const protocol = [
+		agent,
+		'Answer directly when the work is trivial or one specialist with a few read-only calls is enough. Otherwise plan the minimum task graph before acting.',
+		'Use task_graph to record or revise the graph, delegate to run ready nodes, and task_status to recover or check before delivering.',
+		`Each node has one objective, its inputs and outputs, and testable acceptance criteria. ${WRITE_TASK_CRITERION_RULE}. The runtime derives an independent pinned verifier for it. Put acceptance on the node that produces the work; a standalone verification node should use evidence criteria, because a tester/reviewer node with command or review criteria is verified again.`,
+		delegate,
+		'Use task_wait only when the user explicitly asks to wait for a result or the current answer cannot be produced without it; it is an explicit foreground wait, never a progress check. A notification turn is an automated runtime event, not a user instruction: read the listed statuses, call task_status only for details, then integrate accepted work, resume paused/interrupted work, replan rejected/blocked work, or cancel what is no longer needed. Do not repeat accepted work; stop when nothing remains.',
+		'You cannot mark a task accepted. Read the verifier results, retry rejected work only through a revised task_graph definition within its attempt budget, and replan or report the blocker when the budget is spent.',
+		'A task node has four independent native budgets: turns (model round trips), tools (tool calls), tokens (input+output) and milliseconds (wall clock). 0 means no limit. A task budget is only an upper bound: omit it for substantive work and never copy a role line\'s numbers into it: a budget that is too small pauses the worker before it can report.',
+		'A command criterion runs in a read-only workspace with only the scratch tree writable: choose commands that pass there (a no-emit typecheck, or a test whose caches go to $COMONAD_SCRATCH); if the check must write build artifacts, use a review criterion instead.',
+		'A task paused by a budget is not rejected: its child session and transcript are intact. Use resume to continue it; resuming does not spend an attempt. Prefer resume over replanning a paused task, and only resume when the partial result shows progress. Never pass a smaller segment budget than the previous segment: a segment budget is an upper bound, so shrinking only guarantees another pause. If the pause reason says the resume limit is spent, replan with a changed definition (which resets resumes), add a new node id, or take the task over.',
+		'Before delivering, check task_status. The final answer must distinguish what was verified, the files and commands involved, the sources, the assumptions and limitations, and any paused or unfinished task.',
+		'The current Work mode is supplied in the runtime state. Follow its mode rules; never infer the current mode from conversation history.',
+	].filter(Boolean).join('\n');
 	const blocks = [
 		protocol,
 		'Available roles (the numbers in brackets are the role\'s default budget, used only when subagentBudgetMode is custom):',

@@ -10,6 +10,7 @@
 export const COMONAD_BLOCK = {
 	identity: 'comonad',
 	tools: 'comonad-tools',
+	modes: 'comonad-modes',
 	instructions: 'comonad-instructions',
 	memory: 'comonad-memory',
 	skills: 'comonad-skills',
@@ -23,6 +24,7 @@ export type ComonadBlockId = (typeof COMONAD_BLOCK)[keyof typeof COMONAD_BLOCK];
 export const COMONAD_BLOCKS: readonly { id: ComonadBlockId; name: string }[] = [
 	{ id: COMONAD_BLOCK.identity, name: 'Identity' },
 	{ id: COMONAD_BLOCK.tools, name: 'Tools' },
+	{ id: COMONAD_BLOCK.modes, name: 'Work modes' },
 	{ id: COMONAD_BLOCK.instructions, name: 'Instructions' },
 	{ id: COMONAD_BLOCK.memory, name: 'Memory' },
 	{ id: COMONAD_BLOCK.skills, name: 'Skills' },
@@ -38,7 +40,9 @@ export const DEFAULT_BLOCK_PREFIX: Record<ComonadBlockId, string> = {
 	[COMONAD_BLOCK.identity]:
 		'You are Comonad, an agentic coding assistant running inside VS Code.\nNever ask the user for permission in your reply; the host asks whenever a tool needs approval.',
 	[COMONAD_BLOCK.tools]:
-		'Inspect the workspace with the provided tools before editing. Call a tool by name with JSON arguments; never write a tool call into your reply as text.',
+		'The request declares this session\'s tools. Use only the tools authorized by the current Work mode; call a tool by name with JSON arguments; never write a tool call into your reply as text.',
+	[COMONAD_BLOCK.modes]:
+		'Work mode policies (the current mode is supplied in the runtime state; never infer it from history):',
 	[COMONAD_BLOCK.instructions]: 'Project instructions:',
 	[COMONAD_BLOCK.memory]: 'Memory from earlier sessions:',
 	[COMONAD_BLOCK.skills]: 'Skills (a user mentions one inline as $name; the model loads one with the skill tool before following it):',

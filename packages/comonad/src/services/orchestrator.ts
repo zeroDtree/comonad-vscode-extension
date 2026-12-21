@@ -613,10 +613,9 @@ export class Orchestrator extends Service {
 	}
 
 	/** The dynamic body of the Orchestration prompt block. */
-	prompt(session: Session, rules: PlanRules): string {
+	prompt(_session: Session): string {
 		return buildOrchestratorBody({
 			roles: [...this.roles().values()],
-			rules,
 		});
 	}
 

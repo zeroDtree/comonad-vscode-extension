@@ -8,7 +8,8 @@ import {
 	buildWorkerTaskPrompt,
 } from '../lib/agent-prompts';
 import { planRules } from '../lib/plan-rules';
-import type { Capability } from '../lib/types';
+import { modeRuntimeGuidance } from '../lib/mode-policy';
+import type { Capability, SessionPolicy } from '../lib/types';
 import {
 	agentLines,
 	allowedToolsFor,
@@ -110,12 +111,13 @@ suite('Orchestrator prompt', () => {
 		canCommand?: boolean;
 	}
 
-	const body = (patch: BodyPatch = {}) => {
+	const parts = (patch: BodyPatch = {}) => {
 		const planMode = patch.planMode ?? false;
 		const canWrite = patch.canWrite ?? true;
 		const canCommand = patch.canCommand ?? canWrite;
 		const createPlan = patch.createPlan ?? planMode;
 		const editPlan = patch.editPlan ?? planMode;
+		const workMode = planMode ? 'plan' : canWrite ? 'sw' : 'ro';
 		const capabilities: Capability[] = planMode
 			? ['ro', 'shell_ro', 'ro_plan', ...(createPlan || editPlan ? (['rw_plan'] as Capability[]) : [])]
 			: canWrite
@@ -141,10 +143,11 @@ suite('Orchestrator prompt', () => {
 		if (editPlan) {
 			visible.add('edit_plan');
 		}
-		return buildOrchestratorBody({
-			roles: BUILTIN_ROLES,
-			rules: planRules({ policy: { workMode: planMode ? 'plan' : canWrite ? 'sw' : 'ro', capabilities }, visible }),
-		});
+		const policy = { workMode, capabilities } as unknown as SessionPolicy;
+		return {
+			system: buildOrchestratorBody({ roles: BUILTIN_ROLES }),
+			runtime: modeRuntimeGuidance(policy, planRules({ policy, visible })),
+		};
 	};
 
 	test('the orchestration state carries the board and mailbox separately', () => {
@@ -155,50 +158,64 @@ suite('Orchestrator prompt', () => {
 	});
 
 	test('Plan mode delegates read-only research and stops after a plan write or edit', () => {
-		const text = body({ planMode: true, canWrite: false });
-		assert.match(text, /This is Plan mode: the session is read-only/);
-		assert.match(text, /delegate only read-only research nodes/);
-		assert.match(text, /Record the implementation plan yourself with write_plan, or revise a recorded plan with edit_plan/);
-		assert.match(text, /After write_plan or edit_plan, stop and summarize/);
-		assert.ok(!text.includes('Independent tasks, including independent write tasks'), 'the write protocol is replaced');
-		assert.ok(!text.includes('needs at least one review or command criterion'), 'write-task criteria do not apply');
+		const { system, runtime } = parts({ planMode: true, canWrite: false });
+		assert.match(runtime, /This is Plan mode: the session is read-only/);
+		assert.match(runtime, /delegate only read-only research nodes/);
+		assert.match(runtime, /Record the implementation plan yourself with write_plan, or revise a recorded plan with edit_plan/);
+		assert.match(runtime, /After write_plan or edit_plan, stop and summarize/);
+		assert.ok(!runtime.includes('Independent tasks, including independent write tasks'), 'the write protocol is replaced');
+		assert.ok(!runtime.includes('needs at least one review or command criterion'), 'write-task criteria do not apply');
+		assert.match(system, /Delegate only ready nodes/, 'the stable system protocol is present');
 	});
 
 	test('Plan mode with only write_plan names only the creator', () => {
-		const text = body({ planMode: true, canWrite: false, editPlan: false });
-		assert.match(text, /Record the implementation plan yourself with write_plan/);
-		assert.match(text, /After write_plan, stop and summarize/);
-		assert.ok(!text.includes('edit_plan'), 'a hidden editor is never named');
+		const { runtime } = parts({ planMode: true, canWrite: false, editPlan: false });
+		assert.match(runtime, /Record the implementation plan yourself with write_plan/);
+		assert.match(runtime, /After write_plan, stop and summarize/);
+		assert.ok(!runtime.includes('edit_plan'), 'a hidden editor is never named');
 	});
 
 	test('Plan mode with only edit_plan revises an existing plan', () => {
-		const text = body({ planMode: true, canWrite: false, createPlan: false });
-		assert.match(text, /Revise the recorded plan yourself with edit_plan/);
-		assert.match(text, /edit_plan edits only an existing plan/);
-		assert.match(text, /After edit_plan, stop and summarize/);
-		assert.ok(!text.includes('write_plan'), 'a hidden creator is never named');
+		const { runtime } = parts({ planMode: true, canWrite: false, createPlan: false });
+		assert.match(runtime, /Revise the recorded plan yourself with edit_plan/);
+		assert.match(runtime, /edit_plan edits only an existing plan/);
+		assert.match(runtime, /After edit_plan, stop and summarize/);
+		assert.ok(!runtime.includes('write_plan'), 'a hidden creator is never named');
 	});
 
 	test('Plan mode without a plan writer delivers the plan in the summary', () => {
-		const text = body({ planMode: true, canWrite: false, createPlan: false, editPlan: false });
-		assert.match(text, /put the implementation plan in your final summary/);
-		assert.ok(!text.includes('Record the implementation plan yourself'));
-		assert.ok(!text.includes('edit_plan'));
+		const { runtime } = parts({ planMode: true, canWrite: false, createPlan: false, editPlan: false });
+		assert.match(runtime, /put the implementation plan in your final summary/);
+		assert.ok(!runtime.includes('Record the implementation plan yourself'));
+		assert.ok(!runtime.includes('edit_plan'));
 	});
 
 	test('a read-only session keeps the full protocol and adds the read-only rule', () => {
-		const text = body({ canWrite: false });
-		assert.match(text, /This session is read-only: delegate only read-only tasks/);
-		assert.match(text, /dispatch-only/, 'the full protocol is kept');
-		assert.ok(!text.includes('This is Plan mode'));
+		const { system, runtime } = parts({ canWrite: false });
+		assert.match(runtime, /This session is read-only: delegate only read-only tasks/);
+		assert.match(system, /dispatch-only/, 'the full protocol is kept');
+		assert.ok(!runtime.includes('This is Plan mode'));
 	});
 
 	test('a write-capable session keeps the full protocol unchanged', () => {
-		const text = body();
-		assert.ok(!text.includes('This session is read-only'));
-		assert.ok(!text.includes('This is Plan mode'));
-		assert.match(text, /Delegate only ready nodes/);
-		assert.match(text, /needs at least one review or command criterion/);
+		const { system, runtime } = parts();
+		assert.ok(!runtime.includes('This session is read-only'));
+		assert.ok(!runtime.includes('This is Plan mode'));
+		assert.match(system, /Delegate only ready nodes/);
+		assert.match(system, /needs at least one review or command criterion/);
+	});
+
+	test('quiet, impersonation and Chat add their runtime-only limits', () => {
+		const policyFor = (workMode: SessionPolicy['workMode'], capabilities: Capability[]) =>
+			({ workMode, capabilities } as unknown as SessionPolicy);
+		const rules = planRules({
+			policy: policyFor('sw', ['ro', 'rw', 'shell_ro', 'shell_test']),
+			visible: new Set(['read_file', 'write_file', 'run_shell_test', 'delegate']),
+		});
+		assert.match(modeRuntimeGuidance(policyFor('sw', ['ro', 'rw', 'shell_ro', 'shell_test']), rules, 'quiet'), /quiet turn/);
+		assert.match(modeRuntimeGuidance(policyFor('sw', ['ro', 'rw', 'shell_ro', 'shell_test']), rules, 'impersonate'), /impersonation/);
+		assert.match(modeRuntimeGuidance(policyFor('chat', []), rules), /Chat mode/);
+		assert.match(modeRuntimeGuidance(policyFor('chat', []), rules), /no tool may be called/);
 	});
 
 	test('the planner role is read-only and admissible in Plan mode', () => {
@@ -209,20 +226,21 @@ suite('Orchestrator prompt', () => {
 	});
 
 	test('the budget and resume protocol refuses shrinking segments and copied role defaults', () => {
-		const text = body();
-		assert.match(text, /A task budget is only an upper bound: omit it for substantive work/);
-		assert.match(text, /Never pass a smaller segment budget than the previous segment/);
-		assert.match(text, /Available roles \(the numbers in brackets are the role's default budget/);
+		const { system } = parts();
+		assert.match(system, /A task budget is only an upper bound: omit it for substantive work/);
+		assert.match(system, /Never pass a smaller segment budget than the previous segment/);
+		assert.match(system, /Available roles \(the numbers in brackets are the role's default budget/);
 	});
 
-	test('command criteria are described as scratch-only only when the session can run them', () => {
-		assert.match(body({ canCommand: true }), /A command criterion runs in a read-only workspace/);
-		assert.ok(!body({ canCommand: false }).includes('A command criterion runs in a read-only workspace'));
+	test('command criteria are described as scratch-only in the stable protocol', () => {
+		const { system, runtime } = parts({ canCommand: false });
+		assert.match(system, /A command criterion runs in a read-only workspace/);
+		assert.match(runtime, /task_graph, delegate and resume refuse .*command criterion/);
 	});
 
 	test('acceptance belongs to the producing node, not a verifier of the verifier', () => {
-		assert.match(body(), /standalone verification node should use evidence criteria/);
-		assert.match(body({ planMode: true }), /For a standalone verification node, prefer evidence criteria/);
+		assert.match(parts().system, /standalone verification node should use evidence criteria/);
+		assert.match(parts({ planMode: true }).runtime, /For a standalone verification node, prefer evidence criteria/);
 	});
 });
 

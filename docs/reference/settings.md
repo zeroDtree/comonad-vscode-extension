@@ -38,7 +38,9 @@ chat.
 
 The workspace file is read and written only in a trusted workspace. The Model, display and policy
 tabs save each control as it changes, and a running turn keeps the policy it started with, so a
-change applies from the next message.
+change applies from the next message. Tool declarations are stable for the session: switching Work
+mode changes the runtime authorization and mode guidance, not the request's tool definitions or
+system prompt, so it starts no new prompt-cache prefix.
 
 This page lists the keys you are likely to change. The Settings panel documents each control; the
 JSON files hold the same names.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import type { PromptBlock } from './blocks';
-import type { Message } from './types';
+import type { Message, ToolSpec } from './types';
 
 /** A stable, privacy-preserving fingerprint of one request's cacheable prefix. */
 export interface CacheFingerprint {
@@ -33,13 +33,17 @@ function messageProjection(message: Message): string {
 
 export function cacheFingerprint(input: {
 	system: string;
-	tools: unknown;
+	tools: readonly Pick<ToolSpec, 'name' | 'description' | 'parameters'>[];
 	blocks: readonly PromptBlock[];
 	messages: readonly Message[];
 }): CacheFingerprint {
 	return {
 		system: digest(input.system),
-		tools: digest(JSON.stringify(input.tools)),
+		tools: digest(JSON.stringify(input.tools.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			parameters: tool.parameters,
+		})))),
 		blocks: input.blocks
 			.filter((block) => block.placement !== 'runtime')
 			.map((block) => ({ id: block.id, hash: digest(block.text) })),

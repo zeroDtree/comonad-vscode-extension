@@ -737,6 +737,10 @@ export interface PolicyInput {
 	/** The tool names this turn actually offered the model; a call outside it is rejected even
 	 * when the policy would allow it. Absent means the turn did not restrict what it offered. */
 	offered?: ReadonlySet<string>;
+	/** The tool names this turn may execute. This is narrower than the declaration set: Chat and
+	 * impersonation pass an empty set, quiet passes its read-only names. Absent means the policy
+	 * decides. */
+	allowed?: ReadonlySet<string>;
 	/** A delegated agent's extra restriction; present only for a subagent. */
 	delegated?: (tool: ToolSpec) => boolean;
 }
@@ -762,6 +766,12 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
 	const disabled = input.calls.find((call) => !input.toolEnabled(call.name));
 	if (disabled) {
 		return rejectAll(`tool ${disabled.name} is switched off in Prompts`, 'tool-switch');
+	}
+	const notAllowed = input.allowed
+		? input.calls.find((call) => !input.allowed!.has(call.name))
+		: undefined;
+	if (notAllowed) {
+		return rejectAll(`tool ${notAllowed.name} is not allowed in this turn`, 'turn');
 	}
 	const unoffered = input.offered ? input.calls.find((call) => !input.offered!.has(call.name)) : undefined;
 	if (unoffered) {

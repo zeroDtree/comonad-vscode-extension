@@ -113,6 +113,7 @@ import type { ToolOutcome } from './tools';
 import { describe, formatTodos, lastAssistant, lastReplyIndex, sanitizeTodos, todosFromTranscript } from '../lib/util';
 import { allowedToolsFor, BUILTIN_ROLE_BY_ID, SUBAGENT_EXCLUDED_TOOLS, type AgentRole } from '../lib/agents';
 import { buildSubagentSystemPrompt } from '../lib/agent-prompts';
+import { MODE_POLICY_BODY, modeRuntimeGuidance } from '../lib/mode-policy';
 import { collectShellEvidence } from '../lib/agent-evidence';
 import { planRules } from '../lib/plan-rules';
 import { KeyedMutex } from '../lib/locks';
@@ -314,6 +315,8 @@ interface RunState {
 	 * subagent) leaves the policy's own list in charge.
 	 */
 	toolsEnabled?: boolean;
+	/** The tools this turn may execute; `undefined` lets the session policy decide. */
+	allowedTools?: ReadonlySet<string>;
 	/** What started this turn, which decides how the reply gets written down. */
 	trigger: GenerationTrigger;
 	/** The transcript as it stood before this turn, which is what a quiet generation leaves behind. */
@@ -372,7 +375,7 @@ function sealInterrupted(transcript: Message[]): void {
 	transcript.push(...pending);
 }
 
-/** The generation types that are offered no tools at all: an impersonation only writes the user's next message. */
+/** Generation types that may execute no tool at all: an impersonation only writes the user's next message. */
 const TOOLLESS_TRIGGERS: ReadonlySet<GenerationTrigger> = new Set<GenerationTrigger>(['impersonate']);
 
 /** The capabilities a quiet turn may use: read a file, read-only shell, read a plan. */
@@ -1050,8 +1053,10 @@ export class Agent extends Service {
 			// tokenizer is made exact before anything is measured with it.
 			await abortable(turn.signal, this.ctx.tokenizers.warm(this.ctx.model.modelName(session.policy.model)));
 			// The budget measures exactly the tools the turn offers: none for an impersonation, the read-only
-			// set for a quiet turn.
-			const tools = this.offeredTools(trigger, session.policy);
+			// set for a quiet turn, and none when the Tools block is switched off.
+			const toolsEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.tools)?.enabled !== false;
+			const tools = toolsEnabled ? this.offeredTools(trigger, session.policy) : [];
+			const allowedTools = this.allowedToolsFor(trigger, session.policy, toolsEnabled);
 			const budget = this.budgetFor(session.policy, session.contextWindow, system, tools);
 			const room = this.roomFor(budget, session);
 			const toolCost = this.toolTokens(tools);
@@ -1153,8 +1158,6 @@ export class Agent extends Service {
 				messages.push(message);
 				trailer.push(message);
 			}
-			// The Tools block gates the whole request.
-			const toolsEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.tools)?.enabled !== false;
 			// `/context` reads the system prompt and the tool overhead that were actually sent.
 			this.systems.set(session.id, system);
 			this.systemRows.set(session.id, systemRowsOf(laidOut));
@@ -1180,6 +1183,7 @@ export class Agent extends Service {
 				batch: 0,
 				compaction,
 				toolsEnabled,
+				allowedTools,
 				trigger,
 				prior,
 				restore,
@@ -2204,7 +2208,7 @@ export class Agent extends Service {
 		const summaryTokens = session.modelContext ? estimateTokens(modelSummaryMessage(session.modelContext.summary).content) : 0;
 		// A turn whose Tools block was off carried no tool overhead; report that turn, not the policy
 		// list that would have been offered without the block.
-		const visible = this.toolModes.get(session.id) === false ? [] : this.ctx.tools.visible(session.policy);
+		const visible = this.toolModes.get(session.id) === false ? [] : this.offeredTools(undefined, session.policy);
 		const files = session.instructions ?? [];
 		const providerId = this.ctx.model.providerIdFor(session.policy.model);
 		const system = this.systems.get(session.id) ?? '';
@@ -3041,12 +3045,9 @@ export class Agent extends Service {
 				},
 				toolsEnabled: state.toolsEnabled !== false,
 				toolEnabled: (name) => this.ctx.tools.isEnabled(name),
-				// A quiet turn is held to exactly what its request offered, so a hallucinated write tool is
-				// rejected here instead of running under the session's policy.
-				offered:
-					state.trigger === 'quiet'
-						? new Set(this.offeredTools('quiet', state.policy).map((tool) => tool.name))
-						: undefined,
+				// Every turn carries the same declaration set now; the per-trigger authorization set
+				// decides what may actually execute. Chat and impersonation pass an empty set.
+				allowed: state.allowedTools,
 				delegated: state.filter ? (tool) => this.subagentToolAllowed(state, tool) : undefined,
 			});
 			// The first pass opens one chain per call; the resumed pass reuses them and appends the
@@ -3152,10 +3153,11 @@ export class Agent extends Service {
 			}
 			// The call is revalidated against a parent that may have tightened during the request.
 			this.refreshSubagentPolicy(state);
-			// A toolless generation (an impersonation) is offered no tools, so a call it makes anyway is
-			// dropped with its turn: the reply is what it wrote, and nothing is run on its behalf. Its
-			// transcript is discarded afterwards, so the unanswered calls never reach the chat record.
-			// A quiet turn is offered read-only tools, so its calls go on to the gate instead.
+			// An impersonation carries the stable declarations but may execute no tool, so a call it
+			// makes anyway is dropped with its turn: the reply is what it wrote, and nothing is run on
+			// its behalf. Its transcript is discarded afterwards, so the unanswered calls never reach
+			// the chat record. A quiet turn's calls go on to the gate, where its read-only allowlist
+			// decides.
 			if (TOOLLESS_TRIGGERS.has(state.trigger)) {
 				const rules = state.policy.rules ?? this.ctx.settings.rules();
 				this.denyWithoutGate(
@@ -3332,19 +3334,43 @@ export class Agent extends Service {
 	}
 
 	/**
-	 * The tools this turn actually offers the model: an impersonation none at all, a quiet turn the chat's
-	 * read-only tools minus the ones that change shared state or wait on a person, and every other trigger
-	 * exactly what the policy makes visible.
+	 * The tools this turn actually offers the model. Every ordinary and silent generation carries the
+	 * complete declaration set, independent of Work mode and trigger, so Chat, quiet and impersonation
+	 * requests share the same provider tool header. What they may *execute* is `allowedToolsFor`
+	 * below; the declaration is not an authorization.
 	 */
-	private offeredTools(trigger: GenerationTrigger | undefined, policy: SessionPolicy): ToolSpec[] {
-		const visible = this.ctx.tools.visible(policy);
+	private offeredTools(_trigger: GenerationTrigger | undefined, _policy: SessionPolicy): ToolSpec[] {
+		return this.ctx.tools.declared();
+	}
+
+	/**
+	 * The tools this turn may execute. `undefined` means the normal session policy decides. Chat and
+	 * impersonation get an empty set; a quiet turn keeps the old read-only filter as a gate-level rule
+	 * even though the model sees the full declaration.
+	 */
+	private allowedToolsFor(
+		trigger: GenerationTrigger | undefined,
+		policy: SessionPolicy,
+		toolsEnabled: boolean,
+	): ReadonlySet<string> | undefined {
+		if (!toolsEnabled) {
+			return new Set();
+		}
+		if (policy.workMode === 'chat') {
+			return new Set();
+		}
 		if (TOOLLESS_TRIGGERS.has(trigger ?? 'normal')) {
-			return [];
+			return new Set();
 		}
-		if (trigger !== 'quiet') {
-			return visible;
+		if (trigger === 'quiet') {
+			return new Set(
+				this.ctx.tools.declared()
+					.filter((tool) => QUIET_CAPABILITIES.has(tool.capability))
+					.filter((tool) => !QUIET_EXCLUDED_TOOLS.has(tool.name))
+					.map((tool) => tool.name),
+			);
 		}
-		return visible.filter((tool) => QUIET_CAPABILITIES.has(tool.capability) && !QUIET_EXCLUDED_TOOLS.has(tool.name));
+		return undefined;
 	}
 
 	/** Whether a subagent's model may see or run this tool; the main agent is unfiltered here. */
@@ -3373,6 +3399,7 @@ export class Agent extends Service {
 			authorization,
 			workspace: state.policy.workingDirectory,
 			policy: state.policy,
+			...(state.allowedTools ? { allowed: state.allowedTools } : {}),
 			signal,
 			// The task graph belongs to the root turn; a child has no accessor and cannot mutate it.
 			...(state.filter
@@ -4011,12 +4038,16 @@ export class Agent extends Service {
 	async promptBlocks(session: Session, contexts: string[] = [], trigger?: GenerationTrigger): Promise<PromptBlock[]> {
 		const config = this.ctx.settings.get();
 		const host = this.ctx.host;
-		// The prompt advertises exactly what the turn offers: the read-only set for a quiet turn, none for
-		// an impersonation, the policy's visible tools otherwise.
-		const visible = this.offeredTools(trigger, session.policy);
-		const has = (name: string): boolean => visible.some((tool) => tool.name === name);
-		const rules = planRules({ policy: session.policy, visible: new Set(visible.map((tool) => tool.name)) });
 		const setting = new Map(config.prompts.map((entry) => [entry.id, entry]));
+		// The Tools block is the turn's switch for the whole tool surface. A quiet turn still has its
+		// read-only subset; a disabled Tools block means no tools at all.
+		const toolsEnabled = setting.get(COMONAD_BLOCK.tools)?.enabled !== false;
+		const offered = toolsEnabled ? this.offeredTools(trigger, session.policy) : [];
+		const has = (name: string): boolean => offered.some((tool) => tool.name === name);
+		// The rule engine needs the tools the current policy actually authorizes, not the complete
+		// declaration set: a write tool may be declared yet forbidden by the sandbox or the mode.
+		const effective = toolsEnabled ? this.ctx.tools.visible(session.policy) : [];
+		const rules = planRules({ policy: session.policy, visible: new Set(effective.map((tool) => tool.name)) });
 		const prefixOf = (id: ComonadBlockId): string => setting.get(id)?.prefix ?? DEFAULT_BLOCK_PREFIX[id];
 		const blocks: PromptBlock[] = [];
 		// Only a block with a body is part of this turn. Its static opening is the user's prefix; the
@@ -4042,27 +4073,9 @@ export class Agent extends Service {
 		// The identity prefix is static; policy and date travel in the turn's runtime snapshot.
 		push(COMONAD_BLOCK.identity, '', '\n', 'system', true);
 		const toolBody: string[] = [];
+		toolBody.push('The tool declarations are not permissions: the current Work mode decides which tools may run.');
 		if (has('edit_ranges') || has('write_file')) {
 			toolBody.push('Prefer edit_ranges for precise changes and write_file for new files or full rewrites.');
-		}
-		if (rules.planMode && visible.length > 0 && !session.parentId && !session.subagent) {
-			const readers = rules.canReadPlans ? ' list_plans and read_plan show the plans recorded for this chat.' : '';
-			const revise = rules.canReadPlans ? 'read_plan and then revise it with edit_plan' : 'revise it with edit_plan';
-			const readAndRevise = rules.canReadPlans
-				? 'Read the plan with read_plan and revise it with edit_plan'
-				: 'Revise it with edit_plan';
-			toolBody.push(
-				rules.deliverable !== 'plan-file'
-					? 'Plan mode: the implementation plan is the deliverable, but this session cannot write plan files. Put the plan in your final summary and stop; the user can switch to a write-capable mode to implement.'
-					: rules.canCreatePlan && rules.canEditPlan
-						? `Plan mode: the recorded plan is the deliverable. Create it with write_plan, or ${revise} when the user asks for changes, then stop and summarize; the user starts implementation from the plan card. ` +
-							`Do not implement or delegate write work in this turn.${readers}`
-						: rules.canCreatePlan
-							? 'Plan mode: the recorded plan is the deliverable. Record the implementation plan with write_plan, then stop and summarize; the user starts implementation from the plan card. ' +
-								`Do not implement or delegate write work in this turn.${readers}`
-							: `Plan mode: the recorded plan is the deliverable. ${readAndRevise} when the user asks for changes, then stop and summarize; the user starts implementation from the plan card. ` +
-								`edit_plan edits only an existing plan: if this chat has no plan file, put the implementation plan in your summary instead. Do not implement or delegate write work in this turn.${readers}`,
-			);
 		}
 		if (!session.policy.workingDirectory) {
 			toolBody.push('This session has no working directory: file, shell and task tools are unavailable.');
@@ -4070,12 +4083,14 @@ export class Agent extends Service {
 		const toolsPrefix = prefixOf(COMONAD_BLOCK.tools);
 		// The user edits the "tools are available" guidance; a turn with no tools uses the built-in
 		// no-tools sentence instead, so the prompt can never tell the model to call what is not there.
-		const toolsText = visible.length
+		const toolsText = offered.length
 			? composeBlockText(toolsPrefix, toolBody.join('\n'))
 			: composeBlockText(NO_TOOLS_PREFIX, toolBody.join('\n'));
 		if (toolsText.trim()) {
 			blocks.push({ id: COMONAD_BLOCK.tools, name: blockName(COMONAD_BLOCK.tools), prefix: toolsPrefix, body: toolBody.join('\n').trim(), text: toolsText });
 		}
+		// The mode policy is fixed text: the current mode is supplied in the runtime state below.
+		push(COMONAD_BLOCK.modes, MODE_POLICY_BODY);
 		if (config.instructions) {
 			const layers = await loadInstructions(session.policy.workingDirectory, host.home(), host.trusted());
 			session.instructions = layers.map((layer) => layer.source);
@@ -4091,12 +4106,13 @@ export class Agent extends Service {
 			push(COMONAD_BLOCK.skills, skillLines(this.ctx.catalog.skills));
 		}
 		if (has('delegate') && !session.parentId && !session.subagent) {
-			push(COMONAD_BLOCK.orchestrator, this.ctx.orchestrator.prompt(session, rules));
+			push(COMONAD_BLOCK.orchestrator, this.ctx.orchestrator.prompt(session));
 		}
 		// The stable prefix ends here. Everything below is turn-scoped and travels as one model-only
 		// runtime message before the user prompt, so a change cannot invalidate the cached history.
 		const runtime: string[] = [
 			`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; dangerous commands: ${session.policy.dangerousCommands}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}.`,
+			modeRuntimeGuidance(session.policy, rules, trigger),
 			`Today: ${new Date().toISOString().slice(0, 10)}.`,
 		];
 		if (todos.length) {

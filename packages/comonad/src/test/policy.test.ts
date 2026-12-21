@@ -132,6 +132,22 @@ suite('Tool policy', () => {
 		assert.match(rejected.reason, /not offered/);
 	});
 
+	test('a turn authorization is narrower than its declaration', () => {
+		assert.strictEqual(
+			evaluatePolicy(input({ calls: [call('c1', 'read_file')], allowed: new Set(['read_file']) })).outcome,
+			'allow',
+		);
+		const rejected = evaluatePolicy(input({ calls: [call('c1', 'write_file')], allowed: new Set(['read_file']) }));
+		assert.strictEqual(rejected.outcome, 'reject');
+		assert.strictEqual(rejected.calls[0]?.decision, 'reject');
+		assert.strictEqual(rejected.calls[0]?.traces.at(-1)?.matchedRule, 'turn');
+		assert.match(rejected.reason, /not allowed in this turn/);
+
+		const empty = evaluatePolicy(input({ calls: [call('c1', 'read_file')], allowed: new Set() }));
+		assert.strictEqual(empty.outcome, 'reject');
+		assert.strictEqual(empty.calls[0]?.decision, 'reject');
+	});
+
 	test('a dangerous command follows the dangerous-command policy', () => {
 		const base = { workMode: 'aw' as const, approval: 'universal_accept' as const };
 		const ask = evaluatePolicy(input({ calls: [shellCall('rm -rf /tmp/x')], policy: policy({ ...base, dangerousCommands: 'ask' }) }));

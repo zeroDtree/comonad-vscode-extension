@@ -1359,6 +1359,38 @@ suite('Comonad domain', () => {
 		}
 	});
 
+	test('Tools.invoke refuses a tool outside the turn authorization', async () => {
+		const kernel = await createTestKernel();
+		try {
+			let ran = 0;
+			kernel.ctx.tools.register({
+				name: 'probe_allowed',
+				description: 'A tool the test watches.',
+				capability: 'ro',
+				needsNetwork: false,
+				needsWorkspace: false,
+				parameters: objectSchema({}),
+				execute: async () => {
+					ran += 1;
+					return 'ran';
+				},
+			});
+			const context = {
+				...directToolContext(kernel, ['1']),
+				allowed: new Set<string>(),
+			};
+			const outcome = await kernel.ctx.tools.invoke(
+				call('probe_allowed', {}),
+				context,
+			);
+			assert.strictEqual(outcome.isError, true);
+			assert.match(outcome.content, /not allowed in this turn/);
+			assert.strictEqual(ran, 0);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('edit_text reports a missing old text as an error', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -2873,8 +2905,9 @@ suite('Comonad domain', () => {
 			assert.match(runtime.text, /Mode: .+; approval: .+; dangerous commands: ask; approval response: .+; network: (on|off); sandbox: .+\./);
 			assert.match(runtime.text, /Today: \d{4}-\d{2}-\d{2}\./);
 			// The tool guidance lives in its own block now, so a preset can place it like any other prompt.
-			assert.match(blocks[1].text, /Inspect the workspace with the provided tools/);
+			assert.match(blocks[1].text, /The request declares this session's tools/);
 			assert.match(blocks[1].text, /never write a tool call into your reply as text/);
+			assert.match(blocks[1].text, /The tool declarations are not permissions/);
 			// The joiner is the only thing that turns blocks into wire text, and it is one blank line.
 			assert.strictEqual(promptText(blocks), blocks.map((block) => block.text).join('\n\n'));
 			assert.ok(!promptText(blocks).includes('\n\n\n'), 'blocks are separated by exactly one blank line');
@@ -3362,6 +3395,53 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('the declaration view is policy-independent across working modes', async () => {
+		const kernel = await createTestKernel();
+		try {
+			await kernel.ctx.plugin(toolset([
+				{ name: 'probe_rw', description: 'A write probe.', capability: 'rw', needsNetwork: false, needsWorkspace: false, parameters: objectSchema({}), execute: async () => '' },
+				{ name: 'probe_ro', description: 'A read probe.', capability: 'ro', needsNetwork: false, needsWorkspace: false, parameters: objectSchema({}), execute: async () => '' },
+			]));
+			const declared = kernel.ctx.tools.declared();
+			assert.ok(declared.some((tool) => tool.name === 'probe_rw'), 'a write tool is declared regardless of mode');
+			assert.ok(!kernel.ctx.tools.visible(policy({ workMode: 'ro' })).some((tool) => tool.name === 'probe_rw'), 'but it stays unauthorized in Read');
+			const systems: string[] = [];
+			const toolNames: string[] = [];
+			let working: ReturnType<typeof kernel.ctx.sessions.create> | undefined;
+			for (const mode of ['ro', 'sw', 'aw', 'plan'] as WorkMode[]) {
+				const session = kernel.ctx.sessions.create({
+					...kernel.ctx.agent.policyFor(),
+					workMode: mode,
+					capabilities: [...MODE_CAPS[mode]],
+				}, `stable-${mode}`);
+				if (mode === 'sw') {
+					working = session;
+				}
+				const blocks = await kernel.ctx.agent.promptBlocks(session);
+				systems.push(promptText(blocks.filter((block) => block.placement !== 'runtime')));
+				toolNames.push(declared.map((tool) => tool.name).join('\n'));
+				const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
+				assert.ok(runtime);
+			}
+			assert.strictEqual(new Set(systems).size, 1, 'the non-runtime system prompt is the same for every working mode');
+			assert.strictEqual(new Set(toolNames).size, 1, 'the declared tool list is the same for every working mode');
+			const chat = kernel.ctx.sessions.create({ ...kernel.ctx.agent.policyFor(), workMode: 'chat', capabilities: [] }, 'stable-chat');
+			const chatBlocks = await kernel.ctx.agent.promptBlocks(chat);
+			systems.push(promptText(chatBlocks.filter((block) => block.placement !== 'runtime')));
+			const chatTools = chatBlocks.find((block) => block.id === COMONAD_BLOCK.tools);
+			assert.ok(chatTools);
+			assert.match(chatTools.text, /The request declares this session's tools/);
+			assert.ok(working);
+			for (const trigger of ['quiet', 'impersonate'] as const) {
+				const blocks = await kernel.ctx.agent.promptBlocks(working, [], trigger);
+				systems.push(promptText(blocks.filter((block) => block.placement !== 'runtime')));
+			}
+			assert.strictEqual(new Set(systems).size, 1, 'Chat, quiet and impersonation share the same non-runtime system prompt');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('sessions create, persist and fork through the service', async () => {
 		const kernel = await createTestKernel();
 		try {
@@ -3429,7 +3509,7 @@ suite('Cordis kernel', () => {
 		}
 	});
 
-	test('an impersonation is offered no tools, runs none, and is not a turn of the chat', async () => {
+	test('an impersonation keeps the stable tool declaration but runs none of it', async () => {
 		const kernel = await createTestKernel();
 		try {
 			let executed = 0;
@@ -3445,16 +3525,16 @@ suite('Cordis kernel', () => {
 					return 'body';
 				},
 			} as never);
-			const offered: number[] = [];
+			const offered: string[][] = [];
 			const replies: { content: string; toolCalls?: { id: string; name: string; arguments: string }[] }[] = [
 				{ content: 'hi.' },
-				// The model asks for the tool anyway: the impersonation is not offered it, so the call is dropped.
+				// The model asks for the tool anyway: the impersonation declares it but may not execute it.
 				{ content: '', toolCalls: [{ id: 'c1', name: 'read_file', arguments: '{"path":"a.txt"}' }] },
 			];
 			useFakeModel(kernel, {
 				name: 'test',
 				async chat(request: FakeModelCall) {
-					offered.push(request.tools.length);
+					offered.push(request.tools.map((tool) => tool.name));
 					const reply = replies.shift() ?? { content: 'x' };
 					return { message: { role: 'assistant' as const, content: reply.content, toolCalls: reply.toolCalls }, toolCalls: reply.toolCalls ?? [], usage: { input: 1, output: 1 } };
 				},
@@ -3465,8 +3545,9 @@ suite('Cordis kernel', () => {
 			const turns = kernel.ctx.sessions.require('impersonate').turnIndex;
 
 			const result = await kernel.ctx.agent.runTurn({ text: '', trigger: 'impersonate', sessionId: 'impersonate', policy });
-			assert.ok(offered[0]! > 0, 'a normal turn is still offered its tools');
-			assert.strictEqual(offered[1], 0, 'an impersonation is offered no tools');
+			const declared = kernel.ctx.tools.declared().map((tool) => tool.name);
+			assert.ok(offered[0]!.length > 0, 'a normal turn is offered its tools');
+			assert.deepStrictEqual(offered[1], declared, 'an impersonation carries the same complete declaration');
 			assert.strictEqual(executed, 0, 'and a tool call it makes anyway is not run');
 			assert.strictEqual(result.text, '', 'the turn ends on what it wrote, which is nothing here');
 			assert.strictEqual(kernel.ctx.sessions.require('impersonate').turnIndex, turns, 'and it is not counted as a turn of the chat');
@@ -3475,7 +3556,7 @@ suite('Cordis kernel', () => {
 		}
 	});
 
-	test('a quiet turn is offered its read-only tools and leaves the chat as it was', async () => {
+	test('a quiet turn carries the full declaration but executes only read-only tools', async () => {
 		const kernel = await createTestKernel();
 		try {
 			let reads = 0;
@@ -3507,8 +3588,7 @@ suite('Cordis kernel', () => {
 			const offered: string[][] = [];
 			const replies: { content: string; toolCalls?: { id: string; name: string; arguments: string }[] }[] = [
 				{ content: 'hi.' },
-				// A quiet turn is offered the read-only tools and nothing that writes, so the call it
-				// makes is run — and the read is the only thing it can do.
+				// A quiet turn carries the complete declaration but only the read-only call may run.
 				{ content: '', toolCalls: [{ id: 'q1', name: 'read_file', arguments: '{"path":"a.txt"}' }] },
 				{ content: 'private answer' },
 			];
@@ -3529,19 +3609,28 @@ suite('Cordis kernel', () => {
 
 			const result = await kernel.ctx.agent.runTurn({ text: 'answer this privately', trigger: 'quiet', sessionId: 'quiet', policy });
 			assert.ok(offered[0]!.length > 0, 'a normal turn is still offered its tools');
-			assert.ok(offered[1]!.includes('read_file'), 'a quiet turn is offered the read-only tools');
-			assert.ok(!offered[1]!.includes('write_file'), 'and never one that writes');
+			assert.ok(offered[1]!.includes('read_file'), 'a quiet turn carries the complete declaration');
+			assert.ok(offered[1]!.includes('write_file'), 'including tools it may not execute');
 			assert.strictEqual(reads, 1, 'the read-only call it made is run');
 			assert.strictEqual(writes, 0, 'and no write tool is ever run');
 			assert.strictEqual(result.text, 'private answer', 'the turn ends on what it wrote');
 			assert.deepStrictEqual(kernel.ctx.sessions.require('quiet').transcript, transcript, 'the transcript is left exactly as it was');
 			assert.strictEqual(kernel.ctx.sessions.require('quiet').turnIndex, turns, 'and it is not counted as a turn of the chat');
+
+			replies.push(
+				{ content: '', toolCalls: [{ id: 'q2', name: 'write_file', arguments: '{"path":"a.txt","content":"x"}' }] },
+				{ content: 'no write' },
+			);
+			const blocked = await kernel.ctx.agent.runTurn({ text: 'do not write', trigger: 'quiet', sessionId: 'quiet', policy });
+			assert.strictEqual(writes, 0, 'a quiet write tool is refused');
+			assert.strictEqual(blocked.text, 'no write');
+			assert.deepStrictEqual(kernel.ctx.sessions.require('quiet').transcript, transcript, 'the quiet transcript stays untouched');
 		} finally {
 			await kernel.dispose();
 		}
 	});
 
-	test('a quiet turn rejects a tool it was not offered', async () => {
+	test('a quiet turn rejects a tool outside its turn authorization', async () => {
 		const kernel = await createTestKernel();
 		try {
 			let writes = 0;
@@ -3577,15 +3666,15 @@ suite('Cordis kernel', () => {
 			const transcript = kernel.ctx.sessions.require('quiet').transcript;
 
 			const result = await kernel.ctx.agent.runTurn({ text: 'change a line', trigger: 'quiet', sessionId: 'quiet', policy });
-			assert.strictEqual(writes, 0, 'a tool the turn was not offered is never run');
+			assert.strictEqual(writes, 0, 'a tool outside the turn authorization is never run');
 			assert.strictEqual(result.text, 'no write here', 'the turn still ends on the reply it wrote');
 			assert.deepStrictEqual(kernel.ctx.sessions.require('quiet').transcript, transcript, 'and nothing is written down');
 			const refused = (seen[1] ?? [])
 				.filter((message) => message.role === 'tool')
 				.map((message) => message.content);
 			assert.ok(
-				refused.some((content) => /not offered/.test(content)),
-				'the model is told the tool was not offered to this turn',
+				refused.some((content) => /not allowed in this turn/.test(content)),
+				'the model is told the tool is not allowed in this turn',
 			);
 		} finally {
 			await kernel.dispose();
@@ -6408,20 +6497,39 @@ suite('Cordis kernel', () => {
 		assert.ok(!css.includes('#tasks'), 'the footer task bar style is gone');
 	});
 
-	test('chat only runs a turn without offering the model any tool', async () => {
+	test('chat carries the stable declaration but executes no tool', async () => {
 		const kernel = await createTestKernel({ config: { mode: 'chat' } });
 		try {
+			let executed = 0;
+			kernel.ctx.tools.register({
+				name: 'probe_chat_tool',
+				description: 'A tool Chat may see but not run.',
+				capability: 'rw',
+				needsNetwork: false,
+				needsWorkspace: false,
+				parameters: objectSchema({}),
+				execute: async () => {
+					executed += 1;
+					return 'ran';
+				},
+			});
 			let offered: string[] = [];
+			const replies: { content: string; toolCalls?: ToolCall[] }[] = [
+				{ content: '', toolCalls: [{ id: 'chat-1', name: 'probe_chat_tool', arguments: '{}' }] },
+				{ content: 'hello' },
+			];
 			useFakeModel(kernel, {
 				name: 'test',
 				async chat(request) {
 					offered = request.tools.map((tool) => tool.name);
-					return { message: { role: 'assistant', content: 'hello' }, toolCalls: [], usage: { input: 1, output: 1 } };
+					const reply = replies.shift() ?? { content: 'x' };
+					return { message: { role: 'assistant', content: reply.content, toolCalls: reply.toolCalls }, toolCalls: reply.toolCalls ?? [], usage: { input: 1, output: 1 } };
 				},
 			});
 			const result = await kernel.ctx.agent.runTurn({ text: 'hi' });
 			assert.strictEqual(result.text, 'hello');
-			assert.deepStrictEqual(offered, []);
+			assert.deepStrictEqual(offered, kernel.ctx.tools.declared().map((tool) => tool.name), 'Chat carries the full declaration');
+			assert.strictEqual(executed, 0, 'but its gate rejects every tool');
 		} finally {
 			await kernel.dispose();
 		}

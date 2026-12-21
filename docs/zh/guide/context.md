@@ -1,9 +1,10 @@
 # 上下文
 
-一次请求携带的不只是对话：还有系统提示与本轮可用工具的定义。它们都从模型的窗口里扣，所以 128K
-模型并不等于 128K 聊天。system prompt 在轮次之间保持稳定；每轮状态（mode、todos、task board
-和本轮 picks）作为一条 model-only runtime 消息排在用户 prompt 之前，因此它变化时不会让已缓存的
-前缀失效。
+一次请求携带的不只是对话：还有系统提示与会话可用工具的声明。它们都从模型的窗口里扣，所以 128K
+模型并不等于 128K 聊天。system prompt 与工具声明在 Work mode 切换之间保持稳定；当前 mode、策略、
+todos、task board 和本轮 picks 作为一条 model-only runtime 消息排在用户 prompt 之前，因此它们变化时
+不会让已缓存的前缀失效。Chat 和静默生成也携带同一套工具声明；它们的限制在执行层完成，而不是靠
+缩小工具头。工具开关、MCP 工具列表、workspace 以及其它 tool-header 变化仍然是显式的 cache epoch。
 
 ## 窗口
 
@@ -32,7 +33,7 @@ Context usage 卡片的底部显示会话用量，例如
 悬停显示 `Show context usage · 12% · 119K / 1M` 这样的提示；点击在输入框上方打开 **Context usage**
 卡片。
 
-卡片的分类沿用 Prompts 页的块名——Identity、Tools、Instructions、Memory、Skills、Orchestration——
+卡片的分类沿用 Prompts 页的块名——Identity、Tools、Work modes、Instructions、Memory、Skills、Orchestration——
 再加上 Runtime（历史中携带的每轮运行时快照）、Tool definitions、MCP tools 与 Conversation。总数是
 provider 对上一次请求的精确计数；各行按本地估算的比例分摊，因此合计恰好等于总数。占比不做截断：
 `117%` 表示上一次请求超出了配置的窗口，应修正 provider 的 `contextWindow`，而不是把 100% 当成硬上限。

@@ -271,6 +271,8 @@ export interface ToolContext {
 	authorization?: ToolAuthorization;
 	workspace: string;
 	policy: SessionPolicy;
+	/** The tools this turn may execute; absent means the session policy decides. */
+	allowed?: ReadonlySet<string>;
 	signal: AbortSignal;
 	/** Streams a progress note to the UI. */
 	log(text: string): void;

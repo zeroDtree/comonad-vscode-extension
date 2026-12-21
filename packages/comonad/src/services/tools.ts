@@ -117,6 +117,17 @@ export class Tools extends Service {
 	}
 
 	/**
+	 * The model-facing declaration view: every enabled tool in the user's order. Policy-independent:
+	 * the work mode, network, workspace and sandbox are checked by the gate and by `invoke()`, not
+	 * here. Keeping this list stable is what lets a mode switch reuse the provider's prompt cache.
+	 */
+	declared(): ToolSpec[] {
+		return this.layout()
+			.filter((entry) => entry.enabled)
+			.map((entry) => entry.tool);
+	}
+
+	/**
 	 * Every registered tool in the user's order, with its switch from the Prompts tab. A tool the
 	 * saved layout does not mention yet follows the configured ones, switched on, alphabetically.
 	 */
@@ -184,6 +195,11 @@ export class Tools extends Service {
 		if (!this.isEnabled(call.name)) {
 			const reason = `tool ${call.name} is switched off in Prompts`;
 			refuseTrace('capability', reason, 'tool-switch');
+			return { content: `Error: ${reason}`, isError: true };
+		}
+		if (ctx.allowed && !ctx.allowed.has(tool.name)) {
+			const reason = `tool ${call.name} is not allowed in this turn`;
+			refuseTrace('capability', reason, 'turn');
 			return { content: `Error: ${reason}`, isError: true };
 		}
 		if (!capabilityAllowed(tool.capability, ctx.policy)) {

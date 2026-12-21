@@ -1847,15 +1847,19 @@ suite('Orchestrator task loop', () => {
 			const blocks = await kernel.ctx.agent.promptBlocks(session);
 			const orchestrator = blocks.find((block) => block.id === COMONAD_BLOCK.orchestrator);
 			assert.ok(orchestrator, 'the Orchestration block is still present');
-			assert.match(orchestrator.text, /This is Plan mode: the session is read-only/);
-			assert.match(orchestrator.text, /delegate only read-only research nodes/);
-			assert.match(orchestrator.text, /After write_plan or edit_plan, stop and summarize/);
-			assert.ok(!orchestrator.text.includes('Independent tasks, including independent write tasks'));
+			assert.ok(orchestrator.text.includes('You are the Orchestrator'), 'the stable protocol is present');
+
+			const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
+			assert.ok(runtime);
+			assert.match(runtime.text, /This is Plan mode: the session is read-only/);
+			assert.match(runtime.text, /delegate only read-only research nodes/);
+			assert.match(runtime.text, /After write_plan or edit_plan, stop and summarize/);
+			assert.ok(!runtime.text.includes('Independent tasks, including independent write tasks'));
 
 			const tools = blocks.find((block) => block.id === COMONAD_BLOCK.tools);
 			assert.ok(tools);
-			assert.match(tools.text, /then stop and summarize/);
-			assert.match(tools.text, /Do not implement or delegate write work/);
+			assert.match(tools.text, /The request declares this session's tools/);
+			assert.ok(!tools.text.includes('then stop and summarize'), 'plan delivery guidance lives in the runtime block');
 		} finally {
 			await kernel.dispose();
 		}
@@ -1869,8 +1873,10 @@ suite('Orchestrator task loop', () => {
 			const blocks = await kernel.ctx.agent.promptBlocks(session);
 			const orchestrator = blocks.find((block) => block.id === COMONAD_BLOCK.orchestrator);
 			assert.ok(orchestrator);
-			assert.match(orchestrator.text, /This session is read-only: delegate only read-only tasks/);
-			assert.ok(!orchestrator.text.includes('This is Plan mode'));
+			const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
+			assert.ok(runtime);
+			assert.match(runtime.text, /This session is read-only: delegate only read-only tasks/);
+			assert.ok(!runtime.text.includes('This is Plan mode'));
 		} finally {
 			await kernel.dispose();
 		}
@@ -1886,10 +1892,10 @@ suite('Orchestrator task loop', () => {
 			assert.ok(!names.includes('write_plan'), 'a write-refusing sandbox hides the plan creator');
 			assert.ok(!names.includes('edit_plan'), 'a write-refusing sandbox hides the plan editor');
 			const blocks = await kernel.ctx.agent.promptBlocks(session);
-			const orchestrator = blocks.find((block) => block.id === COMONAD_BLOCK.orchestrator);
-			assert.ok(orchestrator);
-			assert.match(orchestrator.text, /put the implementation plan in your final summary/);
-			assert.ok(!orchestrator.text.includes('Record the implementation plan yourself'));
+			const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
+			assert.ok(runtime);
+			assert.match(runtime.text, /put the implementation plan in your final summary/);
+			assert.ok(!runtime.text.includes('Record the implementation plan yourself'));
 		} finally {
 			await kernel.dispose();
 		}

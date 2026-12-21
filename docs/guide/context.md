@@ -1,10 +1,13 @@
 # Context
 
-A request carries more than the conversation: a system prompt and the definitions of every tool the
-turn may run. All of it is paid out of the model's window, which is why a 128K model does not hold
-128K of chat. The system prompt stays stable across turns; per-turn state (mode, todos, task board
-and picked context) travels as a model-only runtime message before the user prompt, so changing it
-does not invalidate the cached prefix.
+A request carries more than the conversation: a system prompt and the declarations of every tool the
+session offers. All of it is paid out of the model's window, which is why a 128K model does not hold
+128K of chat. The system prompt and the tool declarations stay stable across Work mode changes; the
+current mode, its policy, todos, task board and picked context travel as a model-only runtime message
+before the user prompt, so changing them does not invalidate the cached prefix. Chat and the silent
+generations carry the same declarations too; their restriction is enforced at execution, not by
+shrinking the tool header. Tool switches, an MCP tool list change, a workspace change and other
+tool-header changes remain explicit cache epochs.
 
 ## The window
 
@@ -35,7 +38,7 @@ The ring at the bottom-right of the input box, left of **Generate**, is the cont
 fills with the share of the window the last request used. Hovering it shows a tip such as
 `Show context usage · 12% · 119K / 1M`; clicking it opens the **Context usage** card above the composer.
 
-The card's rows use the Prompts tab's block names — Identity, Tools, Instructions, Memory, Skills,
+The card's rows use the Prompts tab's block names — Identity, Tools, Work modes, Instructions, Memory, Skills,
 Orchestration — plus Runtime (the per-turn state snapshots the history carries), Tool definitions, MCP
 tools and Conversation. The total is the provider's count for the last request; the rows split it by
 the local estimate, so they always add up to it. The share is not clamped: `117%` means the last request

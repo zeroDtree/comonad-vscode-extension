@@ -2,7 +2,7 @@
 import * as assert from 'node:assert';
 import { cacheFingerprint, firstCacheChange } from '../lib/cache';
 import type { PromptBlock } from '../lib/blocks';
-import type { Message } from '../lib/types';
+import { objectSchema, type Message } from '../lib/types';
 
 function input() {
 	const messages: Message[] = [
@@ -13,7 +13,7 @@ function input() {
 		{ id: 'comonad', name: 'Identity', text: 'I' },
 		{ id: 'comonad-runtime', name: 'Runtime', text: 'R', placement: 'runtime' },
 	];
-	return { system: 'S', tools: [{ name: 't', description: 'd' }], blocks, messages };
+	return { system: 'S', tools: [{ name: 't', description: 'd', parameters: objectSchema({}) }], blocks, messages };
 }
 
 suite('Cache fingerprints', () => {
@@ -35,7 +35,7 @@ suite('Cache fingerprints', () => {
 		assert.strictEqual(firstCacheChange(base, cacheFingerprint(next)), 'system block comonad changed');
 
 		const tools = input();
-		tools.tools = [{ name: 't', description: 'd2' }];
+		tools.tools = [{ name: 't', description: 'd2', parameters: objectSchema({}) }];
 		assert.strictEqual(firstCacheChange(base, cacheFingerprint(tools)), 'tool definitions changed');
 
 		const message = input();
@@ -61,5 +61,24 @@ suite('Cache fingerprints', () => {
 		const longer = input();
 		longer.messages = [...longer.messages, { role: 'assistant', content: 'ok' }];
 		assert.strictEqual(firstCacheChange(cacheFingerprint(base), cacheFingerprint(longer)), 'prefix unchanged (+new messages)');
+	});
+
+	test('policy metadata does not change the wire tool fingerprint', () => {
+		const base = input();
+		const metadata = input();
+		const tool = {
+			name: 't',
+			description: 'd',
+			parameters: objectSchema({}),
+			capability: 'rw',
+			needsNetwork: true,
+			needsWorkspace: true,
+		};
+		metadata.tools = [tool];
+		assert.strictEqual(
+			firstCacheChange(cacheFingerprint(base), cacheFingerprint(metadata)),
+			'prefix unchanged (provider/route/TTL miss)',
+			'only name, description and parameters reach the provider',
+		);
 	});
 });
