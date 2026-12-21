@@ -11411,6 +11411,15 @@ suite('Explicit references', () => {
 		assert.strictEqual(format(undefined, morning), '', 'an absent timestamp stays empty');
 	});
 
+	test('the context bar leaves unused space neutral', () => {
+		const root = join(__dirname, '..', '..');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const bar = css.slice(css.indexOf('.context-bar {'), css.indexOf('.context-bar-segment {'));
+		assert.ok(bar.includes('color-mix('), 'the unused track is a neutral tint');
+		assert.ok(!bar.includes('--vscode-progressBar-background'), 'the track is not the progress bar colour');
+		assert.ok(css.includes('.row-modes'), 'Work modes has its own swatch colour');
+	});
+
 	test('the submit path expands $ mentions and the removed command is gone from the code', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');

@@ -3873,7 +3873,10 @@ footer {
 	margin-top: 7px;
 	overflow: hidden;
 	border-radius: 3px;
-	background: var(--vscode-progressBar-background, rgba(128, 128, 128, 0.25));
+	/* Unused space stays nearly colourless: a faint theme-foreground tint, never the blue progress colour. */
+	background: rgba(128, 128, 128, 0.16);
+	background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 12%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-foreground, #cccccc) 7%, transparent);
 }
 
 .context-bar-segment {
@@ -3944,6 +3947,11 @@ footer {
 
 .row-tools {
 	background: var(--vscode-charts-green, #89d185);
+}
+
+/* Work modes: a teal blend, distinct from Identity's blue and Tools' green. */
+.row-modes {
+	background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 55%, var(--vscode-charts-green, #89d185));
 }
 
 .row-instructions {
