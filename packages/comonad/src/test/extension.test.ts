@@ -11372,6 +11372,45 @@ suite('Explicit references', () => {
 		assert.ok(js.includes("skill: '$'"), 'and its icon');
 	});
 
+	test('each message shows a local timestamp', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'resources', 'chat.js'), 'utf8');
+		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
+		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
+		assert.ok(js.includes('function messageTime(') && js.includes('function messageTimeEl('), 'the guest formats message stamps');
+		const turn = js.slice(js.indexOf('function turnEl('), js.indexOf('/** Closes an open prompt editor'));
+		assert.ok(turn.includes("messageTimeEl(turn.startedAt, 'Sent at')"), 'a prompt carries its send time');
+		assert.match(turn, /row\.prepend\(sent\)/, 'the stamp sits beside the prompt actions');
+		const foot = js.slice(js.indexOf('function renderFoot('), js.indexOf('/** The reply column'));
+		assert.ok(foot.includes("messageTimeEl(turn.endedAt || turn.startedAt, 'Replied at')"), 'a reply carries its completion time');
+		const subagent = js.slice(js.indexOf('function renderSubagentTurns('), js.indexOf('function attachSubagentLink('));
+		assert.ok(subagent.includes("messageTimeEl(turn.endedAt || turn.startedAt, 'Replied at')"), 'a subagent turn carries its reply time');
+		const notice = js.slice(js.indexOf('function noticeEl('), js.indexOf('function currentView('));
+		assert.ok(notice.includes("messageTimeEl(turn.startedAt, 'Received at')"), 'a runtime notice carries its arrival time');
+		assert.ok(css.includes('.msg-time') && css.includes('.msg.user .msg-actions .msg-time'), 'the stamp has its own muted style');
+		assert.ok(panel.includes('startedAt: turn.startedAt') && panel.includes('endedAt: turn.endedAt'), 'the history payload still carries both ends');
+		// The formatter is pure: cut it out of the guest and drive it with a fixed now.
+		const at = js.indexOf('function messageTime(');
+		const open = js.indexOf('{', js.indexOf(')', at));
+		let depth = 0;
+		let end = open;
+		for (; end < js.length; end++) {
+			if (js[end] === '{') {
+				depth += 1;
+			} else if (js[end] === '}' && --depth === 0) {
+				end += 1;
+				break;
+			}
+		}
+		const format = new Function(`${js.slice(at, end)}\nreturn messageTime;`)() as (value?: number, now?: number) => string;
+		const morning = new Date(2026, 5, 15, 9, 5).getTime();
+		assert.strictEqual(format(morning, new Date(2026, 5, 15, 18, 0).getTime()), '09:05', 'today is clock time');
+		assert.strictEqual(format(morning, new Date(2026, 5, 16, 18, 0).getTime()), '06-15 09:05', 'an earlier day this year adds its date');
+		assert.strictEqual(format(morning, new Date(2027, 0, 1, 18, 0).getTime()), '2026-06-15 09:05', 'another year adds the year');
+		assert.strictEqual(format(0, morning), '', 'a missing timestamp stays empty');
+		assert.strictEqual(format(undefined, morning), '', 'an absent timestamp stays empty');
+	});
+
 	test('the submit path expands $ mentions and the removed command is gone from the code', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');

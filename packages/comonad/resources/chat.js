@@ -1451,6 +1451,10 @@
 		root.appendChild(card);
 		// Copy alone: a notice is not a prompt the reader can edit or re-run.
 		const row = actionRow([{ key: 'copy', icon: 'copy', tip: 'Copy the update', run: (button) => copyAction(button, turn.prompt) }]);
+		const received = messageTimeEl(turn.startedAt, 'Received at');
+		if (received) {
+			row.prepend(received);
+		}
 		root.appendChild(row);
 		turn._notice = card;
 		turn._noticeHead = head;
@@ -1634,6 +1638,41 @@
 		const minutes = Math.floor(value / 60_000);
 		const seconds = Math.round((value % 60_000) / 1_000);
 		return minutes + 'm ' + seconds + 's';
+	}
+
+	/**
+	 * A message's short wall-clock stamp: `HH:mm` today, `MM-DD HH:mm` earlier this year, and
+	 * `YYYY-MM-DD HH:mm` across a year boundary. `now` is an argument so the formatter is testable.
+	 */
+	function messageTime(at, now = Date.now()) {
+		const value = Number(at);
+		if (!Number.isFinite(value) || value <= 0) {
+			return '';
+		}
+		const date = new Date(value);
+		const current = new Date(Number(now));
+		const pad = (part) => String(part).padStart(2, '0');
+		const clock = pad(date.getHours()) + ':' + pad(date.getMinutes());
+		if (date.toDateString() === current.toDateString()) {
+			return clock;
+		}
+		const day = pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+		return (date.getFullYear() === current.getFullYear() ? day : date.getFullYear() + '-' + day) + ' ' + clock;
+	}
+
+	/** The `<time>` element under a message; `null` when the transcript carries no timestamp. */
+	function messageTimeEl(at, tipPrefix) {
+		const text = messageTime(at);
+		if (!text) {
+			return null;
+		}
+		const value = Number(at);
+		const stamp = document.createElement('time');
+		stamp.className = 'msg-time';
+		stamp.dateTime = new Date(value).toISOString();
+		stamp.textContent = text;
+		stamp.dataset.tip = (tipPrefix ? tipPrefix + ' ' : '') + new Date(value).toLocaleString();
+		return stamp;
 	}
 
 	/* ------------------------------------------------------------------ tool cards */
@@ -3437,6 +3476,13 @@
 				.join(' · ');
 		}
 		foot.appendChild(meta);
+		// The reply's completion time; a running turn has no endedAt yet and keeps only Working…
+		if (!busy) {
+			const replied = messageTimeEl(turn.endedAt || turn.startedAt, 'Replied at');
+			if (replied) {
+				foot.appendChild(replied);
+			}
+		}
 		// More than one variant of the reply: upstream's `‹ n/m ›`, on the turn the variants belong to.
 		if (Array.isArray(turn.swipes) && turn.swipes.length > 1) {
 			const shown = Math.min(Math.max(turn.swipeId || 0, 0), turn.swipes.length - 1);
@@ -3539,8 +3585,10 @@
 			turn._bubble.appendChild(promptThumbs);
 		}
 		renderPromptAttachments(turn);
+		const actions = [];
+		const long = !turn.command && promptIsLong(turn);
 		if (!turn.command) {
-			const actions = [{ key: 'copy', icon: 'copy', tip: 'Copy message', run: (button) => copyAction(button, turn.prompt) }];
+			actions.push({ key: 'copy', icon: 'copy', tip: 'Copy message', run: (button) => copyAction(button, turn.prompt) });
 			if (!readOnly && turnHasPrompt(turn)) {
 				actions.push({ key: 'edit', icon: 'pencil', tip: 'Edit this prompt and run it again', run: () => beginEdit(turn) });
 				actions.push({
@@ -3550,11 +3598,16 @@
 					run: () => startDeleteMode(turn),
 				});
 			}
-			const long = promptIsLong(turn);
 			if (long) {
 				actions.push({ key: 'expand', label: 'Show more', tip: 'Show the full prompt', run: (button) => togglePrompt(turn, button) });
 			}
-			const row = actionRow(actions);
+		}
+		const row = actionRow(actions);
+		const sent = messageTimeEl(turn.startedAt, 'Sent at');
+		if (sent) {
+			row.prepend(sent);
+		}
+		if (row.children.length) {
 			prompt.appendChild(row);
 			if (long) {
 				applyPromptState(turn, row.querySelector('.act[data-act="expand"]'));
@@ -4352,6 +4405,12 @@
 				? [seconds >= 1 ? 'Worked for ' + seconds + 's' : 'Worked', tools ? tools + (tools === 1 ? ' tool' : ' tools') : ''].filter(Boolean).join(' · ')
 				: 'Working…';
 			foot.appendChild(meta);
+			if (message.done) {
+				const replied = messageTimeEl(turn.endedAt || turn.startedAt, 'Replied at');
+				if (replied) {
+					foot.appendChild(replied);
+				}
+			}
 		}
 		for (const node of root.querySelectorAll('.msg')) {
 			node.classList.add('no-anim');

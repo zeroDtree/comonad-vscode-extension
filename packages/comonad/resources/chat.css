@@ -2540,6 +2540,28 @@ details.thinking summary::before {
 	white-space: nowrap;
 }
 
+/* The wall-clock stamp under every message: aligned with the 20px footer line, tabular digits. */
+.msg-time {
+	font-size: 10.5px;
+	line-height: 20px;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.55;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	user-select: none;
+	cursor: default;
+}
+
+/* A prompt's action row is right-aligned: the stamp sits just left of the action icons. */
+.msg.user .msg-actions .msg-time {
+	margin-right: 4px;
+}
+
+/* The assistant footer keeps the stamp on the same baseline as Worked for … . */
+.foot .msg-time {
+	opacity: 0.5;
+}
+
 /* The reply's variants, as upstream shows them: ‹ n/m ›, and only where there is more than one. */
 .swipes {
 	display: inline-flex;

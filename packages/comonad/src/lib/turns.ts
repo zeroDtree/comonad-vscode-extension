@@ -58,7 +58,9 @@ export interface Turn {
 	references?: ReferenceRequest[];
 	/** Transcript length once this turn is complete: the only safe place to fork or truncate. */
 	at: number;
+	/** When the prompt message was recorded; the chat draws it as the user message's timestamp. */
 	startedAt?: number;
+	/** When the turn's last message was recorded; the chat draws it as the reply's timestamp. */
 	endedAt?: number;
 	/**
 	 * The reply's variants, when it has been swiped or regenerated: `steps` already holds the active
