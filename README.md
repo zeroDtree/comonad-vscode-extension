@@ -6,9 +6,6 @@
 
 ### A coding agent for VS Code. You choose the model. You decide what it can do.
 
-It runs a tool loop against the provider you configure.<br>
-No provider is configured out of the box.
-
 [![Marketplace version](https://img.shields.io/visual-studio-marketplace/v/zeroDtree.comonad?label=marketplace)](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad)
 [![CI](https://github.com/zeroDtree/comonad-vscode-extension/actions/workflows/ci.yml/badge.svg)](https://github.com/zeroDtree/comonad-vscode-extension/actions/workflows/ci.yml)
 [![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.137-007ACC)](https://code.visualstudio.com/)
