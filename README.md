@@ -5,23 +5,33 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-blog.zerodtree.com-4B32C3)](https://blog.zerodtree.com/comonad-vscode-extension/)
 
-**A local-first, auditable coding agent inside VS Code.** It runs a graph-orchestrated tool loop
-against the model you choose — DeepSeek by default, or any OpenAI-compatible endpoint — journals every
-file it writes, and asks before anything leaves the sandbox.
+**A local-first, auditable coding agent for VS Code — with precise control over what it can do.**
+
+Comonad runs against the model provider you configure: choose a preset from the table below, or a
+custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini. No provider is
+configured out of the box. Local-provider keys and model traffic stay on your computer, and a
+remote window can use them without a tunnel. **Work mode**, **Tool approval** and **Sandbox mode**
+decide exactly what the agent can do, and the kernel, tools, model adapters and UI are all Cordis
+plugins.
 
 ## Why Comonad
 
-- **Local-first.** Keys live in `SecretStorage`; sessions, checkpoints and logs stay on the machine
-  that runs the agent.
-- **Auditable by construction.** Typed graph events, a capability gate and an audit log; every tool
-  call carries a reconstructable decision trace (`/audit <call_id>`), and file writes are journaled
-  per file, so nothing is silently overwritten.
-- **Extensible as a plugin tree.** The kernel, tools, model adapters and UI are plugins on one
-  [Cordis](https://github.com/cordiverse/cordis) context. Turn a row off, configure it, or mount your
-  own.
-- **The agent loop is a graph.** The turn's own loop, the tools it calls and the routes between them
-  are a named Mermaid graph. Set `comonad.graph` to replace the shipped `agent` loop; plugins can
-  register nodes and routes beside it.
+- **Local-first.** Local-provider keys live in the **Comonad Local Model Host** extension's
+  `SecretStorage` on your computer, and model HTTP traffic leaves from your machine. A Remote SSH,
+  WSL or Dev Containers window uses those providers as `local/...`; keys never cross the remote
+  connection, and no tunnel is needed. Sessions, checkpoints and logs stay with the host that runs
+  the agent.
+- **Precise control.** **Work mode** sets which tool capabilities exist at all: Chat, Read, Edit,
+  Execute or Plan. **Tool approval** sets whether a call runs, asks or is refused. **Sandbox mode**
+  sets the read/write range every approved call runs under. Per-tool rules and a network switch
+  tighten them further; Ask, Auto, Read only and Unrestricted presets bundle common settings.
+- **Cordis plugins all the way down.** The kernel, tools, model adapters and UI are plugins on one
+  [Cordis](https://github.com/cordiverse/cordis) context, configured as rows in `cordis.yml`. Turn a
+  row off, configure it, or mount your own; everything a plugin registers — tools, commands, panels,
+  policy hooks — is disposed with its row.
+- **Auditable by construction.** Every tool call carries a reconstructable decision trace
+  (`/audit <call_id>`), and every file write is journaled per file, so nothing is silently
+  overwritten.
 
 ## Install
 
@@ -64,9 +74,9 @@ code --install-extension comonad-1.0.2.vsix
 
 Comonad ships with presets for the major API endpoints:
 
-| Preset | Default base URL | Key |
+| Preset | Base URL | Key |
 | --- | --- | --- |
-| **DeepSeek** (default) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+| DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
 | OpenAI | `https://api.openai.com/v1` | saved in the setup flow |
 | Anthropic | `https://api.anthropic.com` | saved in the setup flow |
 | Google Gemini | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
@@ -109,7 +119,7 @@ notify the remote side, which re-reads only the local catalog. The 60-second ref
 run; disable or uninstall it in **Settings → Plugins**, and the decision is remembered. PDF
 documents stays opt-in.
 
-`DEEPSEEK_API_KEY` alone is enough for the default remote provider.
+Add a provider in **Settings → Models**; a DeepSeek entry can read its key from `DEEPSEEK_API_KEY`.
 
 Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
 

@@ -1,8 +1,10 @@
 # Comonad Agent for VS Code
 
-A local-first, auditable coding agent inside VS Code. It runs a graph-orchestrated tool loop
-against the model you choose — DeepSeek by default, or any OpenAI-compatible endpoint — journals
-every file it writes, and asks before anything leaves the sandbox.
+**A local-first, auditable coding agent for VS Code — with precise control over what it can do.**
+It runs a tool loop against the model provider you configure — a preset such as
+OpenAI, Anthropic, Google Gemini or DeepSeek, or a custom endpoint on OpenAI Chat Completions,
+Anthropic Messages or Gemini. No provider is configured out of the box. It journals every file it
+writes, and asks before anything leaves the sandbox.
 
 ```mermaid
 flowchart LR
@@ -17,13 +19,22 @@ flowchart LR
 
 ## Why Comonad
 
-- **Local-first.** API keys live in VS Code `SecretStorage`; sessions, checkpoints and logs stay on
-  the machine (or the remote host) that runs the agent.
-- **Auditable by construction.** Every turn is a graph run with typed events, a capability gate and
-  an audit log. File writes are journaled per file, so nothing is silently overwritten.
-- **Extensible as a plugin tree.** The kernel, tools, model adapters and UI are plugins on one
-  [Cordis](https://github.com/cordiverse/cordis) context. Turn a row off, configure it, or mount
-  your own.
+- **Local-first.** Local-provider keys live in the **Comonad Local Model Host** extension's
+  `SecretStorage` on your computer, and model HTTP traffic leaves from your machine. A Remote SSH,
+  WSL or Dev Containers window uses those providers as `local/...`; keys never cross the remote
+  connection, and no tunnel is needed. Sessions, checkpoints and logs stay with the host that runs
+  the agent.
+- **Precise control.** **Work mode** sets which tool capabilities exist at all: Chat, Read, Edit,
+  Execute or Plan. **Tool approval** sets whether a call runs, asks or is refused. **Sandbox mode**
+  sets the read/write range every approved call runs under. Per-tool rules and a network switch
+  tighten them further; Ask, Auto, Read only and Unrestricted presets bundle common settings.
+- **Cordis plugins all the way down.** The kernel, tools, model adapters and UI are plugins on one
+  [Cordis](https://github.com/cordiverse/cordis) context, configured as rows in `cordis.yml`. Turn a
+  row off, configure it, or mount your own; everything a plugin registers — tools, commands, panels,
+  policy hooks — is disposed with its row.
+- **Auditable by construction.** Every tool call carries a reconstructable decision trace
+  (`/audit <call_id>`), and every file write is journaled per file, so nothing is silently
+  overwritten.
 
 ## Install
 
@@ -58,8 +69,9 @@ Then configure a model:
   **Comonad Local: Open Model Settings**; their keys and HTTP traffic stay local.
 
 The model menu groups `local/...` and `remote/...` refs. `auto` prefers a key-ready local provider.
-A provider's **Default model** is only its default, not a whitelist. `DEEPSEEK_API_KEY` is enough for
-the default remote DeepSeek profile. Open the chat with **Comonad: Open Chat**
+A provider's **Default model** is only its default, not a whitelist. There is no default provider;
+add one in **Settings → Models**. A DeepSeek entry can read its key from `DEEPSEEK_API_KEY`.
+Open the chat with **Comonad: Open Chat**
 (`Cmd+Alt+C` / `Ctrl+Alt+C`).
 
 ## First five minutes

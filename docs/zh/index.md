@@ -1,7 +1,9 @@
 # Comonad Agent for VS Code
 
-本地优先、可审计的 VS Code coding agent。它用你选择的模型 —— 默认 DeepSeek，或任意 OpenAI 兼容端点 ——
-运行图编排的工具循环，记录它写过的每个文件，并在任何内容离开沙箱前询问你。
+本地优先、可审计的 VS Code coding agent——精确控制它能做什么。它用你配置的模型 provider 运行
+工具循环——可选择预设（OpenAI、Anthropic、Google Gemini、DeepSeek 等），或使用基于 OpenAI Chat
+Completions、Anthropic Messages、Gemini 的自定义端点。默认不配置任何 provider。它记录写过的每个文件，
+并在任何内容离开沙箱前询问你。
 
 ```mermaid
 flowchart LR
@@ -16,10 +18,17 @@ flowchart LR
 
 ## 为什么是 Comonad
 
-- **本地优先。** API key 存在 VS Code `SecretStorage`；会话、检查点与日志留在运行 agent 的机器（或远程主机）上。
-- **天然可审计。** 每一轮都是一次带类型事件、能力门控和审计日志的图运行。文件写入按文件记录，不会被静默覆盖。
-- **可扩展。** 内核、工具、模型适配器和 UI 都是同一个 [Cordis](https://github.com/cordiverse/cordis)
-  上下文上的插件。关掉一行、单独配置，或挂载你自己的插件。
+- **本地优先。** 本地 provider 的密钥存在你电脑上 **Comonad Local Model Host** 扩展的
+  `SecretStorage` 中，模型 HTTP 流量也从你的机器发出。Remote SSH、WSL 或 Dev Containers 窗口会以
+  `local/...` 使用这些 provider；密钥不会穿过远程连接，也不需要隧道。会话、检查点与日志留在运行
+  agent 的主机上。
+- **精确控制。** **Work mode** 决定存在哪些工具能力：Chat、Read、Edit、Execute 或 Plan。
+  **Tool approval** 决定一次调用是执行、询问还是拒绝。**Sandbox mode** 决定每次获准调用运行时的
+  读写范围。逐工具规则和网络开关可以进一步收紧；Ask、Auto、Read only、Unrestricted 预设组合了常用设置。
+- **Cordis 插件贯穿到底。** 内核、工具、模型适配器与 UI 都是同一个
+  [Cordis](https://github.com/cordiverse/cordis) 上下文上的插件，以 `cordis.yml` 的行来配置。关掉
+  一行、单独配置，或挂载你自己的插件；一个插件注册的一切——工具、命令、面板、策略钩子——都会随该行一起释放。
+- **天然可审计。** 每次工具调用都带有可重建的决策轨迹（`/audit <call_id>`），每个文件写入都按文件记录，不会被静默覆盖。
 
 ## 安装
 
@@ -54,7 +63,8 @@ pnpm build
   **Comonad Local: Open Model Settings** 添加；key 和 HTTP 请求都留在本地。
 
 模型菜单按 `local/...` 和 `remote/...` 分组；`auto` 优先本地 key-ready provider。Provider 的
-**Default model** 只是默认模型，不是白名单。默认远程 DeepSeek 只需要 `DEEPSEEK_API_KEY`。
+**Default model** 只是默认模型，不是白名单。没有默认 provider；请在 **Settings → Models** 添加一个。
+DeepSeek 条目可以直接从 `DEEPSEEK_API_KEY` 读取密钥。
 用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
 
 ## 五分钟上手

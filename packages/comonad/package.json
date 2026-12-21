@@ -292,7 +292,7 @@
         "command": "comonad.selectMessages",
         "title": "Comonad: Select Messages to Delete",
         "category": "Comonad",
-        "icon": "$(checklist)"
+        "icon": "$(trash)"
       },
       {
         "command": "comonad.reloadMcp",

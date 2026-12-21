@@ -211,7 +211,7 @@ suite('Chat message deletion', () => {
 		};
 		const command = manifest.contributes.commands.find((entry) => entry.command === 'comonad.selectMessages');
 		assert.ok(command, 'the command is contributed');
-		assert.match(String(command.icon), /^\$\(checklist\)$/);
+		assert.match(String(command.icon), /^\$\(trash\)$/);
 		for (const menu of ['view/title', 'editor/title']) {
 			assert.ok(
 				manifest.contributes.menus[menu].some((entry) => entry.command === 'comonad.selectMessages' && String(entry.when).includes('comonad.chat')),
