@@ -66,7 +66,7 @@ pnpm -r check-types
 pnpm -r lint
 pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
 pnpm test                          # builds shared model packages, then all tests
-pnpm package                       # builds shared packages, then packages
+pnpm package                       # builds shared packages, then production-builds each package
 pnpm --filter comonad test:pair
 pnpm build                         # all packages
 ```

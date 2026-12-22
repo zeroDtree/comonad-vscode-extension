@@ -62,7 +62,7 @@
     "check-types": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/webview/tsconfig.json",
     "lint": "eslint src tests",
     "test": "npm run build && node --test \"tests/*.test.cjs\"",
-    "package": "npm run build && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix"
+    "package": "npm run check-types && npm run lint && npm run build"
   },
   "repository": {
     "type": "git",

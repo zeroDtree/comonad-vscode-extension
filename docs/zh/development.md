@@ -64,7 +64,7 @@ pnpm -r check-types
 pnpm -r lint
 pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
 pnpm test                          # 先构建共享模型包，再跑全部测试
-pnpm package                       # 先构建共享包，再打包
+pnpm package                       # 先构建共享包，再对各个 package 做生产构建
 pnpm --filter comonad test:pair
 pnpm build                         # 全部 package
 ```
