@@ -1,0 +1,104 @@
+name: Publish Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {}   # 手动跑：只测试 + 打包 + 上传 artifact，不发布
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Typecheck, lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: xvfb-run -a pnpm test
+
+  publish:
+    name: Package and publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # 创建 GitHub Release
+      id-token: write   # 换取 Marketplace 的 OIDC 凭证
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          for file in packages/comonad/package.json packages/comonad-local/package.json packaging/comonad-extension-pack/package.json; do
+            version="$(node -p "require('./$file').version")"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::$file is $version but $GITHUB_REF_NAME does not match"
+              exit 1
+            fi
+          done
+
+      - name: Check versioned install snippets
+        run: node scripts/sync-vsix-version.mjs --check
+
+      - name: Package VSIXs
+        run: |
+          (cd packages/comonad && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad.vsix)
+          (cd packages/comonad-local && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix)
+          (cd packaging/comonad-extension-pack && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix)
+
+      - name: Upload VSIX artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: comonad-vsixs
+          path: |
+            comonad.vsix
+            comonad-local.vsix
+            comonad-extension-pack.vsix
+          if-no-files-found: error
+
+      - name: Publish to Visual Studio Marketplace
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad.vsix
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad-local.vsix
+          pnpm dlx @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath comonad-extension-pack.vsix
+
+      - name: Attach VSIXs to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            comonad.vsix
+            comonad-local.vsix
+            comonad-extension-pack.vsix
+          generate_release_notes: true
+          fail_on_unmatched_files: true

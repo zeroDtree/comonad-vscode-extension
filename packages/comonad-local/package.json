@@ -1,0 +1,70 @@
+{
+  "name": "comonad-local",
+  "displayName": "Comonad Local Model Host",
+  "description": "Local credential and HTTP bridge for Comonad in remote windows.",
+  "version": "1.1.1",
+  "publisher": "zeroDtree",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "vscode": "^1.137.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "api": "none",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:comonad.local.rpc"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "comonad.local.showStatus",
+        "title": "Comonad Local: Show Status",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.local.openModelSettings",
+        "title": "Comonad Local: Open Model Settings",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.local.setModelKey",
+        "title": "Comonad Local: Set Model API Key",
+        "category": "Comonad"
+      },
+      {
+        "command": "comonad.local.forgetModelKey",
+        "title": "Comonad Local: Forget Model API Key",
+        "category": "Comonad"
+      }
+    ]
+  },
+  "dependencies": {
+    "@comonad/model": "workspace:*",
+    "@comonad/model-host": "workspace:*",
+    "@comonad/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.137.0",
+    "esbuild": "^0.28.1"
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "check-types": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/webview/tsconfig.json",
+    "lint": "eslint src tests",
+    "test": "npm run build && node --test \"tests/*.test.cjs\"",
+    "package": "npm run build && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-local.vsix"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zeroDtree/comonad-vscode-extension.git"
+  }
+}

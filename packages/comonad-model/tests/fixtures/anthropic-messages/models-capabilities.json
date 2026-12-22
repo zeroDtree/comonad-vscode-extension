@@ -1,0 +1,81 @@
+{
+	"name": "anthropic models list with capabilities",
+	"meta": {
+		"protocol": "anthropic-messages",
+		"vendor": "anthropic",
+		"status": 200,
+		"method": "GET",
+		"note": "Trimmed from the Models API reference: the endpoint publishes the window, the output cap, the effort rungs and the thinking shapes. One model accepts only `enabled`, one is retired and must not be offered."
+	},
+	"request": { "model": "claude-haiku-5-5", "messages": [] },
+	"body": {
+		"data": [
+			{
+				"id": "claude-haiku-5-5",
+				"type": "model",
+				"display_name": "Claude Haiku 5.5",
+				"max_input_tokens": 1000000,
+				"max_tokens": 128000,
+				"lifecycle": "active",
+				"capabilities": {
+					"effort": {
+						"supported": true,
+						"low": { "supported": true },
+						"medium": { "supported": true },
+						"high": { "supported": true },
+						"xhigh": { "supported": true },
+						"max": { "supported": true }
+					},
+					"thinking": {
+						"supported": true,
+						"types": {
+							"adaptive": { "supported": true },
+							"enabled": { "supported": true },
+							"disabled": { "supported": true },
+							"between_tools": { "supported": true }
+						}
+					}
+				}
+			},
+			{
+				"id": "claude-haiku-4-5",
+				"type": "model",
+				"display_name": "Claude Haiku 4.5",
+				"max_input_tokens": 200000,
+				"max_tokens": 32000,
+				"lifecycle": "active",
+				"capabilities": {
+					"effort": {
+						"supported": true,
+						"low": { "supported": true },
+						"medium": { "supported": true },
+						"high": { "supported": true },
+						"xhigh": null,
+						"max": { "supported": false }
+					},
+					"thinking": {
+						"supported": true,
+						"types": {
+							"adaptive": { "supported": false },
+							"enabled": { "supported": true },
+							"disabled": { "supported": true },
+							"between_tools": { "supported": false }
+						}
+					}
+				}
+			},
+			{
+				"id": "claude-2",
+				"type": "model",
+				"display_name": "Claude 2",
+				"max_input_tokens": 100000,
+				"max_tokens": 4096,
+				"lifecycle": "retired",
+				"capabilities": null
+			}
+		],
+		"has_more": false,
+		"first_id": "claude-haiku-5-5",
+		"last_id": "claude-2"
+	}
+}

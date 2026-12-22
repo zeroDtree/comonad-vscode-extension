@@ -1,0 +1,8 @@
+.vscode/**
+tests/**
+src/**
+node_modules/**
+**/*.map
+**/*.ts
+tsconfig.json
+esbuild.js

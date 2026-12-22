@@ -1,0 +1,2408 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Comonad settings webview — VS Code theme variables only, no external assets. */
+
+/* `hidden` is only a user-agent style, so any rule that sets `display` on the same element silently
+   beats it: the entry editor (`.wi-edit`), the drawers (`.wi-drawer-body`, `.wi-sources-body`) and
+   everything else the guests toggle with the attribute would stay visible. Chat does the same. */
+[hidden] {
+	display: none !important;
+}
+
+/* ------------------------------------------------------------------ the design tokens
+
+   Every page of this document is loaded into this one file, so the scale lives here and they all
+   inherit it: a button in one sub-tab is then the same button in the next. Sizes follow VS Code's own controls (26px high, 4px
+   radii, 11.5px labels); every colour is a theme variable with a neutral fallback, so the panel is
+   at home in a light theme and a dark one alike. */
+
+:root {
+	--st-radius: 6px;
+	--st-radius-sm: 4px;
+	--st-row: 30px;
+	--st-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
+	--st-border-soft: var(--vscode-panel-border, rgba(128, 128, 128, 0.16));
+	--st-surface: var(--vscode-input-background, rgba(128, 128, 128, 0.1));
+	--st-surface-2: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.07));
+	--st-hover: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.16));
+	--st-selected: var(--vscode-list-activeSelectionBackground, rgba(128, 128, 128, 0.26));
+	--st-accent: var(--vscode-focusBorder, #0078d4);
+	--st-accent-bg: var(--vscode-button-background, #0e639c);
+	--st-accent-fg: var(--vscode-button-foreground, #ffffff);
+	--st-muted: var(--vscode-descriptionForeground, rgba(204, 204, 204, 0.72));
+	--st-danger: var(--vscode-errorForeground, #f48771);
+	--st-warning: var(--vscode-editorWarning-foreground, #d7a45f);
+	--st-green: var(--vscode-charts-green, #89d185);
+	--msg-system: var(--vscode-charts-green, #89d185);
+	--msg-user: var(--vscode-charts-blue, #6cb6ff);
+	--msg-assistant: var(--vscode-charts-purple, #b180d7);
+	--msg-tool: var(--vscode-charts-orange, #d18616);
+	--st-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+	--st-text: 12.5px;
+	--st-label: 11.5px;
+	--st-small: 11px;
+}
+
+body {
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size, 13px);
+	color: var(--vscode-foreground);
+	background: var(--vscode-editor-background);
+	margin: 0;
+	/* VS Code's webview host injects a 20px horizontal body padding inside `@layer vscode-default`;
+	   an unlayered declaration here overrides it, so the two columns reach the panel edges. */
+	padding: 0;
+	line-height: 1.45;
+	/* Cursor's settings shape: a sidebar of pages beside one scrolling content column. */
+	display: flex;
+	height: 100vh;
+	overflow: hidden;
+}
+
+.grow {
+	flex: 1;
+	min-width: 0;
+}
+
+/* Every control in the document is one height, so a row of them lines up whatever it mixes. */
+button.secondary,
+button.primary,
+select.control,
+input.control {
+	height: var(--st-row);
+}
+
+/* ------------------------------------------------------------------ sidebar */
+
+#side {
+	flex: none;
+	/* Auto width: the longest tab label or the search field's own font-relative `size`, whichever
+	   is wider; min-width keeps the absolute floor and max-width caps the drag maximum. JS writes
+	   an inline width only after the user drags the sash. */
+	width: max-content;
+	min-width: 132px;
+	max-width: 380px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 14px 6px 12px;
+	overflow-y: auto;
+	box-sizing: border-box;
+}
+
+/* The drag handle between the sidebar and the page. Its width is also the visual divider. */
+#side-resizer {
+	flex: none;
+	width: 5px;
+	cursor: col-resize;
+	background: transparent;
+	border-left: 1px solid var(--st-border-soft);
+	margin-left: -1px;
+}
+
+#side-resizer:hover,
+#side-resizer:focus-visible,
+body.resizing #side-resizer {
+	background: var(--st-accent);
+	outline: none;
+}
+
+body.resizing {
+	cursor: col-resize;
+	user-select: none;
+}
+
+#search {
+	margin-bottom: 10px;
+	min-width: 0;
+}
+
+#search::-webkit-search-cancel-button {
+	opacity: 0.6;
+}
+
+#tabs {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	width: 100%;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+}
+
+.tab {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	margin: 0;
+	box-sizing: border-box;
+	background: transparent;
+	color: var(--st-muted);
+	border: 0;
+	border-radius: var(--st-radius-sm);
+	padding: 5px 10px;
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+	white-space: nowrap;
+	text-align: left;
+}
+
+.tab-icon {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+}
+
+.tab-icon svg {
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.25;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.tab-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* The sidebar at its narrowest: an icon rail. Labels, search and the status line leave; the
+   save/close buttons become their glyphs. */
+#side.compact {
+	width: 52px;
+	min-width: 0;
+	max-width: none;
+	padding: 10px 0 8px;
+}
+
+#side.compact #search,
+#side.compact .tab-label,
+#side.compact .btn-label {
+	display: none;
+}
+
+#side.compact .tab {
+	justify-content: center;
+	gap: 0;
+	width: 100%;
+	padding: 6px 0;
+	border-radius: 0 8px 8px 0;
+}
+
+#side.compact #side-foot .row {
+	flex-direction: column;
+}
+
+#side.compact #side-foot .row > button {
+	flex: none;
+	width: 100%;
+	padding: 4px 0;
+}
+
+.btn-icon {
+	display: none;
+}
+
+#side.compact .btn-icon {
+	display: inline;
+}
+
+.tab:hover {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+.tab.is-on {
+	background: var(--st-selected);
+	color: var(--vscode-foreground);
+	font-weight: 500;
+}
+
+.tab:disabled,
+.tab.is-scope-disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.tab:disabled:hover,
+.tab.is-scope-disabled:hover {
+	background: transparent;
+	color: var(--st-muted);
+}
+
+#side-foot {
+	margin-top: auto;
+	padding-top: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+#side-foot .row {
+	display: flex;
+	gap: 6px;
+}
+
+#side-foot .row > button {
+	flex: 1;
+}
+
+/* ------------------------------------------------------------------ content */
+
+#content {
+	flex: 1;
+	min-width: 0;
+	overflow-y: auto;
+	padding: 0 32px 48px;
+	box-sizing: border-box;
+}
+
+/* The top of the content column, common to every tab: where a save lands. It is the first row of
+   the panel, so the negative side margins only cancel `#content`'s horizontal padding. */
+.scope-bar {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 42px;
+	margin: 0 -32px 16px;
+	padding: 0 32px;
+	background: var(--vscode-editor-background, var(--vscode-sideBar-background));
+	border-bottom: 1px solid var(--st-border-soft);
+}
+
+.scope-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 30px;
+	width: 100%;
+	min-width: 0;
+	flex-wrap: nowrap;
+}
+
+.scope-title {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--st-muted);
+	white-space: nowrap;
+}
+
+.scope-tabs {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	height: 30px;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius);
+	overflow: hidden;
+	background: var(--st-surface-2);
+}
+
+.scope-tab {
+	height: var(--st-row);
+	padding: 0 10px;
+	border: 0;
+	border-right: 1px solid var(--st-border-soft);
+	background: transparent;
+	color: var(--st-muted);
+	font: inherit;
+	font-size: var(--st-text);
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	white-space: nowrap;
+}
+
+.scope-tab:last-child {
+	border-right: 0;
+}
+
+.scope-tab:hover:not(:disabled) {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+.scope-tab.is-on {
+	background: var(--vscode-charts-green, #3fb950);
+	color: var(--vscode-button-foreground, #fff);
+}
+
+.scope-tab:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.scope-tab:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+.scope-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 13px;
+	height: 13px;
+	flex: none;
+}
+
+.scope-icon svg {
+	width: 13px;
+	height: 13px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.25;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+#scope-path {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	margin-left: auto;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius-sm);
+	color: var(--st-muted);
+}
+
+#scope-path:hover:not(:disabled) {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+.scope-reset {
+	flex: none;
+	white-space: nowrap;
+}
+
+.scope-icon-button svg {
+	width: 14px;
+	height: 14px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.25;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.scope-status {
+	flex: 0 1 220px;
+	min-width: 0;
+	margin-left: 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+#save-status.error {
+	color: var(--st-danger);
+}
+
+/* The global search result view replaces the active pane while a query has text. */
+.search-results {
+	width: 100%;
+}
+
+.search-results .page-title {
+	margin-bottom: 12px;
+}
+
+.search-result-group {
+	margin-top: 16px;
+}
+
+.search-result {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	width: 100%;
+	padding: 8px 10px;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.search-result:hover,
+.search-result:focus-visible {
+	background: var(--st-hover);
+	outline: 1px solid var(--st-accent);
+	outline-offset: 0;
+}
+
+.search-result + .search-result {
+	margin-top: 4px;
+}
+
+.search-result-title {
+	font-size: var(--st-text);
+	font-weight: 600;
+}
+
+.search-result-meta {
+	margin-top: 2px;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+.search-result-hint {
+	max-width: 100%;
+	margin-top: 3px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+.search-empty {
+	margin-top: 14px;
+}
+
+.search-results .group-title {
+	margin-top: 18px;
+}
+
+.is-search-hit {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 3px;
+	background: var(--st-surface-2);
+	border-radius: var(--st-radius-sm);
+	transition: background 0.15s ease;
+}
+
+.table-scroll {
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.table-scroll > table {
+	min-width: 100%;
+}
+
+#provider-status {
+	min-width: 640px;
+}
+
+#mcp-status {
+	min-width: 460px;
+}
+
+#tools {
+	min-width: 420px;
+}
+
+#plugins {
+	min-width: 620px;
+}
+
+.page-title {
+	font-size: 24px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	margin: 0 0 18px;
+	width: 100%;
+}
+
+/* A Cursor settings card: one quiet surface, rows separated by hairlines. */
+.group {
+	width: 100%;
+	border: 1px solid var(--st-border-soft);
+	border-radius: 12px;
+	padding: 0 18px;
+	margin: 0 0 22px;
+	background: var(--vscode-editorWidget-background, var(--st-surface-2));
+}
+
+.group-title {
+	font-size: 12px;
+	font-weight: 600;
+	text-transform: none;
+	letter-spacing: 0;
+	color: var(--st-muted);
+	border: 0;
+	margin: 18px 0 8px;
+	padding: 0;
+}
+
+.group-title:first-child {
+	margin-top: 0;
+}
+
+.group-note {
+	width: 100%;
+	margin: 12px 0 14px;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+	line-height: 1.5;
+}
+
+.group-note code {
+	font-family: var(--st-mono);
+	font-size: 10.5px;
+	background: var(--st-surface-2);
+	border-radius: 3px;
+	padding: 0 3px;
+}
+
+/* One setting per row: bold title, its description, then the control — with a hairline between rows. */
+.group > .field {
+	padding: 14px 0;
+	border-bottom: 1px solid var(--st-border-soft);
+	gap: 4px;
+}
+
+.group > .field:last-of-type {
+	border-bottom: 0;
+}
+
+.group .field > label {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--vscode-foreground);
+}
+
+.group .field > .hint {
+	font-size: 12px;
+}
+
+.group select.control {
+	width: auto;
+	min-width: 150px;
+	max-width: 320px;
+}
+
+.group input.control {
+	width: 100%;
+	max-width: 480px;
+}
+
+/* The three model routes share the line with their save button: equal fields, never a stack. */
+#route-compaction,
+#route-softRoute,
+#route-hook {
+	flex: 1 1 140px;
+	min-width: 0;
+}
+
+.group input.control[type='number'] {
+	width: auto;
+	min-width: 96px;
+}
+
+.group textarea.control {
+	max-width: 100%;
+}
+
+.group .check {
+	/* The row's control: a switch, left-aligned under the description. */
+	padding: 2px 0 4px;
+}
+
+/* A switch, Cursor-style. */
+.group .check input[type='checkbox'] {
+	appearance: none;
+	-webkit-appearance: none;
+	width: 36px;
+	height: 20px;
+	border-radius: 10px;
+	border: 1px solid var(--st-border);
+	background: var(--st-surface-2);
+	position: relative;
+	cursor: pointer;
+	transition: background 0.12s ease, border-color 0.12s ease;
+	margin: 0;
+	flex: none;
+}
+
+.group .check input[type='checkbox']::after {
+	content: '';
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--st-muted);
+	transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.group .check input[type='checkbox']:checked {
+	background: var(--vscode-charts-green, #3fb950);
+	border-color: var(--vscode-charts-green, #3fb950);
+}
+
+.group .check input[type='checkbox']:checked::after {
+	transform: translateX(16px);
+	background: var(--st-accent-fg);
+}
+
+.group .check input[type='checkbox']:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 1px;
+}
+
+/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin dependency view and the assembled messages. */
+#inspect-tabs {
+	display: flex;
+	gap: 2px;
+	flex-wrap: wrap;
+	border-bottom: 1px solid var(--st-border);
+	margin-bottom: 10px;
+}
+
+.subtab {
+	background: transparent;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	padding: 5px 10px 6px;
+	margin-bottom: -1px;
+	font: inherit;
+	font-size: 12.5px;
+	white-space: nowrap;
+	color: var(--st-muted);
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.subtab:hover {
+	color: var(--vscode-foreground);
+	background: var(--st-hover);
+	border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
+}
+
+.subtab.is-on {
+	color: var(--vscode-foreground);
+	font-weight: 500;
+	border-bottom-color: var(--st-accent);
+}
+
+/* A button that reads as a link: the toolbar's quiet actions, and every row's own controls. */
+.link {
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--st-radius-sm);
+	color: var(--st-muted);
+	font: inherit;
+	font-size: 12.5px;
+	padding: 0 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.link:hover {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+.link:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.link.is-dirty {
+	color: var(--st-accent);
+	font-weight: 600;
+	opacity: 1;
+}
+
+/* ------------------------------------------------------------------ form */
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+	gap: 10px 14px;
+	align-items: start;
+}
+
+/* Four equal hard limits read better as one compact matrix than four full-width rows. */
+.budget-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 8px 14px;
+}
+
+.budget-grid .field {
+	padding: 4px 0;
+	border-bottom: 0;
+}
+
+/* Short fields and action rows use a Cursor row: copy left, control right and centered. */
+.field.field--row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	column-gap: 20px;
+	row-gap: 4px;
+	align-items: center;
+	padding: 14px 0;
+	border-bottom: 1px solid var(--st-border-soft);
+}
+.field.field--row > label:first-child {
+	grid-column: 1;
+	grid-row: 1;
+}
+.field.field--row > .hint {
+	grid-column: 1;
+	grid-row: 2;
+	margin: 0;
+}
+.field.field--row > .control,
+.field.field--row > .check,
+.field.field--row > .row,
+.field.field--row > button {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	justify-self: end;
+	align-self: center;
+	width: auto;
+	max-width: 100%;
+}
+.field.field--row > .row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	max-width: 280px;
+}
+.field.field--row > select.control {
+	/* Size to the widest short option, not a fixed control width. */
+	width: max-content;
+	min-width: 0;
+	max-width: 100%;
+}
+.field.field--row > input.control {
+	width: 260px;
+	max-width: 100%;
+}
+.field.field--row > input.control[type='number'] {
+	width: 128px;
+}
+.field--actions > .row {
+	justify-content: flex-end;
+}
+
+.field--stack > .row:last-child {
+	justify-content: flex-end;
+}
+@media (max-width: 700px) {
+	.field.field--row {
+		display: flex;
+	}
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.field--stack {
+	display: flex;
+	flex-direction: column;
+}
+
+.field.wide {
+	grid-column: 1 / -1;
+}
+
+.field > label {
+	font-size: var(--st-label);
+	color: var(--st-muted);
+}
+
+.control {
+	background: var(--st-surface);
+	color: var(--vscode-input-foreground, var(--vscode-foreground));
+	border: 1px solid var(--st-border);
+	border-radius: 7px;
+	padding: 0 8px;
+	font: inherit;
+	font-size: var(--st-text);
+	width: 100%;
+	box-sizing: border-box;
+}
+
+select.control {
+	padding-right: 4px;
+}
+
+.control::placeholder {
+	color: var(--st-muted);
+	opacity: 1;
+}
+
+textarea.control {
+	min-height: 96px;
+	height: auto;
+	padding: 6px 8px;
+	resize: vertical;
+	line-height: 1.5;
+}
+
+input.control:focus,
+select.control:focus,
+textarea.control:focus {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+	border-color: var(--st-accent);
+}
+
+.control:disabled {
+	opacity: 0.6;
+}
+
+input[type='checkbox'] {
+	accent-color: var(--st-accent-bg);
+	width: 13px;
+	height: 13px;
+	margin: 0;
+	flex: none;
+}
+
+input[type='number'] {
+	font-variant-numeric: tabular-nums;
+}
+
+input[type='range'] {
+	accent-color: var(--st-accent-bg);
+	height: 16px;
+}
+
+.hint {
+	margin: 0;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.hint.error {
+	color: var(--st-danger);
+}
+
+.hint code {
+	font-family: var(--st-mono);
+	font-size: 10.5px;
+	background: var(--st-surface-2);
+	border-radius: 3px;
+	padding: 0 3px;
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+}
+
+/* Purpose label beside a routing provider/model pair. */
+.route-label {
+	flex: 0 0 170px;
+	font-size: var(--st-label);
+	color: var(--st-muted);
+}
+
+.check {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: var(--st-text);
+	color: var(--st-muted);
+	cursor: pointer;
+}
+
+/* The form's own section headings: the same treatment in every pane, with the hairline that
+   separates one group of fields from the next. */
+h2 {
+	font-size: var(--st-label);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--st-muted);
+	margin: 0 0 8px;
+	padding-bottom: 5px;
+	border-bottom: 1px solid var(--st-border-soft);
+}
+
+/* ------------------------------------------------------------------ buttons */
+
+button.secondary,
+button.primary {
+	border: 1px solid transparent;
+	border-radius: var(--st-radius-sm);
+	padding: 0 12px;
+	font: inherit;
+	font-size: var(--st-text);
+	cursor: pointer;
+	white-space: nowrap;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+}
+
+button.secondary {
+	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.17));
+	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+}
+
+button.secondary:hover {
+	background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.28));
+}
+
+button.primary {
+	background: var(--st-accent-bg);
+	color: var(--st-accent-fg);
+}
+
+button.primary:hover {
+	background: var(--vscode-button-hoverBackground, var(--st-accent-bg));
+}
+
+/* The Save button says whether there is anything to save, so a change is never lost silently. */
+button.primary.is-dirty {
+	box-shadow: 0 0 0 2px var(--st-accent);
+}
+
+button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+button.secondary:focus-visible,
+button.primary:focus-visible,
+.link:focus-visible,
+.tab:focus-visible,
+.control:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 1px;
+}
+
+/* A square button that holds one glyph: the row controls of the prompt list and the entry list. */
+button.icon {
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: var(--st-radius-sm);
+	background: transparent;
+	color: var(--st-muted);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+
+button.icon:hover {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+button.icon.is-on {
+	background: var(--st-selected);
+	color: var(--vscode-foreground);
+}
+
+button.icon.danger:hover {
+	color: var(--st-danger);
+}
+
+/* An on/off switch for the prompt list. */
+.switch {
+	position: relative;
+	display: inline-block;
+	width: 26px;
+	height: 14px;
+	flex: none;
+}
+
+.switch input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.switch input:disabled {
+	cursor: default;
+}
+
+.switch .knob {
+	position: absolute;
+	inset: 0;
+	border-radius: 999px;
+	background: var(--vscode-checkbox-background, rgba(128, 128, 128, 0.35));
+	transition: background 0.12s ease;
+	pointer-events: none;
+}
+
+.switch .knob::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--vscode-checkbox-foreground, #ffffff);
+	transition: transform 0.12s ease;
+}
+
+.switch input:checked + .knob {
+	background: var(--st-accent-bg);
+}
+
+.switch input:checked + .knob::after {
+	transform: translateX(12px);
+}
+
+.switch input:focus-visible + .knob {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 1px;
+}
+
+.switch input:disabled + .knob {
+	opacity: 0.4;
+}
+
+/* ------------------------------------------------- path picker (working dir) */
+
+.combo {
+	position: relative;
+}
+
+#dirs {
+	position: absolute;
+	z-index: 20;
+	top: calc(100% + 4px);
+	left: 0;
+	right: 0;
+	max-height: 320px;
+	overflow: auto;
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	border: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35));
+	border-radius: 6px;
+	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.4));
+}
+
+#dirs .path {
+	padding: 6px 10px;
+	font-size: 11.5px;
+	opacity: 0.7;
+	border-bottom: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.25));
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+#dirs .filter {
+	display: block;
+	width: calc(100% - 16px);
+	margin: 8px;
+	padding: 4px 6px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.25));
+	border-radius: 4px;
+	font: inherit;
+	font-size: 12px;
+	box-sizing: border-box;
+}
+
+#dirs .entry {
+	display: block;
+	width: 100%;
+	background: transparent;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	font-size: 12.5px;
+	text-align: left;
+	padding: 5px 10px;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+#dirs .entry:hover {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+
+#dirs .use {
+	display: block;
+	width: 100%;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 0;
+	border-top: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.25));
+	padding: 7px;
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+
+#dirs .use:hover {
+	background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+}
+
+/* ------------------------------------------------------------------ graph */
+
+#graph-wrap {
+	display: grid;
+	grid-template-columns: minmax(280px, min(46%, 520px)) 1fr;
+	gap: 16px;
+	align-items: stretch;
+}
+
+#graph-wrap textarea.control {
+	min-height: 340px;
+	height: 100%;
+}
+
+#preview {
+	min-height: 340px;
+}
+
+#flow {
+	min-height: 460px;
+	/* The gate flow is a long spine: give it the height it needs before it scrolls. */
+	max-height: 82vh;
+}
+
+/* Mermaid output: the graph preview and the gate flow. Block layout, so an svg with `width: 100%`
+   resolves against the pane instead of collapsing inside a shrink-to-fit flex box. */
+.diagram {
+	border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.25));
+	border-radius: 4px;
+	padding: 10px;
+	min-height: 240px;
+	max-height: 70vh;
+	overflow: auto;
+	text-align: center;
+}
+
+.diagram:empty::after {
+	content: 'The diagram appears here.';
+	font-size: 12px;
+	opacity: 0.45;
+}
+
+.diagram svg {
+	max-width: 100%;
+	height: auto;
+}
+
+/* The flow fills its card: the group is the only frame, so it draws no padding ring and the diagram
+   no second border inside it. Two frames with a gutter between them was the only thing separating
+   the same box from itself. */
+[data-inspect-pane='flow'] > .group {
+	padding: 0;
+	overflow: hidden;
+}
+
+[data-inspect-pane='flow'] .diagram {
+	border: 0;
+	border-radius: 0;
+}
+
+/* The diagram answers a click by opening the enlarged view; the pointer says so before the click. */
+.diagram.is-zoomable {
+	cursor: zoom-in;
+}
+
+.diagram.is-zoomable:focus-visible {
+	outline: 2px solid var(--st-accent);
+	outline-offset: -2px;
+}
+
+/* The enlarged diagram: a sheet over the whole settings document with its own toolbar. The clone
+   is sized from the viewBox and scrolls natively, so zooming never reflows the page underneath. */
+.zoom {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: flex;
+	flex-direction: column;
+	background: rgba(0, 0, 0, 0.6);
+}
+
+.zoom-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--st-border);
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	color: var(--vscode-foreground);
+}
+
+.zoom-title {
+	flex: 1;
+	min-width: 0;
+	margin-right: 6px;
+	font-size: var(--st-small);
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.zoom-pct {
+	min-width: 42px;
+	text-align: center;
+	font-size: var(--st-small);
+	font-variant-numeric: tabular-nums;
+	color: var(--st-muted);
+}
+
+button.zoom-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 24px;
+	min-width: 24px;
+	padding: 0 7px;
+	border: 1px solid transparent;
+	border-radius: var(--st-radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--st-text);
+	cursor: pointer;
+}
+
+button.zoom-button:hover {
+	background: var(--st-hover);
+}
+
+button.zoom-button:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 1px;
+}
+
+/* The sheet is opaque: the mermaid theme is picked for light or dark, and a transparent sheet
+   would put a light diagram on a darkened page (or a dark one on a light page). */
+.zoom-body {
+	flex: 1;
+	overflow: auto;
+	padding: 20px;
+	background: var(--vscode-editor-background);
+}
+
+/* Auto margins centre the sheet while it fits and collapse to zero when it overflows, so a zoomed
+   diagram can still be scrolled to its left edge. */
+.zoom-stage {
+	margin: 0 auto;
+}
+
+.zoom-stage svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	max-width: none !important;
+}
+
+
+/* ------------------------------------------------------------------ prompts */
+
+/* The Prompts tab: the list is the page's only column. A row's detail opens in its own sheet
+   (below) rather than in a second column that squeezes the list. */
+#pr-wrap {
+	display: block;
+}
+
+#pr-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 62vh;
+	overflow-y: auto;
+	/* Long meta strings are ellipsized inside their row; the list itself never scrolls sideways. */
+	overflow-x: hidden;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius-sm);
+	padding: 4px;
+}
+
+#pr-list h3 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 6px 4px 2px;
+	font-size: var(--st-label);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--st-muted);
+}
+
+#pr-list .pr-count {
+	font-weight: 400;
+	opacity: 0.7;
+}
+
+.pr-row {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	/* A flex item's automatic minimum width would let a long note widen the row past the list. */
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+	background: none;
+	border: 0;
+	border-radius: var(--st-radius-sm);
+	padding: 4px 6px;
+	color: inherit;
+	font: inherit;
+	font-size: var(--st-text);
+	text-align: left;
+	cursor: pointer;
+}
+
+.pr-row:hover,
+.pr-row:focus-visible {
+	background: var(--st-surface-2);
+}
+
+.pr-row:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+.pr-row .pr-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pr-row .pr-note {
+	/* Content-sized when it fits, but capped and allowed to shrink: the name keeps its space. */
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 45%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+/* The prompt itself: monospace, wrapped, and scrollable — a system prompt is long. */
+.pr-view {
+	margin: 0;
+	padding: 10px;
+	min-height: 340px;
+	max-height: 62vh;
+	overflow: auto;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface-2);
+	font-family: var(--st-mono);
+	font-size: var(--st-small);
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+/* Inspect → Prompts: the assembled message sequence as a color-coded list. The pane is a
+   dedicated block stack; the generic .field is a flex column and is too easy to squeeze when a
+   long title or a wide message row participates in its intrinsic sizing. */
+.inspect-prompts-pane {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+.inspect-prompts-pane > * {
+	width: 100%;
+	min-width: 0;
+}
+
+.inspect-prompts-meta {
+	display: block;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.inspect-prompts-meta-item {
+	display: inline;
+	margin-right: 12px;
+}
+
+.inspect-prompts-meta-chat {
+	display: block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.inspect-message-list {
+	flex: 0 0 auto;
+	width: 100%;
+	min-width: 0;
+	max-height: 62vh;
+	overflow: auto;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface-2);
+}
+
+.inspect-message-list > .hint {
+	padding: 10px 12px;
+}
+
+.inspect-message {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	padding: 7px 10px;
+	border: 0;
+	border-bottom: 1px solid var(--st-border-soft);
+	border-left: 3px solid transparent;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: var(--st-text);
+	text-align: left;
+	cursor: pointer;
+}
+
+.inspect-message:last-child {
+	border-bottom: 0;
+}
+
+.inspect-message:hover {
+	background: var(--st-hover);
+}
+
+.inspect-message:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+.inspect-message-system {
+	border-left-color: var(--msg-system);
+}
+
+.inspect-message-user {
+	border-left-color: var(--msg-user);
+}
+
+.inspect-message-assistant {
+	border-left-color: var(--msg-assistant);
+}
+
+.inspect-message-tool {
+	border-left-color: var(--msg-tool);
+}
+
+.inspect-message-role {
+	flex: none;
+	min-width: 64px;
+	font-size: var(--st-small);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.inspect-message-system .inspect-message-role {
+	color: var(--msg-system);
+}
+
+.inspect-message-user .inspect-message-role {
+	color: var(--msg-user);
+}
+
+.inspect-message-assistant .inspect-message-role {
+	color: var(--msg-assistant);
+}
+
+.inspect-message-tool .inspect-message-role {
+	color: var(--msg-tool);
+}
+
+.inspect-message-index,
+.inspect-message-note {
+	flex: none;
+	color: var(--st-muted);
+	font-family: var(--st-mono);
+	font-size: var(--st-small);
+}
+
+.inspect-message-index {
+	min-width: 32px;
+}
+
+.inspect-message-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.inspect-message-note {
+	max-width: 22%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pr-dialog-body summary {
+	cursor: pointer;
+	color: var(--st-muted);
+	font-size: var(--st-label);
+	margin-top: 10px;
+}
+
+/* A row's sheet: the card holds the prefix editor and the generated text (or a tool definition)
+   over the tab, so the list keeps the full width whether or not a row is open. */
+.pr-dialog {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	background: rgba(0, 0, 0, 0.55);
+}
+
+.pr-dialog-card {
+	display: flex;
+	flex-direction: column;
+	width: min(780px, 100%);
+	max-height: 100%;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius);
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	color: var(--vscode-foreground);
+	box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+
+.pr-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--st-border-soft);
+}
+
+.pr-dialog-title {
+	flex: 1;
+	min-width: 0;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pr-dialog-body {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 12px;
+}
+
+.pr-dialog-body label {
+	display: block;
+	margin: 10px 0 2px;
+	font-size: var(--st-label);
+	color: var(--st-muted);
+}
+
+.pr-dialog-body .hint {
+	margin: 0 0 10px;
+}
+
+.pr-dialog-body textarea {
+	width: 100%;
+	box-sizing: border-box;
+	margin: 4px 0 8px;
+	font-family: var(--st-mono);
+	font-size: var(--st-small);
+}
+
+/* The sheet scrolls as a whole, so the preview grows to its content instead of scrolling twice. */
+.pr-dialog .pr-view {
+	min-height: 200px;
+	max-height: none;
+}
+
+.pr-dialog-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 12px;
+	border-top: 1px solid var(--st-border-soft);
+}
+
+/* The Prompts tab's rows are editable cards, not the old read-only buttons: a switch, the name,
+   a note and the move buttons share the row, and the whole card is the drag target. */
+#pr-list .pr-item {
+	border: 1px solid transparent;
+	border-radius: var(--st-radius-sm);
+}
+
+#pr-list .pr-item.is-off .pr-row {
+	opacity: 0.55;
+}
+
+#pr-list .pr-item.is-dragging {
+	opacity: 0.4;
+}
+
+#pr-list .pr-item.is-drop-target {
+	border-color: var(--st-accent);
+	box-shadow: inset 0 2px 0 var(--st-accent);
+}
+
+#pr-list .pr-item[draggable='true'] .pr-row {
+	cursor: grab;
+}
+
+#pr-list .pr-row .switch {
+	flex: 0 0 auto;
+}
+
+#pr-list .pr-controls {
+	display: flex;
+	flex: 0 0 auto;
+	gap: 2px;
+}
+
+#prompts-note {
+	margin: 0 0 10px;
+}
+
+#prompts-note .secondary {
+	margin-left: 6px;
+}
+
+#pr-list .pr-row .pr-name {
+	background: none;
+	border: 0;
+	padding: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ tables */
+
+table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: var(--st-text);
+}
+
+th,
+td {
+	text-align: left;
+	padding: 5px 8px;
+	border-bottom: 1px solid var(--st-border-soft);
+	vertical-align: middle;
+}
+
+th {
+	font-size: var(--st-small);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	color: var(--st-muted);
+	border-bottom-color: var(--st-border);
+}
+
+/* The Models status table: fixed columns, so a long base URL or model id can never drag
+   the layout out; overflow truncates and the row's hover note carries the full text. */
+#provider-status {
+	table-layout: fixed;
+}
+
+#provider-status th,
+#provider-status td {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+#provider-status th:nth-child(1),
+#provider-status td:nth-child(1) {
+	width: 18%; /* provider */
+}
+
+#provider-status th:nth-child(2),
+#provider-status td:nth-child(2) {
+	width: 28%; /* model */
+}
+
+#provider-status th:nth-child(3),
+#provider-status td:nth-child(3) {
+	width: 24%; /* key */
+}
+
+#provider-status th:nth-child(4),
+#provider-status td:nth-child(4) {
+	width: 8%; /* listed */
+}
+
+#provider-status th:nth-child(5),
+#provider-status td:nth-child(5) {
+	width: 22%; /* error */
+}
+
+/* The Providers section: vendor-grouped connection rows, one status dot each. */
+.provider-list {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	min-width: 0;
+	gap: 2px;
+}
+
+.provider-list-group {
+	margin-top: 8px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--st-muted);
+	opacity: 1;
+}
+
+.provider-list-group:first-child {
+	margin-top: 0;
+}
+
+.provider-list-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+	padding: 5px 8px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	text-align: left;
+	font-family: inherit;
+	font-size: 12px;
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.provider-list-row:hover,
+.provider-list-row:focus-visible {
+	background: var(--st-hover);
+}
+
+.provider-list-row:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+.provider-list-row.is-disabled {
+	opacity: 0.65;
+	cursor: default;
+}
+
+.provider-list-text {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+}
+
+.provider-action {
+	flex: none;
+	padding: 1px 6px;
+	border: 1px solid var(--st-border);
+	border-radius: 5px;
+	background: transparent;
+	color: var(--st-muted);
+	font: inherit;
+	font-size: var(--st-small);
+	cursor: pointer;
+}
+
+.provider-action:hover,
+.provider-action:focus-visible {
+	background: var(--st-hover);
+	color: var(--vscode-foreground);
+}
+
+.provider-action:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: -1px;
+}
+
+@media (max-width: 700px) {
+	.provider-list-row {
+		flex-wrap: wrap;
+	}
+
+	.provider-list-text {
+		flex: 1 0 100%;
+		white-space: normal;
+	}
+
+	.provider-origin,
+	.provider-key,
+	.provider-action {
+		flex: none;
+	}
+
+	.provider-action {
+		margin-left: auto;
+	}
+}
+
+/* Where the endpoint's key comes from: keychain, an env var, or nothing yet. */
+.provider-key {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 8px;
+	font-size: 10px;
+	font-family: var(--st-mono);
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.provider-key.is-stored {
+	color: var(--st-green);
+	background: color-mix(in srgb, var(--st-green) 14%, transparent);
+}
+
+.provider-key.is-env {
+	color: var(--vscode-focusBorder, var(--st-accent));
+	background: color-mix(in srgb, var(--st-accent) 14%, transparent);
+}
+
+.provider-key.is-missing {
+	color: var(--st-warning);
+	background: color-mix(in srgb, var(--st-warning) 14%, transparent);
+}
+
+.provider-key.is-unknown {
+	color: var(--st-muted);
+	background: color-mix(in srgb, var(--st-muted) 14%, transparent);
+}
+
+/* A local provider row is read-only: its key chip reports state, it is not a control. */
+#local-provider-list .provider-key {
+	cursor: default;
+}
+
+/* The bridge line above those rows: a disconnect is an error, not a hint. */
+#local-provider-status {
+	margin: 2px 0 6px;
+}
+#local-provider-status.is-error {
+	color: var(--st-danger);
+}
+
+/* Both sources exist: the chip becomes a pick of which one this endpoint uses. */
+.provider-key-choose {
+	cursor: pointer;
+	border: 1px solid var(--st-border-soft);
+	color: var(--vscode-foreground);
+}
+
+.provider-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.provider-dot.is-ok {
+	background: var(--st-green);
+}
+
+.provider-dot.is-warn {
+	background: var(--st-warning);
+}
+
+/* Not read yet, or the endpoint has not answered: neither healthy nor broken. */
+.provider-dot.is-pending {
+	background: var(--st-muted);
+	opacity: 0.6;
+}
+
+.provider-dot.is-error {
+	background: var(--st-danger);
+}
+
+/* Rows are appended to the table directly (no tbody), so a `tbody` selector would never match. */
+tr:hover td {
+	background: var(--st-hover);
+}
+
+/* The hover note a row carries: fixed, so it can open beside the pointer anywhere over the row,
+   and pointer-transparent, so it never steals the hover from the row underneath. */
+.row-tip {
+	position: fixed;
+	z-index: 30;
+	max-width: 340px;
+	padding: 6px 9px;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius-sm);
+	background: var(--vscode-editorHoverWidget-background, var(--st-surface-2));
+	color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+	font-size: var(--st-small);
+	line-height: 1.45;
+	white-space: pre-wrap;
+	pointer-events: none;
+	box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.28));
+}
+
+/* Mono text wherever a value is read as a value: table cells, the paths in the plugin config card,
+   and the file names inline in hints. */
+.mono {
+	font-family: var(--st-mono);
+}
+
+/* Subagents: one card per catalog agent — its capability grants and, folded away, the definition's
+   own tool list. The read-only baseline is a property of every subagent, so it is a note, not a
+   column of ticks. */
+#subagent-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+.subagent-card {
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius);
+	padding: 10px 12px;
+	background: var(--st-surface);
+}
+
+.subagent-head {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.subagent-name {
+	font-weight: 600;
+}
+
+.subagent-src {
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+/* The effective capability, spelled out: Read-only / Write / Test / Write + Test. */
+.subagent-caps {
+	margin-left: auto;
+	font-size: var(--st-small);
+	font-weight: 600;
+	letter-spacing: 0.01em;
+}
+
+.subagent-note {
+	margin-top: 4px;
+	font-size: var(--st-small);
+	color: var(--st-muted);
+}
+
+.subagent-warn {
+	color: var(--st-warning);
+}
+
+.subagent-grants {
+	margin-top: 8px;
+	align-items: center;
+	row-gap: 6px;
+}
+
+#subagent-rows input[type='checkbox'] {
+	width: 15px;
+	height: 15px;
+	accent-color: var(--st-accent);
+	cursor: pointer;
+}
+
+#subagent-rows input[type='checkbox']:disabled {
+	cursor: default;
+	opacity: 0.45;
+}
+
+/* The tool list sits behind a toggle so a grant row stays one line tall; opened, the tool names
+   flow as chips on their own full-width line. The toggle and the list are both direct flex items
+   of the grant row: the toggle is pinned right (`margin-left: auto`), and the list takes the whole
+   row width (`flex-basis: 100%`) so it always wraps below the checkboxes. A `details` element
+   cannot be dissolved into the row with `display: contents` — its UA slot stops the percentage
+   basis from resolving against the row, so the chips stay inline beside the checkboxes. */
+.subagent-tools-toggle {
+	margin-left: auto;
+	padding: 0;
+	border: none;
+	background: none;
+	cursor: pointer;
+	color: var(--st-muted);
+	font: inherit;
+	font-size: var(--st-small);
+}
+
+.subagent-tools-toggle:hover,
+.subagent-tools-toggle:focus-visible {
+	color: var(--vscode-foreground);
+}
+
+.subagent-tools-toggle:focus-visible {
+	outline: 1px solid var(--st-accent);
+	outline-offset: 2px;
+}
+
+.subagent-tool-list {
+	flex: 0 0 100%;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	font-size: var(--st-small);
+}
+
+.subagent-tool-list code {
+	font-family: var(--st-mono);
+	font-size: var(--st-small);
+	padding: 1px 6px;
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface-2);
+	color: var(--st-muted);
+}
+
+/* The effective-budget line reads as a resolved fact, not another hint to skim. */
+#subagent-budget-note {
+	color: var(--vscode-foreground);
+	opacity: 0.85;
+}
+
+/* A folded explanation under a section: the detail is there for the reader who wants it, and out of
+   the way for everyone else. */
+.help-fold {
+	margin-top: 10px;
+	font-size: var(--st-small);
+}
+
+.help-fold > summary {
+	cursor: pointer;
+	color: var(--st-muted);
+	width: fit-content;
+}
+
+.help-fold > summary:hover {
+	color: var(--vscode-foreground);
+}
+
+.help-fold .group-note {
+	margin-top: 6px;
+}
+
+/* ---------------------------------------------------- plugin dependency table */
+
+#pg-deps {
+	font-size: var(--st-small);
+}
+
+#pg-deps td {
+	vertical-align: top;
+}
+
+#pg-deps .pg-row {
+	cursor: pointer;
+}
+
+#pg-detail {
+	max-height: 240px;
+}
+
+/* A row that is not loaded says why in a tooltip; the cell itself carries the warning colour. */
+td.plugin-error {
+	color: var(--vscode-editorWarning-foreground, #c8a13a);
+}
+
+/* The config files the plugin list is read from, with the button that re-reads them: one small card
+   inside the pane, so the button sits with what it acts on and the paths read as one block. */
+.plugin-config {
+	margin: 10px 0 12px;
+	padding: 8px 12px 9px;
+	border: 1px solid var(--st-border-soft);
+	border-radius: var(--st-radius);
+	background: var(--st-surface-2);
+}
+
+.plugin-config-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--st-border-soft);
+}
+
+.plugin-config-title {
+	flex: 1;
+	min-width: 0;
+	font-size: var(--st-label);
+	font-weight: 600;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--st-muted);
+}
+
+/* Label and path on one line, the labels in one column: a long path wraps inside its own row
+   instead of pushing the next label out of line. */
+.plugin-config-rows {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 3px 14px;
+	margin: 8px 0 0;
+	font-size: var(--st-small);
+	line-height: 1.5;
+}
+
+.plugin-config-rows dt {
+	color: var(--st-muted);
+}
+
+.plugin-config-rows dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+#plugins td:last-child {
+	text-align: right;
+	width: 1%;
+	white-space: nowrap;
+}
+
+/* The row's two actions — turn off, uninstall — read as a pair, not as one wide button. */
+#plugins td:last-child button + button {
+	margin-left: 4px;
+}
+
+td.num,
+th.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 800px) {
+	#content {
+		padding-left: 24px;
+		padding-right: 24px;
+	}
+	.scope-bar {
+		margin-left: -24px;
+		margin-right: -24px;
+		padding-left: 24px;
+		padding-right: 24px;
+	}
+}
+
+@media (max-width: 720px) {
+	#graph-wrap {
+		grid-template-columns: 1fr;
+	}
+	.budget-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.scope-bar {
+		margin-left: -18px;
+		margin-right: -18px;
+		padding-left: 18px;
+		padding-right: 18px;
+	}
+	#content {
+		padding-left: 18px;
+		padding-right: 18px;
+	}
+	.group {
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+	.field.field--row {
+		display: flex;
+	}
+}
+
+@media (max-width: 640px) {
+	#content {
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+	.scope-tab {
+		padding: 0 7px;
+	}
+	.scope-tab .scope-icon {
+		display: none;
+	}
+	.scope-bar {
+		margin-left: -12px;
+		margin-right: -12px;
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+	.scope-row {
+		align-items: center;
+		overflow: hidden;
+	}
+	.scope-status {
+		max-width: 64px;
+	}
+	.group {
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+}
+
+.provider-issues {
+	margin-top: 6px;
+	padding: 6px 8px;
+	border-radius: 5px;
+	background: var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.12));
+	color: var(--vscode-inputValidation-errorForeground, inherit);
+	font-size: var(--st-small);
+	white-space: pre-wrap;
+}
+
+/* Provider origin: user vs workspace. */
+.provider-origin {
+	flex: none;
+	margin-left: auto;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: var(--st-small);
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	background: var(--st-selected);
+	color: var(--st-muted);
+}
+
+/* ------------------------------------------------------------ model combobox */
+
+/* The native select stays the value and change source; the input is what the user sees. */
+.model-combo {
+	position: relative;
+	flex: 1 1 240px;
+	min-width: 180px;
+}
+
+.model-combo-native {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.model-combo-menu {
+	position: absolute;
+	z-index: 30;
+	top: calc(100% + 2px);
+	right: 0;
+	left: 0;
+	max-height: 260px;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--st-border);
+	border-radius: var(--st-radius-sm);
+	background: var(--st-surface);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.model-combo-option {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	width: 100%;
+	padding: 5px 8px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	font: inherit;
+	font-size: var(--st-text);
+	cursor: pointer;
+}
+
+.model-combo-option:hover,
+.model-combo-option.is-active {
+	background: var(--st-selected);
+}
+
+.model-combo-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-combo-id {
+	flex: none;
+	margin-left: auto;
+	color: var(--st-muted);
+	font-size: var(--st-small);
+	white-space: nowrap;
+}
+
+.model-combo-empty {
+	padding: 7px 8px;
+	color: var(--st-muted);
+	font-size: var(--st-small);
+}

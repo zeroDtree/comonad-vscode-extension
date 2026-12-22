@@ -1,0 +1,18 @@
+{
+	"name": "@comonad/model",
+	"displayName": "Comonad Model Runtime",
+	"description": "Protocol-driven, vendor-extensible model runtime: resolve · stream · retry · fallback · usage · cost over pluggable wire protocols and provider vendors.",
+	"version": "0.1.0",
+	"license": "AGPL-3.0-only",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"files": [
+		"dist",
+		"src"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src tests"
+	}
+}

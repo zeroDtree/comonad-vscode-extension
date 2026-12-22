@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as assert from 'node:assert';
+import { mkdirSync, mkdtempSync, utimesSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { suite, test } from 'node:test';
+import type { SandboxOptions } from '../lib/sandbox';
+import { buildSbpl, sandboxEnv } from '../lib/sandbox';
+import { sweepScratch } from '../lib/scratch';
+import { createTestKernel } from './harness';
+
+function options(scratch: string): SandboxOptions {
+	return {
+		sandboxMode: 'workspace-write',
+		network: false,
+		denyReadPaths: [],
+		timeoutMs: 1_000,
+		scratch,
+	};
+}
+
+suite('Scratch temp directories', () => {
+	test('workspace-write macOS uses <scratch>/tmp; bwrap keeps its private /tmp', () => {
+		const root = mkdtempSync(join(tmpdir(), 'comonad-scratch-env-'));
+		try {
+			const workspace = join(root, 'ws');
+			const scratch = join(root, 'scratch');
+			mkdirSync(workspace, { recursive: true });
+			const base = options(scratch);
+
+			const bwrap = sandboxEnv(base, 'bwrap', '/login/bin', workspace);
+			assert.strictEqual(bwrap?.TMPDIR, '/tmp', 'bwrap uses its per-command private tmpfs');
+			assert.ok(!existsSync(join(scratch, 'tmp')), 'bwrap does not create a workspace scratch');
+
+			const mac = sandboxEnv(base, 'macos', '/login/bin', workspace);
+			assert.strictEqual(mac?.TMPDIR, join(scratch, 'tmp'));
+			assert.ok(existsSync(join(scratch, 'tmp')), 'the scratch tmp exists before the command starts');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('the seatbelt profile grants scratch as a workspace-write root', () => {
+		const scratch = '/private/tmp/comonad-abcdef123456';
+		const profile = buildSbpl('/ws', options(scratch));
+		assert.ok(profile.includes('(allow file-write* (subpath "/ws"))'));
+		assert.ok(profile.includes(`(allow file-write* (subpath "${scratch}"))`));
+		assert.ok(
+			profile.indexOf('(deny file-write*)') < profile.indexOf(`(allow file-write* (subpath "${scratch}"))`),
+			'the scratch allow follows the deny',
+		);
+	});
+
+	test('sweep removes old comonad trees but keeps fresh, test and unrelated ones', () => {
+		const base = mkdtempSync(join(tmpdir(), 'comonad-scratch-sweep-'));
+		try {
+			const old = join(base, 'comonad-aaaaaa');
+			const fresh = join(base, 'comonad-bbbbbb');
+			const testRoot = join(base, 'comonad-test-cccccc');
+			const unrelated = join(base, 'other-dddddd');
+			for (const path of [old, fresh, testRoot, unrelated]) {
+				mkdirSync(path);
+			}
+			const ancient = new Date(Date.now() - 10 * 86_400_000);
+			const recent = new Date();
+			utimesSync(old, ancient, ancient);
+			utimesSync(testRoot, ancient, ancient);
+			utimesSync(unrelated, ancient, ancient);
+			utimesSync(fresh, recent, recent);
+
+			const result = sweepScratch({ base, retainDays: 7 });
+			assert.deepStrictEqual(result, { removed: 1, skipped: 1 }, 'the fresh tree is skipped');
+			assert.ok(!existsSync(old));
+			assert.ok(existsSync(fresh));
+			assert.ok(existsSync(testRoot), 'a comonad-test root is never swept');
+			assert.ok(existsSync(unrelated), 'a non-comonad directory is never swept');
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	test('sweep can remove everything and dry-run touches nothing', () => {
+		const base = mkdtempSync(join(tmpdir(), 'comonad-scratch-all-'));
+		try {
+			const one = join(base, 'comonad-aaaaaa');
+			const two = join(base, 'comonad-bbbbbb');
+			mkdirSync(one);
+			mkdirSync(two);
+			const dry = sweepScratch({ base, retainDays: 7, all: true, dryRun: true });
+			assert.strictEqual(dry.removed, 2);
+			assert.ok(existsSync(one) && existsSync(two), 'dry-run leaves both trees');
+			const all = sweepScratch({ base, retainDays: 0 });
+			assert.strictEqual(all.removed, 2);
+			assert.ok(!existsSync(one) && !existsSync(two));
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	test('the Scratch service exposes an explicit clean', async () => {
+		const kernel = await createTestKernel();
+		try {
+			assert.ok(kernel.ctx.scratch);
+			const result = kernel.ctx.scratch.clean({ dryRun: true });
+			assert.ok(result.removed >= 0);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+});

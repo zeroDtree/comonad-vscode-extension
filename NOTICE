@@ -1,0 +1,22 @@
+Comonad Agent for VS Code
+Copyright (C) 2026 zengls
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License along
+with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Modified portions
+-----------------
+
+The kernel (graph runtime, capability model, approval policies and checkpoint
+design) is carried over from the author's earlier Comonad project.
+
+Third-party components and their licenses are listed in
+THIRD_PARTY_NOTICES.md.
