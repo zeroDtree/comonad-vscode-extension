@@ -1,0 +1,15 @@
+out
+dist
+node_modules
+packages/comonad/packages/
+packages/*/resources/*.js
+packages/*/resources/*.js.map
+packages/comonad-plugin-math/resources/katex.min.css
+packages/comonad-plugin-math/resources/fonts/
+.vscode-test/
+docs/.vitepress/cache
+*.vsix
+pkgs/
+.comonad/
+.security/
+.test-tmp/
