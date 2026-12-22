@@ -51,11 +51,10 @@ pnpm build
 ```
 
 Press `F5` to launch the Extension Development Host.
-To build an installable VSIX locally:
+To build and install both VSIX files locally:
 
 ```sh
-./scripts/reinstall.sh --build-only   # writes comonad-1.1.1.vsix
-code --install-extension comonad-1.1.1.vsix
+./scripts/reinstall.sh
 ```
 
 ### 2 · Add a provider

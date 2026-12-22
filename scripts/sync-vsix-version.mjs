@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TARGETS = [
-	{ file: "README.md", count: 2 },
-	{ file: "packages/comonad/README.md", count: 2 },
-	{ file: "docs/index.md", count: 2 },
-	{ file: "docs/zh/index.md", count: 2 },
+	{ file: "README.md", count: 0 },
+	{ file: "packages/comonad/README.md", count: 0 },
+	{ file: "docs/index.md", count: 0 },
+	{ file: "docs/zh/index.md", count: 0 },
 ];
 const VSIX = /comonad-(\d+\.\d+\.\d+)\.vsix/g;
 const CHECK = process.argv.includes("--check");

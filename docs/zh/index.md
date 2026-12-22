@@ -48,11 +48,10 @@ pnpm build
 ```
 
 按 `F5` 启动 Extension Development Host。
-要在本地构建可安装的 VSIX：
+要在本地构建并安装这两个 VSIX：
 
 ```sh
-./scripts/reinstall.sh --build-only   # 写出 comonad-1.1.1.vsix
-code --install-extension comonad-1.1.1.vsix
+./scripts/reinstall.sh
 ```
 
 ### 2 · 添加 provider
