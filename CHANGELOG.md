@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.2.2] — 2026-12-22
+
+- Update package script to run type checks and linting before build and update docs
+
 ## [1.2.1] — 2026-12-22
 
 - Add extension icon to comonad-local package
