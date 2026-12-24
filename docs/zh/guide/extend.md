@@ -92,10 +92,11 @@ resolver 的完整示例。
 复制到 `~/.comonad/plugins/<id>`，并往 `cordis.yml` 写一行。**Uninstall** 在确认后删除该行和安装的文件夹。
 
 面板按加载顺序列出每一行、来源、解析目标和状态（`loaded`、`off`，或 `not loaded` 加原因）。
+内置行显示 `built-in`；其它行显示 **Path** 按钮，悬停即可看到解析后的文件路径。
 **Disable** / **Enable** 在受信任时写工作区列表，否则写用户列表，并且只重新应用这一行。
 
-**Settings → Inspect → Plugins** 显示插件列表及其状态；点一个插件查看依赖树：它需要什么、由谁提供，
-以及关掉它时会连带停掉什么。**Settings → Inspect → Prompts** 以按消息类型着色的列表显示当前会话组装后的完整消息序列，点击单条消息可
+在 **Settings → Plugins** 点一个插件名可查看依赖树：它需要什么、由谁提供，以及关掉它时会连带停掉什么。
+**Settings → Prompts → Messages** 以按消息类型着色的列表显示当前会话组装后的完整消息序列，点击单条消息可
 查看完整提示词。
 
 ## DeepSeek Harness 插件

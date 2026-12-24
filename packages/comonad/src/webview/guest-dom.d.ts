@@ -27,5 +27,4 @@ interface Window {
 		render(text: string): string;
 		highlightCode?(code: string, lang?: string): string;
 	};
-	mermaid?: any;
 }

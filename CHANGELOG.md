@@ -7,6 +7,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.2.2] — 2026-12-22
 
 - Update package script to run type checks and linting before build and update docs
+- Settings: Prompts edits Comonad blocks and previews assembled messages; Tools is the tool catalog; plugin dependency trees open from Plugins. The Inspect tab and Tool Policy Flow diagram are gone from the panel.
+- Settings: Default model, Reasoning and Context window now live together on the Models tab.
 
 ## [1.2.1] — 2026-12-22
 

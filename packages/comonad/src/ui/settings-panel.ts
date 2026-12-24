@@ -14,7 +14,6 @@ import {
 	APPROVAL_RESPONSE_LABELS,
 	capabilityAllowed,
 	DANGER_LABELS,
-	gateFlow,
 	MODE_LABELS,
 	parseRule,
 	SANDBOX_LABELS,
@@ -549,7 +548,6 @@ export function settingsPanel(ctx: Context): void {
 				workspace: tool.needsWorkspace,
 				description: tool.description,
 			})),
-			flow: gateFlow(),
 			workspace: config.workingDirectory,
 			home: ctx.settings.home(),
 			settingsFiles: { user: scope.userFile, workspace: scope.workspaceFile },
@@ -617,7 +615,7 @@ export function settingsPanel(ctx: Context): void {
 			const policyOffered = visible.has(tool.name);
 			const offered = enabled && policyOffered && toolsGate;
 			const reason = !enabled
-				? 'switched off in Prompts'
+				? 'switched off in Tools'
 				: !toolsGate
 					? 'the Tools block is off'
 					: policyOffered
@@ -636,6 +634,8 @@ export function settingsPanel(ctx: Context): void {
 			return {
 				name: tool.name,
 				capability: tool.capability,
+				network: tool.needsNetwork,
+				workspace: tool.needsWorkspace,
 				description: tool.description,
 				parameters: tool.parameters,
 				visible: offered,
@@ -1097,6 +1097,14 @@ export function settingsPanel(ctx: Context): void {
 				case 'savePrompts': {
 					const scope = fileScope(message.scope);
 					const prompts = parsePromptLayout(message.prompts);
+					await ctx.settings.update('prompts', prompts, scope);
+					// Not the generic `ok`: that also clears the form's dirty flag, which belongs to the
+					// other tabs and may hold edits this save does not write.
+					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice(), saved: 'prompts' });
+					break;
+				}
+				case 'saveTools': {
+					const scope = fileScope(message.scope);
 					const nextTools = parseToolLayout(message.toolPrompts);
 					// A tool that is temporarily unregistered keeps its saved place and switch: the editor
 					// only knows the tools loaded right now, so anything it did not mention is carried over.
@@ -1107,11 +1115,8 @@ export function settingsPanel(ctx: Context): void {
 							seen.add(entry.name);
 						}
 					}
-					await ctx.settings.update('prompts', prompts, scope);
 					await ctx.settings.update('toolPrompts', nextTools, scope);
-					// Not the generic `ok`: that also clears the form's dirty flag, which belongs to the
-					// other tabs and may hold edits this save does not write.
-					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice(), saved: true });
+					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice(), saved: 'tools' });
 					break;
 				}
 				case 'openConfig': {
@@ -1673,7 +1678,6 @@ const TAB_ICONS = {
 		'<path d="M10.7 2.7a3.1 3.1 0 0 0-3.9 3.9l-4 4a1.4 1.4 0 0 0 2 2l4-4a3.1 3.1 0 0 0 3.9-3.9L10.7 6 9.3 4.6z"/>',
 	),
 	prompts: tabIcon('<path d="M3 4h10M3 8h7M3 12h5"/><path d="M12.2 9.8l.5 1.2 1.3.5-1.3.5-.5 1.2-.5-1.2-1.3-.5 1.3-.5z"/>'),
-	inspect: tabIcon('<circle cx="7" cy="7" r="4"/><path d="M10 10l3.3 3.3"/><path d="M5.4 7h3.2M7 5.4v3.2"/>'),
 	plugins: tabIcon(
 		'<path d="M6.1 3.2a1.2 1.2 0 0 1 2.4 0V4h2.1v2.1h.8a1.2 1.2 0 0 1 0 2.4h-.8V12H8.5v-.8a1.2 1.2 0 0 0-2.4 0v.8H3V9.5h.8a1.2 1.2 0 0 0 0-2.4H3V4h3.1z"/>',
 	),
@@ -1712,7 +1716,6 @@ export function settingsDocument(
 ): string {
 	const nonce = randomBytes(16).toString('base64');
 	const script = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'settings.js'));
-	const mermaid = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'mermaid.js'));
 	const style = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'settings.css'));
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -1727,19 +1730,17 @@ export function settingsDocument(
     <input id="search" class="control" type="search" size="16" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
     <nav id="tabs" role="tablist" aria-orientation="vertical" aria-label="Comonad settings">
       <div class="tab-group">Setup</div>
-${tabButton('models', 'Models', 'Models — providers, discovery and routing', TAB_ICONS.models)}
+${tabButton('models', 'Models', 'Models — providers, default model, reasoning and context window', TAB_ICONS.models)}
 ${tabButton('policies', 'Policies', 'Policies — the runtime policy pipeline', TAB_ICONS.policies)}
       <div class="tab-group">Chat</div>
-${tabButton('agent', 'Agent', 'Agent — model, workspace, conversation', TAB_ICONS.agent)}
+${tabButton('agent', 'Agent', 'Agent — workspace and conversation', TAB_ICONS.agent)}
 ${tabButton('ui', 'UI', 'UI — how the conversation is displayed', TAB_ICONS.ui)}
+${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and the assembled messages', TAB_ICONS.prompts)}
       <div class="tab-group">Extend</div>
 ${tabButton('mcp', 'MCP', 'MCP — servers and their status', TAB_ICONS.mcp)}
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
 ${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent capability grants', TAB_ICONS.subagents)}
-      <div class="tab-group">Inspect</div>
-${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
-${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
-${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and assembled messages', TAB_ICONS.inspect)}
+${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definitions', TAB_ICONS.tools)}
     </nav>
     <div id="side-foot">
       <div class="row">
@@ -1799,33 +1800,6 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
     </div>
     <h2 class="group-title">Conversation</h2>
     <div class="group">
-      <div class="field">
-        <label>Model</label>
-        <p class="hint">The chat model pill changes this chat only. New chats start from Models → Default model.</p>
-        <p class="hint" id="agent-model">No model selected.</p>
-        <div class="row">
-          <button class="secondary" id="agent-model-open" type="button">Open Models</button>
-        </div>
-      </div>
-      <div class="field">
-        <label for="reasoning-effort">Reasoning</label>
-        <p class="hint">Default thinking effort for new chats. The chat model menu can override it for this chat.</p>
-        <select id="reasoning-effort" class="control" data-key="reasoningEffort">
-          <option value="auto">Auto</option>
-          <option value="none">Off</option>
-          <option value="minimal">Minimal</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-          <option value="xhigh">Extra high</option>
-          <option value="max">Max</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="context-window">Context window</label>
-        <p class="hint">Token window override for new chats. <code>0</code> uses the model's own window. The chat model menu can override it for this chat.</p>
-        <input id="context-window" class="control" type="number" min="0" step="1" data-key="contextWindow" />
-      </div>
       <div class="field">
         <label for="context">Context</label>
         <p class="hint">What the model actually receives: rendered text, token counts or raw form. Applies to the active chat and is the default for new chats.</p>
@@ -1978,6 +1952,25 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
           <select id="model" class="control" data-key="model" title="Model"></select>
           <button class="secondary" id="model-refresh" type="button">Refresh</button>
         </div>
+      </div>
+      <div class="field">
+        <label for="reasoning-effort">Reasoning</label>
+        <p class="hint">Default thinking effort for new chats. The chat model menu can override it for this chat.</p>
+        <select id="reasoning-effort" class="control" data-key="reasoningEffort">
+          <option value="auto">Auto</option>
+          <option value="none">Off</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="xhigh">Extra high</option>
+          <option value="max">Max</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="context-window">Context window</label>
+        <p class="hint">Token window override for new chats. <code>0</code> uses the model's own window. The chat model menu can override it for this chat.</p>
+        <input id="context-window" class="control" type="number" min="0" step="1" data-key="contextWindow" />
       </div>
     </div>
     <h2 class="group-title">Routing</h2>
@@ -2275,77 +2268,38 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
       <p class="hint" id="prompts-note"></p>
       <div id="pr-wrap">
         <div class="field">
-          <label>Comonad blocks and tool definitions</label>
-          <p class="hint">Comonad's blocks carry the static prefix you can edit; the dynamic content below it is generated every turn. Tools keep the definitions their plugins register — this page only orders and switches them. Pick a row to view or edit it.</p>
-          <p class="hint" id="pr-chat"></p>
+          <label>Comonad blocks</label>
+          <p class="hint">Comonad's blocks carry the static prefix you can edit; the dynamic content below it is generated every turn. The Tools block is the master switch for offering tools. Pick a row to view or edit it.</p>
           <div id="pr-list"></div>
         </div>
       </div>
       <div class="row">
         <button class="primary" id="pr-save" type="button" title="Write this layout to settings">Save</button>
-        <button class="secondary" id="pr-reset" type="button" title="Reset prefixes and tool switches; block order returns to the shipped order">Reset to defaults</button>
+        <button class="secondary" id="pr-reset" type="button" title="Reset prefixes; block order returns to the shipped order">Reset to defaults</button>
         <button class="secondary" id="pr-refresh" type="button" title="Read the prompts again">Refresh</button>
       </div>
     </div>
-  </section>
-
-  <section data-pane="inspect" hidden>
-    <h1 class="page-title">Inspect</h1>
-    <p class="group-note">The default graph source is JSON-only: set <code>graph</code> in the User or Workspace settings file.</p>
-    <nav id="inspect-tabs" role="tablist" aria-label="Inspect">
-      <button class="subtab" type="button" role="tab" data-inspect="flow" title="Tool Policy Flow — how one tool call is gated">Tool Policy Flow (TPF)</button>
-      <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired, and what needs it">Plugins</button>
-      <button class="subtab" type="button" role="tab" data-inspect="prompts" title="Prompts — the assembled message sequence sent to the model">Prompts</button>
-    </nav>
-
-    <div data-inspect-pane="flow">
-      <div class="group">
-        <div id="flow" class="diagram"></div>
-      </div>
-    </div>
-
-    <div data-inspect-pane="plugins" hidden>
-      <div class="group">
-        <div class="field">
-          <label>Plugins</label>
+    <div class="group">
+      <div class="field">
+        <label>Messages</label>
+        <div class="inspect-prompts-pane">
           <p class="hint">
-            What the tree is wired with, plugin by plugin, and its state. Pick a plugin for its
-            dependency tree: the services it <strong>needs</strong> and who provides each, what it waits
-            for when nobody does, and the whole chain that goes down with it.
+            The assembled message sequence for this chat: the composed system prompt, any compressed
+            summary, the runtime snapshots each prompt travels with, and the model-visible history in
+            send order. Pick a message to read its full prompt. This pane reads the request before
+            automatic compaction or tool-output trimming, so a request near the window limit may be
+            shortened when it is actually sent. Attachments appear as metadata only; their bytes are
+            resolved when the request is sent.
           </p>
-          <div class="table-scroll"><table id="pg-deps"></table></div>
-        </div>
-        <div class="field" id="pg-detail-wrap" hidden>
-          <label id="pg-detail-title">Dependency tree</label>
-          <pre id="pg-detail" class="pr-view"></pre>
-        </div>
-      </div>
-    </div>
-
-    <div data-inspect-pane="prompts" hidden>
-      <div class="group">
-        <div class="field">
-          <label>Prompts</label>
-          <div class="inspect-prompts-pane">
-            <p class="hint">
-              The assembled message sequence for this chat: the composed system prompt, any compressed
-              summary, the runtime snapshots each prompt travels with, and the model-visible history in
-              send order. Pick a message to read its full prompt. This pane reads the request before
-              automatic compaction or tool-output trimming, so a request near the window limit may be
-              shortened when it is actually sent. Attachments appear as metadata only; their bytes are
-              resolved when the request is sent.
-            </p>
-            <div id="inspect-prompts-meta" class="inspect-prompts-meta"></div>
-            <div id="inspect-prompts-list" class="inspect-message-list" role="list" aria-label="Assembled messages"></div>
-            <div class="row">
-              <button class="secondary" id="inspect-prompts-refresh" type="button" title="Rebuild the message sequence from the current chat">Refresh</button>
-            </div>
+          <div id="inspect-prompts-meta" class="inspect-prompts-meta"></div>
+          <div id="inspect-prompts-list" class="inspect-message-list" role="list" aria-label="Assembled messages"></div>
+          <div class="row">
+            <button class="secondary" id="inspect-prompts-refresh" type="button" title="Rebuild the message sequence from the current chat">Refresh</button>
           </div>
         </div>
       </div>
     </div>
-
-    </section>
+  </section>
 
   <section data-pane="mcp" hidden>
     <h1 class="page-title">MCP</h1>
@@ -2431,7 +2385,10 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
           from the workspace's <span class="mono">cordis.yml</span> when it is trusted, or from yours —
           a later file overrides an earlier one. Turning a plugin off writes into the workspace's list
           when the workspace is trusted, or into yours otherwise — the same change you could make by
-          hand, and the same place a plugin of your own is mounted from.
+          hand, and the same place a plugin of your own is mounted from. A Path button holds the
+          resolved file; hover it to read the path. Pick a plugin name for its dependency tree: the
+          services it needs and who provides each, what it waits for when nobody does, and the whole
+          chain that goes down with it.
         </p>
         <div class="plugin-config">
           <div class="plugin-config-head">
@@ -2470,6 +2427,10 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
           <label class="check"><input type="checkbox" id="checkpoints-on" data-key="checkpoints" /></label>
         </div>
         <div class="table-scroll"><table id="plugins"></table></div>
+        <div class="field" id="pg-detail-wrap" hidden>
+          <label id="pg-detail-title">Dependency tree</label>
+          <pre id="pg-detail" class="pr-view"></pre>
+        </div>
       </div>
     </div>
   </section>
@@ -2477,15 +2438,23 @@ ${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin depe
   <section data-pane="tools" hidden>
     <h1 class="page-title">Tools</h1>
     <div class="group">
-      <div class="field">
-        <label>Tools</label>
-        <p class="hint">Every registered tool with what it needs. The work mode decides which capabilities exist; the tool approval policy and sandbox mode decide what happens to a call. Hover a row for the tool's description.</p>
-        <div class="table-scroll"><table id="tools"></table></div>
+      <p class="hint" id="tools-note"></p>
+      <div id="tl-wrap">
+        <div class="field">
+          <label>Registered tools</label>
+          <p class="hint">Every registered tool, in the order the request declares them. Switch a tool off to keep it out of the request; pick a row to read its definition. Capability, network and workspace decide whether the current chat can offer it.</p>
+          <p class="hint" id="tl-chat"></p>
+          <div id="tl-list"></div>
+        </div>
+      </div>
+      <div class="row">
+        <button class="primary" id="tl-save" type="button" title="Write this tool layout to settings">Save</button>
+        <button class="secondary" id="tl-reset" type="button" title="Turn every tool on and restore alphabetical order">Reset to defaults</button>
+        <button class="secondary" id="tl-refresh" type="button" title="Read the tools again">Refresh</button>
       </div>
     </div>
   </section>
   </main>
-<script nonce="${nonce}" src="${mermaid}"></script>
 <script nonce="${nonce}" src="${script}" data-scope="${scope.defaultScope}" data-folder-open="${scope.folderOpen}" data-trusted="${scope.trusted}" data-user-file="${escapeHtml(scope.userFile)}" data-workspace-file="${escapeHtml(scope.workspaceFile)}" data-session-available="${scope.sessionAvailable ? 'true' : 'false'}" data-session-title="${escapeHtml(scope.sessionTitle ?? '')}"></script>
 </body>
 </html>`;

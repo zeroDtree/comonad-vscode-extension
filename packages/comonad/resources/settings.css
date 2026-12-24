@@ -521,10 +521,6 @@ body.resizing {
 	min-width: 460px;
 }
 
-#tools {
-	min-width: 420px;
-}
-
 #plugins {
 	min-width: 620px;
 }
@@ -675,43 +671,6 @@ body.resizing {
 	outline-offset: 1px;
 }
 
-/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin dependency view and the assembled messages. */
-#inspect-tabs {
-	display: flex;
-	gap: 2px;
-	flex-wrap: wrap;
-	border-bottom: 1px solid var(--st-border);
-	margin-bottom: 10px;
-}
-
-.subtab {
-	background: transparent;
-	border: 0;
-	border-bottom: 2px solid transparent;
-	padding: 5px 10px 6px;
-	margin-bottom: -1px;
-	font: inherit;
-	font-size: 12.5px;
-	white-space: nowrap;
-	color: var(--st-muted);
-	cursor: pointer;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-}
-
-.subtab:hover {
-	color: var(--vscode-foreground);
-	background: var(--st-hover);
-	border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
-}
-
-.subtab.is-on {
-	color: var(--vscode-foreground);
-	font-weight: 500;
-	border-bottom-color: var(--st-accent);
-}
-
 /* A button that reads as a link: the toolbar's quiet actions, and every row's own controls. */
 .link {
 	background: transparent;
@@ -780,6 +739,9 @@ body.resizing {
 	grid-column: 1;
 	grid-row: 2;
 	margin: 0;
+}
+.field.field--row > .hint ~ .hint {
+	grid-row: 3;
 }
 .field.field--row > .control,
 .field.field--row > .check,
@@ -1206,155 +1168,17 @@ button.icon.danger:hover {
 	min-height: 340px;
 }
 
-#flow {
-	min-height: 460px;
-	/* The gate flow is a long spine: give it the height it needs before it scrolls. */
-	max-height: 82vh;
-}
-
-/* Mermaid output: the graph preview and the gate flow. Block layout, so an svg with `width: 100%`
-   resolves against the pane instead of collapsing inside a shrink-to-fit flex box. */
-.diagram {
-	border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.25));
-	border-radius: 4px;
-	padding: 10px;
-	min-height: 240px;
-	max-height: 70vh;
-	overflow: auto;
-	text-align: center;
-}
-
-.diagram:empty::after {
-	content: 'The diagram appears here.';
-	font-size: 12px;
-	opacity: 0.45;
-}
-
-.diagram svg {
-	max-width: 100%;
-	height: auto;
-}
-
-/* The flow fills its card: the group is the only frame, so it draws no padding ring and the diagram
-   no second border inside it. Two frames with a gutter between them was the only thing separating
-   the same box from itself. */
-[data-inspect-pane='flow'] > .group {
-	padding: 0;
-	overflow: hidden;
-}
-
-[data-inspect-pane='flow'] .diagram {
-	border: 0;
-	border-radius: 0;
-}
-
-/* The diagram answers a click by opening the enlarged view; the pointer says so before the click. */
-.diagram.is-zoomable {
-	cursor: zoom-in;
-}
-
-.diagram.is-zoomable:focus-visible {
-	outline: 2px solid var(--st-accent);
-	outline-offset: -2px;
-}
-
-/* The enlarged diagram: a sheet over the whole settings document with its own toolbar. The clone
-   is sized from the viewBox and scrolls natively, so zooming never reflows the page underneath. */
-.zoom {
-	position: fixed;
-	inset: 0;
-	z-index: 50;
-	display: flex;
-	flex-direction: column;
-	background: rgba(0, 0, 0, 0.6);
-}
-
-.zoom-bar {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 6px 10px;
-	border-bottom: 1px solid var(--st-border);
-	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-	color: var(--vscode-foreground);
-}
-
-.zoom-title {
-	flex: 1;
-	min-width: 0;
-	margin-right: 6px;
-	font-size: var(--st-small);
-	font-weight: 600;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.zoom-pct {
-	min-width: 42px;
-	text-align: center;
-	font-size: var(--st-small);
-	font-variant-numeric: tabular-nums;
-	color: var(--st-muted);
-}
-
-button.zoom-button {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	height: 24px;
-	min-width: 24px;
-	padding: 0 7px;
-	border: 1px solid transparent;
-	border-radius: var(--st-radius-sm);
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	font-size: var(--st-text);
-	cursor: pointer;
-}
-
-button.zoom-button:hover {
-	background: var(--st-hover);
-}
-
-button.zoom-button:focus-visible {
-	outline: 1px solid var(--st-accent);
-	outline-offset: 1px;
-}
-
-/* The sheet is opaque: the mermaid theme is picked for light or dark, and a transparent sheet
-   would put a light diagram on a darkened page (or a dark one on a light page). */
-.zoom-body {
-	flex: 1;
-	overflow: auto;
-	padding: 20px;
-	background: var(--vscode-editor-background);
-}
-
-/* Auto margins centre the sheet while it fits and collapse to zero when it overflows, so a zoomed
-   diagram can still be scrolled to its left edge. */
-.zoom-stage {
-	margin: 0 auto;
-}
-
-.zoom-stage svg {
-	display: block;
-	width: 100%;
-	height: 100%;
-	max-width: none !important;
-}
-
-
 /* ------------------------------------------------------------------ prompts */
 
 /* The Prompts tab: the list is the page's only column. A row's detail opens in its own sheet
    (below) rather than in a second column that squeezes the list. */
-#pr-wrap {
+#pr-wrap,
+#tl-wrap {
 	display: block;
 }
 
-#pr-list {
+#pr-list,
+#tl-list {
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
@@ -1367,7 +1191,8 @@ button.zoom-button:focus-visible {
 	padding: 4px;
 }
 
-#pr-list h3 {
+#pr-list h3,
+#tl-list h3 {
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -1379,7 +1204,8 @@ button.zoom-button:focus-visible {
 	color: var(--st-muted);
 }
 
-#pr-list .pr-count {
+#pr-list .pr-count,
+#tl-list .pr-count {
 	font-weight: 400;
 	opacity: 0.7;
 }
@@ -1450,7 +1276,7 @@ button.zoom-button:focus-visible {
 	word-break: break-word;
 }
 
-/* Inspect → Prompts: the assembled message sequence as a color-coded list. The pane is a
+/* Prompts → Messages: the assembled message sequence as a color-coded list. The pane is a
    dedicated block stack; the generic .field is a flex column and is too easy to squeeze when a
    long title or a wide message row participates in its intrinsic sizing. */
 .inspect-prompts-pane {
@@ -1692,47 +1518,57 @@ button.zoom-button:focus-visible {
 
 /* The Prompts tab's rows are editable cards, not the old read-only buttons: a switch, the name,
    a note and the move buttons share the row, and the whole card is the drag target. */
-#pr-list .pr-item {
+#pr-list .pr-item,
+#tl-list .pr-item {
 	border: 1px solid transparent;
 	border-radius: var(--st-radius-sm);
 }
 
-#pr-list .pr-item.is-off .pr-row {
+#pr-list .pr-item.is-off .pr-row,
+#tl-list .pr-item.is-off .pr-row {
 	opacity: 0.55;
 }
 
-#pr-list .pr-item.is-dragging {
+#pr-list .pr-item.is-dragging,
+#tl-list .pr-item.is-dragging {
 	opacity: 0.4;
 }
 
-#pr-list .pr-item.is-drop-target {
+#pr-list .pr-item.is-drop-target,
+#tl-list .pr-item.is-drop-target {
 	border-color: var(--st-accent);
 	box-shadow: inset 0 2px 0 var(--st-accent);
 }
 
-#pr-list .pr-item[draggable='true'] .pr-row {
+#pr-list .pr-item[draggable='true'] .pr-row,
+#tl-list .pr-item[draggable='true'] .pr-row {
 	cursor: grab;
 }
 
-#pr-list .pr-row .switch {
+#pr-list .pr-row .switch,
+#tl-list .pr-row .switch {
 	flex: 0 0 auto;
 }
 
-#pr-list .pr-controls {
+#pr-list .pr-controls,
+#tl-list .pr-controls {
 	display: flex;
 	flex: 0 0 auto;
 	gap: 2px;
 }
 
-#prompts-note {
+#prompts-note,
+#tools-note {
 	margin: 0 0 10px;
 }
 
-#prompts-note .secondary {
+#prompts-note .secondary,
+#tools-note .secondary {
 	margin-left: 6px;
 }
 
-#pr-list .pr-row .pr-name {
+#pr-list .pr-row .pr-name,
+#tl-list .pr-row .pr-name {
 	background: none;
 	border: 0;
 	padding: 0;
@@ -2180,18 +2016,22 @@ tr:hover td {
 	margin-top: 6px;
 }
 
-/* ---------------------------------------------------- plugin dependency table */
+/* ---------------------------------------------------- plugin dependency tree */
 
-#pg-deps {
-	font-size: var(--st-small);
-}
-
-#pg-deps td {
-	vertical-align: top;
-}
-
-#pg-deps .pg-row {
+#plugins .pg-row {
 	cursor: pointer;
+}
+
+#plugins td:nth-child(1),
+#plugins td:nth-child(2),
+#plugins td:nth-child(3),
+#plugins td:nth-child(4) {
+	white-space: nowrap;
+}
+
+#plugins .plugin-path {
+	padding: 0 8px;
+	font-size: var(--st-small);
 }
 
 #pg-detail {

@@ -33,7 +33,8 @@ export type SettingsGuestMessage =
 	| { type: 'pluginTree'; id?: string }
 	| { type: 'prompts' }
 	| { type: 'inspectPrompts' }
-	| { type: 'savePrompts'; prompts?: unknown; toolPrompts?: unknown; scope?: string }
+	| { type: 'savePrompts'; prompts?: unknown; scope?: string }
+	| { type: 'saveTools'; toolPrompts?: unknown; scope?: string }
 	| { type: 'openConfig'; scope?: string };
 
 export type SettingsHostMessage = {

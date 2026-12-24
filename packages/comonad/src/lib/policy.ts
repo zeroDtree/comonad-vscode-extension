@@ -732,7 +732,7 @@ export interface PolicyInput {
 	env: GateEnvironment;
 	/** Whether this turn offers tools at all (the core layout's Tools block or a preset's row). */
 	toolsEnabled: boolean;
-	/** Whether a tool is switched on in Prompts. */
+	/** Whether a tool is switched on in Tools. */
 	toolEnabled: (name: string) => boolean;
 	/** The tool names this turn actually offered the model; a call outside it is rejected even
 	 * when the policy would allow it. Absent means the turn did not restrict what it offered. */
@@ -765,7 +765,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
 	}
 	const disabled = input.calls.find((call) => !input.toolEnabled(call.name));
 	if (disabled) {
-		return rejectAll(`tool ${disabled.name} is switched off in Prompts`, 'tool-switch');
+		return rejectAll(`tool ${disabled.name} is switched off in Tools`, 'tool-switch');
 	}
 	const notAllowed = input.allowed
 		? input.calls.find((call) => !input.allowed!.has(call.name))
@@ -825,132 +825,6 @@ export function evaluatePolicy(input: PolicyInput): PolicyResult {
 		calls,
 		...(batch.escalated ? { escalated: true } : {}),
 	};
-}
-
-/**
- * Mermaid source for the tool-call pipeline, generated from the tables above so the diagram shown
- * in the settings panel's Flow tab cannot drift from `gateCall`.
- *
- * The frames are the layers the user configures: the capability check, the user's rules, the tool
- * approval policy, the dangerous-command policy and the approval response policy. The sandbox is
- * the executor's last step.
- * Every branch ends in its own `Rejected` / `Asks you` / `Runs` node directly below it; only edges
- * whose two ends are both inside a frame are written inside that frame, because mermaid pulls both
- * ends of an inner edge into the subgraph.
- */
-export function gateFlow(): string {
-	return [
-		'flowchart TD',
-		// `call` and `end` are mermaid keywords, so the entry node is `entry`. Hexagons keep a long
-		// label from making the chart taller than the pane the way diamonds do.
-		'  entry(["a tool call"])',
-		'',
-		'  subgraph cap["capability"]',
-		'    direction TB',
-		'    mode{{"work mode grants it?"}}',
-		'    net{{"network allowed?"}}',
-		'    feasible{{"sandbox can enforce it?"}}',
-		'    mode -- yes --> net',
-		'    net -- yes --> feasible',
-		'  end',
-		'',
-		'  entry --> mode',
-		'  mode -- no --> capReject(["Rejected"])',
-		'  net -- no --> netReject(["Rejected"])',
-		'  feasible -- no --> feasibleReject(["Rejected"])',
-		'  feasible -- yes --> deny',
-		'',
-		'  subgraph rules["user rules"]',
-		'    direction TB',
-		'    deny{{"deny rule?"}}',
-		'    askRule{{"ask rule?"}}',
-		'    allow{{"allow rule?"}}',
-		'    deny -- no --> askRule',
-		'    askRule -- no --> allow',
-		'  end',
-		'',
-		'  deny -- yes --> denyReject(["Rejected"])',
-		'  askRule -- yes --> askRuleAsk(["Asks you"])',
-		'  allow -- yes --> allowRun(["Runs"])',
-		'  allow -- no --> which',
-		'',
-		'  subgraph policy["tool approval policy"]',
-		'    direction TB',
-		'    which{{"no rule matched — which policy?"}}',
-		'    manual["manual"]',
-		'    whitelist["whitelist_accept"]',
-		'    blacklist["blacklist_reject"]',
-		'    accept["universal_accept"]',
-		'    rejectAll["universal_reject"]',
-		'    which --> manual',
-		'    which --> whitelist',
-		'    which --> blacklist',
-		'    which --> accept',
-		'    which --> rejectAll',
-		'    whitelist --> whitelistQ{{"whitelisted capability?"}}',
-		'    blacklist --> blacklistQ{{"blacklisted capability?"}}',
-		'    blacklistQ -- no --> blacklistDanger{{"dangerous command?"}}',
-		'    accept --> acceptDanger{{"dangerous command?"}}',
-		'  end',
-		'',
-		'  manual --> manualAsk(["Asks you"])',
-		'  whitelistQ -- yes --> whitelistRun(["Runs"])',
-		'  whitelistQ -- no --> whitelistAsk(["Asks you"])',
-		'  blacklistQ -- yes --> blacklistReject(["Rejected"])',
-		'  blacklistDanger -- no --> blacklistRun(["Runs"])',
-		'  acceptDanger -- no --> acceptRun(["Runs"])',
-		'  rejectAll --> rejectAllNode(["Rejected"])',
-		'  manualAsk --> toAsk',
-		'  whitelistAsk --> toAsk',
-		'',
-		'  subgraph danger["dangerous commands"]',
-		'    direction TB',
-		'    dangerWhich{{"dangerous commands policy?"}}',
-		'    llmReview["independent LLM review"]',
-		'  end',
-		'',
-		'  acceptDanger -- yes --> dangerWhich',
-		'  blacklistDanger -- yes --> dangerWhich',
-		'  dangerWhich -- ask --> dangerAsk(["Asks you"])',
-		'  dangerWhich -- allow --> dangerRun(["Runs"])',
-		'  dangerWhich -- llm_review --> llmReview',
-		'  llmReview -- allow --> reviewRun(["Runs"])',
-		'  llmReview -- decline --> reviewAsk(["Asks you"])',
-		'  llmReview -- unavailable --> reviewUnavailable(["Asks you"])',
-		'  dangerAsk --> toAsk',
-		'',
-		'  subgraph response["approval response policy"]',
-		'    direction TB',
-		'    toAsk["submit approval request"]',
-		'    responseQ{{"ask or never?"}}',
-		'    responder{{"a surface answers?"}}',
-		'    verdict{{"approved?"}}',
-		'    toAsk --> responseQ',
-		'    responseQ -- ask --> responder',
-		'    responder -- yes --> verdict',
-		'  end',
-		'',
-		'  responseQ -- never --> neverReject(["Rejected"])',
-		'  responder -- no --> noResponder(["Rejected"])',
-		'  verdict -- no --> verdictReject(["Rejected"])',
-		'  verdict -- yes --> sandbox["sandbox mode limits this call"]',
-		'  whitelistRun --> sandbox',
-		'  blacklistRun --> sandbox',
-		'  acceptRun --> sandbox',
-		'  allowRun --> sandbox',
-		'',
-		'  style cap fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
-		'  style rules fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
-		'  style policy fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
-		'  style response fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
-		'  style danger fill:transparent,stroke:#8a8a8a,stroke-dasharray:4 4',
-		'  classDef reject fill:#6d2f2f,stroke:#c26060,color:#ffffff',
-		'  classDef confirm fill:#6d5620,stroke:#d5a33a,color:#ffffff',
-		'  classDef run fill:#1e5c39,stroke:#43b581,color:#ffffff',
-		'  class capReject,netReject,feasibleReject,denyReject,blacklistReject,rejectAllNode,neverReject,noResponder,verdictReject reject',
-		'  class askRuleAsk,manualAsk,whitelistAsk,dangerAsk,reviewAsk,reviewUnavailable,toAsk confirm',
-		'  class allowRun,whitelistRun,blacklistRun,acceptRun,dangerRun,reviewRun,sandbox run',
-	].join('\n');
 }
 
 /** Every pattern that makes a shell command dangerous, with the reason shown to the user and reviewer. */

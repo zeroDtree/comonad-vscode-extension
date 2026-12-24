@@ -128,7 +128,7 @@ export class Tools extends Service {
 	}
 
 	/**
-	 * Every registered tool in the user's order, with its switch from the Prompts tab. A tool the
+	 * Every registered tool in the user's order, with its switch from the Tools tab. A tool the
 	 * saved layout does not mention yet follows the configured ones, switched on, alphabetically.
 	 */
 	layout(): { tool: ToolSpec; enabled: boolean }[] {
@@ -136,7 +136,7 @@ export class Tools extends Service {
 		return mergeToolLayout(this.all(), entries);
 	}
 
-	/** Whether the Prompts tab's switch lets this tool be offered. A tool not in the layout is on. */
+	/** Whether the Tools tab's switch lets this tool be offered. A tool not in the layout is on. */
 	isEnabled(name: string): boolean {
 		return this.layout().find((entry) => entry.tool.name === name)?.enabled !== false;
 	}
@@ -193,7 +193,7 @@ export class Tools extends Service {
 			return { content: `Error: ${reason}`, isError: true };
 		}
 		if (!this.isEnabled(call.name)) {
-			const reason = `tool ${call.name} is switched off in Prompts`;
+			const reason = `tool ${call.name} is switched off in Tools`;
 			refuseTrace('capability', reason, 'tool-switch');
 			return { content: `Error: ${reason}`, isError: true };
 		}

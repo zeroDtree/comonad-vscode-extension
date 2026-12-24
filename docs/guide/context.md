@@ -111,7 +111,7 @@ the recent tail; the summary is always included, so it cannot be filtered away:
 The **Display** setting (Settings → UI → Display) only changes what you see; Context changes what
 the model receives.
 
-**Settings → Inspect → Prompts** shows the assembled message sequence for the active chat as a
+**Settings → Prompts → Messages** shows the assembled message sequence for the active chat as a
 color-coded list: the system prompt, any compressed summary, runtime snapshots and the model-visible
 history in send order. Pick a message to read its full prompt. It is a preview before automatic
 compaction and tool-output trimming, so a request at the window limit may be shortened when it is

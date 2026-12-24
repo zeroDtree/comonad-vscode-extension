@@ -1,7 +1,8 @@
 # Tools
 
 Every tool declares a **capability**, whether it needs **network**, and whether it needs a
-**workspace**. The registry filters by all three before the model ever sees it.
+**workspace**. The registry filters by all three before the model ever sees it. Switch a tool off
+or change its order in **Settings → Tools**.
 
 ## Catalog
 

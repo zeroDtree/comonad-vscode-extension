@@ -14,10 +14,7 @@ import { DEFAULT_GRAPH_SOURCE, parseGraphSource } from '../lib/mermaid';
 import { asReasoningEffort } from '../lib/effort';
 import { isLoopbackBase, normalizeEndpoint } from '../lib/endpoint';
 import {
-	APPROVAL_LABELS,
-	APPROVAL_RESPONSE_LABELS,
 	gateCalls,
-	gateFlow,
 	inspectDanger,
 	isDangerous,
 	MODE_CAPS,
@@ -3068,69 +3065,70 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('Prompts is a top-level tab: Comonad blocks and tool definitions, editable and sortable', () => {
+	test('Prompts edits Comonad blocks and previews the assembled messages', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
-		// Prompts is a first-class editing tab; Inspect has its own read-only assembled-message view.
 		assert.match(panel, /tabButton\('prompts'/, 'the panel has a Prompts tab');
 		assert.match(panel, /data-pane="prompts"/, 'and a pane for it');
-		assert.match(panel, /data-inspect="prompts"/, 'Inspect has the assembled-message sub-tab');
-		assert.match(panel, /data-inspect-pane="prompts"/, 'and a pane for it');
-		assert.match(panel, /tabButton\('inspect'/, 'Inspect is still there');
-		assert.match(panel, /data-inspect="flow"[^>]*>Tool Policy Flow \(TPF\)</, 'with the tool policy flow');
-		assert.match(panel, /data-inspect="plugins"/, 'and the plugin dependency view');
+		assert.match(panel, /<label>Comonad blocks<\/label>/, 'the editor lists Comonad blocks');
+		assert.match(panel, /<label>Messages<\/label>/, 'and the assembled message preview');
+		assert.ok(!/tabButton\('inspect'/.test(panel), 'Inspect is no longer a settings tab');
+		assert.ok(!/data-inspect=/.test(panel), 'and it has no Inspect sub-tabs');
+		assert.ok(!/Tool Policy Flow/.test(panel), 'the policy flow stays in the docs');
 
 		assert.match(panel, /case 'prompts'/, 'the host answers the prompt list’s request on demand');
-		assert.match(panel, /case 'savePrompts'/, 'and writes the edited layout back');
+		assert.match(panel, /case 'savePrompts'/, 'and writes the edited block layout back');
+		assert.match(panel, /case 'inspectPrompts'/, 'and the assembled-message preview');
 		assert.match(panel, /ctx\.agent\.promptBlocks/, 'with the agent’s own named blocks');
-		assert.match(panel, /ctx\.tools\.layout/, 'and every tool in the user’s order');
-		assert.match(panel, /parameters: tool\.parameters/, 'with each tool’s definition, schema included');
+		assert.match(panel, /ctx\.agent\.promptPreview\(\)/, 'and the assembled messages');
 
-		// The list is the pane's only column: a row's detail is a sheet, not a second column.
 		assert.ok(!/id="pr-title"/.test(panel) && !/id="pr-view"/.test(panel), 'no side-by-side preview column');
 
 		const guest = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
-		assert.match(guest, /function showInspect/, 'the guest still switches the Inspect sub-tabs');
 		assert.match(guest, /function renderPrompts/, 'renders the prompt layout');
 		assert.match(guest, /case 'prompts':/, 'and handles the reply');
-		assert.ok(guest.includes("'Comonad'") && guest.includes("'Tools'"), 'the list has the two groups');
 		assert.match(guest, /function openPromptDialog/, 'a row opens its own sheet');
 		assert.match(guest, /pr-prefix/, 'where a Comonad row edits its static prefix');
 		assert.ok(!/function renderPromptPreview/.test(guest), 'the old side-column preview is gone');
 		assert.match(guest, /promptDrag/, 'rows can be dragged into a new order');
-		assert.match(guest, /savePrompts/, 'and the layout is saved as a whole');
-		// Mermaid measures its container, so the flow may only be drawn while it is on screen.
-		assert.match(guest, /activeTab !== 'inspect' \|\| activeInspect !== 'flow'/, 'the flow only draws while its sub-tab shows');
-
-		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.css'), 'utf8');
-		assert.match(css, /#inspect-tabs\s*\{/, 'the sub-tab strip has its own rule');
-		assert.match(css, /#pr-wrap\s*\{/, 'the tab has its own layout');
-		assert.match(css, /\.pr-row\s*\{/, 'with a row per prompt');
-		assert.match(css, /\.pr-item\s*\{/, 'and a card that can be dragged');
-		assert.match(css, /\.pr-dialog\s*\{/, 'the row sheet has its own overlay');
-	});
-
-	test('Inspect has a Prompts sub-tab for the assembled message sequence', () => {
-		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
-		const guest = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
-		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.css'), 'utf8');
-		assert.match(panel, /data-inspect="prompts"[^>]*>Prompts</, 'Inspect has a Prompts sub-tab');
-		assert.match(panel, /data-inspect-pane="prompts" hidden/, 'and a pane for it');
-		assert.match(panel, /class="inspect-prompts-pane"/, 'the pane has its own layout container');
-		assert.match(panel, /id="inspect-prompts-list"/, 'and a message list, not a raw <pre>');
-		assert.ok(!/<pre id="inspect-prompts"/.test(panel), 'the old JSON dump is gone');
-		assert.match(panel, /case 'inspectPrompts'/, 'the host answers the pane request on demand');
-		assert.match(panel, /ctx\.agent\.promptPreview\(\)/, 'with the agent’s assembled messages');
+		assert.match(guest, /savePrompts/, 'and the block layout is saved on its own');
 		assert.match(guest, /function renderInspectPrompts\(/, 'the guest renders the message sequence');
 		assert.ok(!/JSON\.stringify\(preview\.messages/.test(guest), 'the pane is a list, not a JSON dump');
 		assert.match(guest, /function messagePreviewText\(/, 'it builds a one-line preview per message');
 		assert.match(guest, /function openInspectMessageDialog\(/, 'and opens the full message dialog');
 		assert.match(guest, /type: 'inspectPrompts'/, 'and asks for it when the tab opens');
 		assert.match(guest, /case 'inspectPrompts':/, 'and caches the answer');
+		assert.ok(!/function showInspect/.test(guest), 'there is no Inspect sub-tab switch');
+
+		const css = readFileSync(join(__dirname, '..', '..', 'resources', 'settings.css'), 'utf8');
+		assert.match(css, /#pr-wrap,/, 'the tab has its own layout');
+		assert.match(css, /\.pr-row\s*\{/, 'with a row per prompt');
+		assert.match(css, /\.pr-item\s*\{/, 'and a card that can be dragged');
+		assert.match(css, /\.pr-dialog\s*\{/, 'the row sheet has its own overlay');
+		assert.match(panel, /class="inspect-prompts-pane"/, 'the message pane has its own layout container');
+		assert.match(panel, /id="inspect-prompts-list"/, 'and a message list, not a raw <pre>');
+		assert.ok(!/<pre id="inspect-prompts"/.test(panel), 'the old JSON dump is gone');
 		assert.match(css, /\.inspect-prompts-pane\s*\{[^}]*width:\s*100%/, 'the pane has an explicit full width');
 		assert.match(css, /\.inspect-message-list\s*\{[^}]*width:\s*100%/, 'and so does the message list');
 		for (const role of ['system', 'user', 'assistant', 'tool']) {
 			assert.match(css, new RegExp('\\.inspect-message-' + role + '\\b'), `the ${role} role has its own color class`);
 		}
+	});
+
+	test('Tools is the catalog: switches, order, offered reason and definitions', () => {
+		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
+		const guest = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
+		assert.match(panel, /tabButton\('tools'/, 'the panel has a Tools tab');
+		assert.match(panel, /data-pane="tools"/, 'and a pane for it');
+		assert.match(panel, /id="tl-list"/, 'with the editable tool list');
+		assert.match(panel, /case 'saveTools'/, 'the host writes the tool layout back');
+		assert.match(panel, /ctx\.tools\.layout/, 'every tool in the user’s order');
+		assert.match(panel, /parameters: tool\.parameters/, 'with each tool’s definition, schema included');
+		assert.match(panel, /network: tool\.needsNetwork/, 'and whether it needs the network');
+		assert.match(panel, /workspace: tool\.needsWorkspace/, 'and whether it needs a workspace');
+		assert.match(guest, /function renderTools/, 'the guest renders the catalog');
+		assert.match(guest, /function saveTools/, 'and saves the tool switches');
+		assert.match(guest, /type: 'saveTools'/, 'through the tool save message');
+		assert.ok(!/table\(\$\('tools'\)/.test(guest), 'the old read-only tools table is gone');
 	});
 
 	test('the agent previews the assembled message sequence', async () => {
@@ -4792,6 +4790,8 @@ suite('Cordis kernel', () => {
 		assert.match(script, /function renderPlugins\(/, 'the pane renders the list');
 		assert.match(script, /action: 'toggle'/, 'with a button per row');
 		assert.match(script, /action: 'uninstall'/, 'and an Uninstall one for a row that is not built in');
+		assert.match(script, /plugin-path/, 'a resolved file is a Path button');
+		assert.match(script, /pathButton\.dataset\.tip = row\.target/, 'whose hover tip carries the full path');
 		assert.match(panel, /installedDirOf\(/, 'the confirmation says what an uninstall would delete');
 		assert.match(panel, /\.uninstall\(/, 'and the host undoes the install');
 		assert.match(script, /plugin-error/, 'and a row that did not load says so');
@@ -4808,18 +4808,16 @@ suite('Cordis kernel', () => {
 		assert.match(script, /agent\.risk/, 'and the risk');
 	});
 
-	test('the Inspect tab holds the dependency table, and no diagram of it', () => {
+	test('the Plugins tab opens a dependency tree from a row, and draws no diagram of it', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
 		const script = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
-		assert.match(panel, /data-inspect="plugins"/, 'Inspect has a Plugins sub-tab');
-		assert.match(panel, /data-inspect-pane="plugins" hidden/, 'and a pane for it');
+		assert.match(panel, /data-pane="plugins"/, 'the Plugins tab is the plugin list');
+		assert.match(panel, /id="pg-detail-wrap"/, 'and holds the dependency tree');
 		assert.match(panel, /case 'pluginTree'/, 'the host answers the per-row drill-down');
 		assert.match(panel, /dependencies = pluginDependencies\(\)|dependencies: pluginDependencies\(\)/, 'and pushes what the table is built from');
-		assert.match(script, /function renderPluginDeps\(/, 'the pane is a table');
-		assert.match(script, /for \(const header of \['plugin', 'state'\]\)/, 'the table lists the plugin and its state only');
-		assert.ok(!/row\.group \|\|/.test(script), 'the layer column is not rendered');
-		assert.ok(!/row\.provides\.join/.test(script), 'the provides column is not rendered');
-		assert.match(script, /action: \'pluginTree\'|type: 'pluginTree'/, 'whose rows can be picked');
+		assert.match(script, /function renderPlugins\(/, 'the pane is a table');
+		assert.match(script, /type: 'pluginTree'/, 'whose rows can be picked');
+		assert.ok(!/function renderPluginDeps\(/.test(script), 'there is no second plugin table');
 		// The diagram was asked for and then not wanted: nothing here may draw the tree as Mermaid.
 		assert.ok(!/pg-graph|pluginGraph|schedulePluginGraph/.test(panel), 'the host sends no diagram');
 		assert.ok(!/pg-graph|pluginGraph|schedulePluginGraph|pg-focus/.test(script), 'and the pane draws none');
@@ -5209,9 +5207,21 @@ suite('Cordis kernel', () => {
 			assert.match(document, /data-scope="workspace"/, 'and the workspace scope');
 			assert.match(document, /data-scope="session"/, 'and the per-chat session scope');
 			assert.match(document, /data-session-available="false"/, 'the first paint knows whether a chat exists');
-			assert.match(document, /id="agent-model"/, 'the Agent tab shows the current model');
-			assert.match(document, /id="agent-model-open"/, 'and sends model edits to the Models tab');
+			assert.ok(!document.includes('id="agent-model"'), 'the Agent tab no longer repeats the current model');
+			assert.ok(!document.includes('id="agent-model-open"'), 'and no longer sends model edits through a jump button');
+			assert.match(document, /id="model"[^>]*data-key="model"/, 'Models holds the default model');
+			assert.match(document, /id="reasoning-effort"/, 'reasoning is editable in settings');
+			assert.match(document, /id="context-window"/, 'and so is the context window');
+			assert.ok(
+				document.indexOf('data-pane="models"') < document.indexOf('id="reasoning-effort"') &&
+					document.indexOf('id="reasoning-effort"') < document.indexOf('data-pane="policies"'),
+				'Reasoning sits on the Models pane',
+			);
 			assert.match(document, /class="tab-group">Setup/, 'the sidebar groups everyday pages');
+			assert.match(document, /class="tab-group">Chat[\s\S]*data-tab="prompts"/, 'Prompts sits with the chat pages');
+			assert.match(document, /class="tab-group">Extend[\s\S]*data-tab="tools"/, 'Tools sits with the extend pages');
+			assert.ok(!document.includes('class="tab-group">Inspect'), 'there is no Inspect group');
+			assert.ok(!document.includes('data-tab="inspect"'), 'and no Inspect tab');
 			assert.match(document, /id="mcp-list"/, 'MCP has a server list');
 			assert.match(document, /id="reasoning-effort"/, 'reasoning is editable in settings');
 			assert.match(document, /data-scope="workspace"[^>]*aria-checked="true"/, 'a trusted folder opens on workspace');
@@ -5242,7 +5252,7 @@ suite('Cordis kernel', () => {
 			);
 			assert.match(document, /class="tab-icon"/, 'and every tab carries an icon');
 			const scripts = [...document.matchAll(/<script nonce="[^"]*" src="([^"]+)"/g)].map((match) => basename(decodeURIComponent(match[1])));
-			assert.deepStrictEqual(scripts, ['mermaid.js', 'settings.js'], 'Mermaid is bundled beside the settings client');
+			assert.deepStrictEqual(scripts, ['settings.js'], 'the settings client is the only script');
 			assert.ok(!document.includes('cdn.jsdelivr.net'), 'the settings document does not load a CDN');
 			assert.match(document, /id="plugins-install"/, 'and the host’s own tabs are still there');
 			assert.match(document, /class="inspect-prompts-pane"/, 'and the assembled-message pane container is in the document');
@@ -5295,9 +5305,11 @@ suite('Cordis kernel', () => {
 			assert.match(hostScript, /Applies only to this workspace/, 'the workspace hint says what it overrides');
 			assert.match(hostScript, /Applies only to this chat/, 'the session hint says what it affects');
 			assert.match(hostScript, /SESSION_TABS/, 'the client knows which tabs Session can edit');
+			assert.match(hostScript, /SESSION_TABS = new Set\(\['agent', 'policies', 'models'\]\)/, 'Session can edit the model defaults on Models');
+			assert.match(hostScript, /SESSION_MODEL_CONTROLS/, 'and keeps providers locked on that page');
 			assert.match(hostScript, /function syncScopeControls\(/, 'scope availability has one owner');
 			const showTabBody = hostScript.slice(hostScript.indexOf('function showTab('), hostScript.indexOf('const tabButtons'));
-			assert.match(showTabBody, /syncScopeControls\(\)/, 'a tab switch re-enables Session on Agent/Policies');
+			assert.match(showTabBody, /syncScopeControls\(\)/, 'a tab switch re-enables Session on Agent, Policies and Models');
 			assert.match(hostScript, /sessionConfig/, 'the client keeps the chat-effective config beside the global one');
 			assert.match(hostScript, /configOf/, 'and chooses the right effective view per scope');
 			assert.match(hostScript, /scope: activeScope/, 'every save payload carries the selected scope');
@@ -5926,96 +5938,6 @@ suite('Cordis kernel', () => {
 		} finally {
 			await kernel.dispose();
 		}
-	});
-
-	test('every layer in the flow diagram owns its outcome', () => {
-		const flow = gateFlow();
-		assert.match(flow, /^flowchart TD\n/);
-		for (const gate of [
-			'work mode grants it?',
-			'network allowed?',
-			'sandbox can enforce it?',
-			'deny rule?',
-			'ask rule?',
-			'allow rule?',
-			'no rule matched',
-			'dangerous command?',
-			'dangerous commands policy?',
-			'independent LLM review',
-			'ask or never?',
-			'a surface answers?',
-			'approved?',
-			'sandbox mode limits this call',
-		]) {
-			assert.ok(flow.includes(gate), `flow covers ${gate}`);
-		}
-		assert.ok(flow.includes('whitelisted capability?') && flow.includes('blacklisted capability?'), 'flow covers both lists');
-		for (const policy of Object.keys(APPROVAL_LABELS)) {
-			assert.ok(flow.includes(`["${policy}"]`), `flow has a ${policy} policy node`);
-		}
-		// `call` and `end` are mermaid keywords: the source must not use them as node ids.
-		assert.ok(!/^\s*call[\s[(]/.test(flow) && !/^\s*end\[/m.test(flow), 'flow avoids mermaid keywords');
-
-		// Five frames: the capability preflight, the user's rules, the tool approval policy, the
-		// dangerous-command policy, and the approval response policy for the calls it left open.
-		const box = (id: string): string => {
-			const start = flow.indexOf(`  subgraph ${id}[`);
-			assert.ok(start >= 0, `flow has a ${id} subgraph`);
-			return flow.slice(start, flow.indexOf('\n  end', start));
-		};
-		const cap = box('cap');
-		const rules = box('rules');
-		const policy = box('policy');
-		const danger = box('danger');
-		const response = box('response');
-		for (const gate of ['work mode grants it?', 'network allowed?', 'sandbox can enforce it?']) {
-			assert.ok(cap.includes(gate), `the capability frame holds ${gate}`);
-		}
-		for (const gate of ['deny rule?', 'ask rule?', 'allow rule?']) {
-			assert.ok(rules.includes(gate), `the rules frame holds ${gate}`);
-		}
-		// The policy frame holds the policy question, every policy node and the two list questions.
-		assert.ok(policy.includes('no rule matched'), 'the policy frame holds the policy question');
-		for (const value of Object.keys(APPROVAL_LABELS)) {
-			assert.ok(policy.includes(`["${value}"]`), `the policy frame holds the ${value} node`);
-		}
-		assert.strictEqual((policy.match(/^    which --> /gm) ?? []).length, 5, 'the policy question offers five policies');
-		assert.ok(policy.includes('whitelisted capability?') && policy.includes('blacklisted capability?'), 'the list questions sit inside the frame');
-		assert.ok(!policy.includes('deny rule'), 'the policy frame does not hold the rule gates');
-		assert.ok(
-			danger.includes('dangerous commands policy?') && danger.includes('independent LLM review'),
-			'the danger frame holds the policy question and the reviewer',
-		);
-		assert.ok(flow.includes('dangerWhich -- llm_review'), 'the reviewer branch is named after its policy value');
-		assert.ok(response.includes('ask or never?') && response.includes('a surface answers?'), 'the response frame holds its questions');
-		assert.ok(flow.includes('neverReject') && flow.includes('noResponder'), 'never and an unavailable surface both fail closed');
-
-		// One outcome node per gate, directly below it: no shared sink, so no edge runs across the
-		// chart — every target of an edge is reached exactly once.
-		const declared = [...flow.matchAll(/(\w+)\(\["(Rejected|Asks you|Runs)"\]\)/g)].map((match) => [match[1]!, match[2]!] as const);
-		assert.ok(declared.length >= 14, `every gate owns an outcome, got ${declared.length}`);
-		for (const kind of ['Rejected', 'Asks you', 'Runs']) {
-			assert.ok(declared.filter(([, label]) => label === kind).length >= 3, `several ${kind} nodes`);
-		}
-		const targets = (flow.match(/-->\s*\w+/g) ?? []).map((edge) => edge.replace(/-->\s*/, ''));
-		for (const [id] of declared) {
-			assert.strictEqual(targets.filter((target) => target === id).length, 1, `${id} is the outcome of exactly one gate`);
-		}
-		// …and every outcome is coloured by what it means.
-		const coloured = (flow.match(/^  class ([\w,]+) (reject|confirm|run)$/gm) ?? []).flatMap((line) => /^  class ([\w,]+) /.exec(line)![1]!.split(','));
-		const byKind: Record<string, string> = { Rejected: 'reject', 'Asks you': 'confirm', Runs: 'run' };
-		const expected = declared.map(([id, label]) => `${id}:${byKind[label]!}`).sort();
-		const outcomes = new Set(declared.map(([id]) => id));
-		const actual = coloured
-			.filter((id) => outcomes.has(id))
-			.map((id) => {
-				const kind = (flow.match(new RegExp(`^  class [\\w,]*\\b${id}\\b[\\w,]* (reject|confirm|run)$`, 'm')) ?? [])[1]!;
-				return `${id}:${kind}`;
-			})
-			.sort();
-		assert.deepStrictEqual(actual, expected, 'each outcome carries its own colour');
-
-		assert.strictEqual(Object.keys(APPROVAL_RESPONSE_LABELS).length, 2);
 	});
 
 	test('the chat controls are title-bar commands with icons', () => {
@@ -9034,7 +8956,7 @@ suite('Generations and prompt layout', () => {
 			assert.ok(!requests[0]!.tools.includes('a_probe'), 'and never offers the switched-off tool');
 			assert.deepStrictEqual(ran, [], 'the switched-off tool never ran');
 			assert.ok(
-				requests[1]!.messages.some((message) => message.role === 'tool' && /switched off in Prompts/.test(message.content)),
+				requests[1]!.messages.some((message) => message.role === 'tool' && /switched off in Tools/.test(message.content)),
 				'the model was told why the call was refused',
 			);
 		} finally {

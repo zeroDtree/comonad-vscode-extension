@@ -43,8 +43,8 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `model` | `auto` | `auto` 优先 key-ready 的本地 provider，其次远程 provider；也可写 scoped ref：`local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
 | `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family；否则由模型 catalog 的 family 选择。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[模型](/zh/guide/models) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 scoped ref 或 `auto`）。`local/...` route 走本地 host；缺省使用聊天自己的模型 |
-| `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off），或模型目录条目声明的任意档位（`minimal`…`max`）；超出梯子的选择会被裁到最近一档，输入区显示裁剪结果（`Max → High`）。Settings → Agent 与聊天模型菜单都可以改 |
-| `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商。输入区的菜单提供模型声明的窗口以及它以下的固定档位。Settings → Agent 与聊天模型菜单都可以改 |
+| `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off），或模型目录条目声明的任意档位（`minimal`…`max`）；超出梯子的选择会被裁到最近一档，输入区显示裁剪结果（`Max → High`）。Settings → Models 与聊天模型菜单都可以改 |
+| `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商。输入区的菜单提供模型声明的窗口以及它以下的固定档位。Settings → Models 与聊天模型菜单都可以改 |
 
 > 在会话中途修改这个值（或某个 provider 的 `thinkingDisplay`）会让端点的 prompt cache 在下一轮
 > 失效——换深度就要付一次 cache write。

@@ -21,10 +21,20 @@ declare function acquireVsCodeApi(): {
 	// The Models tab's probe rows: kept beside state so a wholesale state push never wipes them.
 	let providerStatus = [];
 	let ready = false;
-	let activeTab = (vscode.getState() || {}).tab || 'agent';
-	// The Inspect tab's own sub-tab: the tool policy flow, the plugin dependency view, or the
-	// assembled message sequence. The message sequence is read on demand, not with every state push.
-	let activeInspect = (vscode.getState() || {}).inspect || 'flow';
+	const remembered = vscode.getState() || {};
+	const migrateTab = (name?: any) => {
+		if (name !== 'inspect') {
+			return name || 'agent';
+		}
+		if (remembered.inspect === 'plugins') {
+			return 'plugins';
+		}
+		if (remembered.inspect === 'prompts') {
+			return 'prompts';
+		}
+		return 'policies';
+	};
+	let activeTab = migrateTab(remembered.tab);
 	let inspectPromptsData: any = null;
 	let inspectPromptsLoading = false;
 	let inspectMessageDialog: any = null;
@@ -55,6 +65,7 @@ declare function acquireVsCodeApi(): {
 	const SAVE_BUTTONS = { providers: 'providers-save', mcp: 'mcp-save', routes: 'routes-save' };
 	let pendingSave = '';
 	let promptDirty = false;
+	let toolsDirty = false;
 	const editorDirty = (key?: any) => dirtyEditors.has(key);
 	const editorSaveButton = (key?: any) => $(SAVE_BUTTONS[key] || '');
 	function markDirty(key?: any, dirty: any = true) {
@@ -72,7 +83,7 @@ declare function acquireVsCodeApi(): {
 			status('Unsaved changes — save or discard them before leaving this page.', false);
 		}
 	}
-	const hasDirtyEditors = () => dirtyEditors.size > 0 || promptDirty;
+	const hasDirtyEditors = () => dirtyEditors.size > 0 || promptDirty || toolsDirty;
 	// The scope selector names where a write lands.
 	const SCOPE_HINTS = {
 		user: 'Changes apply globally and become the default for every workspace.',
@@ -84,7 +95,8 @@ declare function acquireVsCodeApi(): {
 		workspace: 'Workspace — this workspace only',
 		session: 'Session — this chat only',
 	};
-	const SESSION_TABS = new Set(['agent', 'policies']);
+	const SESSION_TABS = new Set(['agent', 'policies', 'models']);
+	const SESSION_MODEL_CONTROLS = new Set(['model-provider', 'model', 'model-refresh', 'reasoning-effort', 'context-window']);
 	// The extension's first-paint answers: a fresh panel starts where the extension says, while a live
 	// webview's remembered pick still wins. The paths let the first paint name the right file before
 	// the state push arrives.
@@ -116,8 +128,7 @@ declare function acquireVsCodeApi(): {
 
 	/**
 	 * Redraws the scope controls for the current `activeScope` and `activeTab`. This has no scope
-	 * side effects; `showTab()` calls it after every tab change so the Session button is re-enabled
-	 * when the reader returns to Agent or Policies.
+	 * side effects; `showTab()` calls it after every tab change so the Session button stays in sync.
 	 */
 	function syncScopeControls() {
 		for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
@@ -132,7 +143,7 @@ declare function acquireVsCodeApi(): {
 				tip =
 					name === 'session'
 						? scopeInfo.sessionAvailable
-							? 'Session scope is only available on the Agent and Policies tabs.'
+							? 'Session scope can edit Agent, Policies, and the model defaults on Models.'
 							: 'Open a chat to use Session settings.'
 						: scopeInfo.folderOpen
 							? 'Trust this workspace to use workspace settings.'
@@ -232,38 +243,8 @@ declare function acquireVsCodeApi(): {
 
 	/* ------------------------------------------------------------------ tabs */
 
-	/* The Inspect tab's own sub-tabs: the tool policy flow, the plugin dependency tree and the
-	   assembled message sequence. */
-	function showInspect(name?: any) {
-		if (!document.querySelector('.subtab[data-inspect="' + name + '"]')) {
-			name = 'flow';
-		}
-		activeInspect = name;
-		store.set({ tab: activeTab, inspect: name });
-		for (const button of document.querySelectorAll('.subtab[data-inspect]')) {
-			const on = button.dataset.inspect === name;
-			button.classList.toggle('is-on', on);
-			button.setAttribute('aria-selected', String(on));
-		}
-		for (const pane of document.querySelectorAll('[data-inspect-pane]')) {
-			pane.hidden = pane.dataset.inspectPane !== name;
-		}
-		if (name !== 'prompts') {
-			closeInspectMessageDialog();
-		}
-		if (name === 'plugins' && state) {
-			renderPluginDeps();
-		} else if (name === 'prompts') {
-			requestInspectPrompts();
-		}
-		scheduleFlow();
-	}
-
-	for (const button of document.querySelectorAll('.subtab[data-inspect]')) {
-		button.addEventListener('click', () => showInspect(button.dataset.inspect));
-	}
-
 	function showTab(name?: any) {
+		name = migrateTab(name);
 		if (!document.querySelector('.tab[data-tab="' + name + '"]')) {
 			name = 'agent';
 		}
@@ -271,12 +252,12 @@ declare function acquireVsCodeApi(): {
 			status('Unsaved changes — save or discard them before leaving this page.', true);
 			return;
 		}
-		// A row's sheet belongs to the Prompts tab; leaving the tab puts it away. The assembled
-		// message sheet belongs to Inspect → Prompts and must not survive a page switch either.
+		// A row's sheet belongs to the Prompts or Tools tab; leaving the tab puts it away. The
+		// assembled message sheet belongs to Prompts → Messages and must not survive a page switch.
 		closePromptDialog();
 		closeInspectMessageDialog();
 		activeTab = name;
-		vscode.setState({ ...(vscode.getState() || {}), tab: name, inspect: activeInspect });
+		vscode.setState({ ...(vscode.getState() || {}), tab: name });
 		if (activeScope === 'session' && !SESSION_TABS.has(name)) {
 			status('This page is shared across chats — Session scope is read-only here.', false);
 		}
@@ -293,13 +274,16 @@ declare function acquireVsCodeApi(): {
 			pane.setAttribute('aria-labelledby', 'tab-' + pane.dataset.pane);
 			pane.hidden = pane.dataset.pane !== name;
 		}
-		if (name === 'inspect') {
-			showInspect(activeInspect);
-		}
 		if (name === 'prompts') {
 			// Paint the last slice (or "reading…") before asking for a fresh one, so reopening the tab
 			// is never a blank page.
 			renderPrompts();
+			renderInspectPrompts();
+			post({ type: 'prompts' });
+			requestInspectPrompts();
+		}
+		if (name === 'tools') {
+			renderTools();
 			post({ type: 'prompts' });
 		}
 		if (name === 'models') {
@@ -312,7 +296,6 @@ declare function acquireVsCodeApi(): {
 		decorateFields();
 		// A query keeps its results view across tab clicks; clearing it is handled by the tab listener.
 		applySearch();
-		scheduleFlow();
 	}
 
 	const tabButtons = [...document.querySelectorAll('.tab')];
@@ -622,7 +605,7 @@ declare function acquireVsCodeApi(): {
 				const rows = [...field.querySelectorAll(':scope > .row')];
 				const structural = Boolean(
 					field.querySelector(
-						':scope > #pr-wrap, :scope > .provider-list, :scope > .table-scroll, :scope > table, :scope > .plugin-config, :scope > dl, :scope > .diagram',
+						':scope > #pr-wrap, :scope > #tl-wrap, :scope > .provider-list, :scope > .table-scroll, :scope > table, :scope > .plugin-config, :scope > dl',
 					),
 				);
 				const actionOnlyRow = rows.find(
@@ -1214,10 +1197,6 @@ declare function acquireVsCodeApi(): {
 		put($('compaction-headroom'), String(config.compactionHeadroom));
 		put($('compaction-retain'), String(config.compactionRetainPercent));
 		fillModels(state.models, config.model);
-		const agentModel = $('agent-model');
-		if (agentModel) {
-			agentModel.textContent = config.model && config.model !== 'auto' ? config.model : 'Auto — add a provider if none is configured.';
-		}
 		put($('reasoning-effort'), config.reasoningEffort || 'auto');
 		put($('context-window'), String(config.contextWindow ?? 0));
 		const checked = (id?: any, value?: any) => {
@@ -1305,6 +1284,13 @@ declare function acquireVsCodeApi(): {
 				for (const node of pane.querySelectorAll('input, select, textarea, button')) {
 					setControl(node, false);
 				}
+			}
+		}
+		// Models is mixed: Session may change the chat defaults, and providers stay shared.
+		const modelsPane = document.querySelector('section[data-pane="models"]');
+		if (modelsPane) {
+			for (const node of modelsPane.querySelectorAll('input, select, textarea, button')) {
+				setControl(node, !session || SESSION_MODEL_CONTROLS.has(node.id));
 			}
 		}
 	}
@@ -1520,18 +1506,22 @@ declare function acquireVsCodeApi(): {
 		scratchClean.addEventListener('click', () => post({ type: 'cleanScratch' }));
 	}
 	wirePair('model-provider', 'model', true);
-	wirePair('agent-model-provider', 'agent-model', true);
 	for (const routeKey of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 		wirePair('route-' + routeKey + '-provider', 'route-' + routeKey, false);
 	}
 	$('pr-refresh').addEventListener('click', () => {
-		// A refresh is a fresh read: unsaved layout edits are dropped, as on the Inspect tab.
+		// A refresh is a fresh read: unsaved block edits are dropped.
 		promptDirty = false;
-		promptLayout = null;
 		post({ type: 'prompts' });
 	});
 	$('pr-save').addEventListener('click', savePrompts);
 	$('pr-reset').addEventListener('click', resetPrompts);
+	$('tl-refresh').addEventListener('click', () => {
+		toolsDirty = false;
+		post({ type: 'prompts' });
+	});
+	$('tl-save').addEventListener('click', saveTools);
+	$('tl-reset').addEventListener('click', resetTools);
 
 	$('close').addEventListener('click', () => post({ type: 'close' }));
 
@@ -1650,323 +1640,6 @@ declare function acquireVsCodeApi(): {
 		}
 	});
 
-	/* ------------------------------------------------------------------ diagrams */
-
-	/**
-	 * The enlarged diagram. The inline view is bounded by the pane, so the sheet holds a clone of the
-	 * svg and scales it from its viewBox: the toolbar zooms, the body scrolls, and Escape (or the
-	 * backdrop, or the close button) puts it away. The clone keeps the diagram's id on purpose — the
-	 * mermaid stylesheet scopes itself with `#<id>`, so stripping it would open an unstyled copy.
-	 */
-	const diagramZoom = (() => {
-		const MIN = 0.25;
-		const MAX = 4;
-		const STEP = 1.25;
-		const PAD = 20; // `.zoom-body`'s padding, per side
-		let sheet: any = null;
-		let stage: any = null;
-		let readout: any = null;
-		let source: any = null;
-		let width = 0;
-		let height = 0;
-		let scale = 1;
-
-		function paint() {
-			stage.style.width = Math.round(width * scale) + 'px';
-			stage.style.height = Math.round(height * scale) + 'px';
-			readout.textContent = Math.round(scale * 100) + '%';
-		}
-
-		function setScale(next?: any) {
-			scale = Math.max(MIN, Math.min(MAX, next));
-			paint();
-		}
-
-		function zoomBy(factor?: any) {
-			if (sheet) {
-				setScale(scale * factor);
-			}
-		}
-
-		/** Scale the diagram to fill the sheet's width: the largest legible starting view. */
-		function fitWidth() {
-			const body = sheet && sheet.querySelector('.zoom-body');
-			if (body) {
-				setScale((body.clientWidth - PAD * 2) / width);
-			}
-		}
-
-		/** Scale the whole diagram into view, height included. */
-		function fitAll() {
-			const body = sheet && sheet.querySelector('.zoom-body');
-			if (body) {
-				setScale(Math.min((body.clientWidth - PAD * 2) / width, (body.clientHeight - PAD * 2) / height));
-			}
-		}
-
-		function close() {
-			if (!sheet) {
-				return;
-			}
-			sheet.remove();
-			sheet = null;
-			stage = null;
-			readout = null;
-			// The svg itself is not focusable; the container that owns the click/key handling is.
-			const previous = source && source.closest('.diagram');
-			source = null;
-			if (previous && previous.isConnected) {
-				previous.focus();
-			}
-		}
-
-		function toolButton(bar?: any, text?: any, label?: any, action?: any) {
-			const node = document.createElement('button');
-			node.type = 'button';
-			node.className = 'zoom-button';
-			node.textContent = text;
-			node.title = label;
-			node.setAttribute('aria-label', label);
-			node.addEventListener('click', action);
-			bar.append(node);
-		}
-
-		function open(svg?: any, label?: any) {
-			close();
-			const view = svg.viewBox && svg.viewBox.baseVal;
-			width = (view && view.width) || svg.getBoundingClientRect().width;
-			height = (view && view.height) || svg.getBoundingClientRect().height;
-			if (!width || !height) {
-				return;
-			}
-			source = svg;
-			scale = 1;
-
-			sheet = document.createElement('div');
-			sheet.className = 'zoom';
-			sheet.tabIndex = -1;
-			sheet.setAttribute('role', 'dialog');
-			sheet.setAttribute('aria-modal', 'true');
-			sheet.setAttribute('aria-label', label);
-			sheet.addEventListener('keydown', (event?: any) => {
-				if (event.key === 'Escape') {
-					event.preventDefault();
-					close();
-				} else if (event.key === '+' || event.key === '=') {
-					event.preventDefault();
-					zoomBy(STEP);
-				} else if (event.key === '-') {
-					event.preventDefault();
-					zoomBy(1 / STEP);
-				} else if (event.key === '0') {
-					event.preventDefault();
-					fitAll();
-				}
-			});
-			// Ctrl/Cmd + wheel is the zoom gesture a reader already knows from an image viewer; a
-			// plain wheel keeps scrolling the sheet, as it should.
-			sheet.addEventListener(
-				'wheel',
-				(event?: any) => {
-					if (event.ctrlKey || event.metaKey) {
-						event.preventDefault();
-						zoomBy(event.deltaY < 0 ? STEP : 1 / STEP);
-					}
-				},
-				{ passive: false },
-			);
-
-			const bar = document.createElement('div');
-			bar.className = 'zoom-bar';
-			const title = document.createElement('span');
-			title.className = 'zoom-title';
-			title.textContent = label;
-			bar.append(title);
-			toolButton(bar, '−', 'Zoom out', () => zoomBy(1 / STEP));
-			readout = document.createElement('span');
-			readout.className = 'zoom-pct';
-			bar.append(readout);
-			toolButton(bar, '+', 'Zoom in', () => zoomBy(STEP));
-			toolButton(bar, 'Fit', 'Fit the whole diagram', fitAll);
-			toolButton(bar, '×', 'Close the enlarged view', close);
-
-			const body = document.createElement('div');
-			body.className = 'zoom-body';
-			body.addEventListener('click', (event?: any) => {
-				if (event.target === body) {
-					close();
-				}
-			});
-			stage = document.createElement('div');
-			stage.className = 'zoom-stage';
-			const clone = svg.cloneNode(true);
-			clone.removeAttribute('tabindex');
-			clone.removeAttribute('role');
-			clone.removeAttribute('aria-label');
-			stage.append(clone);
-			body.append(stage);
-
-			sheet.append(bar, body);
-			document.body.append(sheet);
-			fitWidth();
-			sheet.focus();
-		}
-
-		return { open, close };
-	})();
-
-	/** Put a diagram node back to its plain state before drawing into it again. */
-	function resetDiagram(node?: any) {
-		diagramZoom.close();
-		node.innerHTML = '';
-		node.classList.remove('is-zoomable');
-		node.removeAttribute('role');
-		node.removeAttribute('aria-label');
-		node.removeAttribute('title');
-		node.removeAttribute('tabindex');
-		node.onclick = null;
-		node.onpointerdown = null;
-		node.onkeydown = null;
-	}
-
-	// Mermaid measures its container, so both diagrams are drawn while their tab is visible.
-	function drawDiagram(node?: any, source?: any, name?: any, label?: any) {
-		resetDiagram(node);
-		if (!source) {
-			return Promise.resolve(false);
-		}
-		if (!window.mermaid) {
-			node.textContent = 'The diagram needs the bundled Mermaid script; everything still works without it.';
-			return Promise.resolve(false);
-		}
-		const container = document.createElement('div');
-		node.append(container);
-		try {
-			window.mermaid.initialize({
-				startOnLoad: false,
-				securityLevel: 'strict',
-				suppressErrorRendering: true,
-				theme: document.body.classList.contains('vscode-light') ? 'default' : 'dark',
-				// Mermaid 12 bundles ELK and defaults to it; name it so a future default change cannot
-				// quietly take the routing away. ELK gives the gate flow orthogonal channels instead of
-				// dagre's staircase, and `lineHops` arcs the lower edge at every crossing, so a reader
-				// can see which line runs through and which one gives way. Curved edges are skipped by
-				// the hop pass, which is another reason to keep `curve: 'linear'`.
-				layout: 'elk',
-				elk: {
-					lineHops: 'arc',
-				},
-				// The gate flow is a long chain: keep the ranks tight and let its labels use the full row.
-				flowchart: {
-					nodeSpacing: 16,
-					rankSpacing: 26,
-					padding: 6,
-					curve: 'linear',
-					wrappingWidth: 320,
-					subGraphTitleMargin: { top: 4, bottom: 8 },
-					useMaxWidth: true,
-				},
-			});
-			return window.mermaid
-				.render(name, source)
-				.then((result?: any) => {
-					container.innerHTML = result.svg;
-					const svg = container.querySelector('svg');
-					if (svg) {
-						// The whole diagram is the button: a click anywhere on it opens the enlarged
-						// view, and the container is a real focus stop so Enter and Space do the same.
-						const title = label || 'diagram';
-						node.classList.add('is-zoomable');
-						node.title = 'Click to enlarge';
-						node.tabIndex = 0;
-						node.setAttribute('role', 'button');
-						node.setAttribute('aria-label', 'Enlarge the ' + title + ' diagram');
-						// Assignment, not addEventListener: a redraw must not stack another handler on
-						// the node, which outlives the svg it used to hold. A press that travelled is a
-						// scrollbar drag or a text selection, not a click, so it does not open the sheet.
-						let downX = -1;
-						let downY = -1;
-						node.onpointerdown = (event?: any) => {
-							downX = event.clientX;
-							downY = event.clientY;
-						};
-						node.onclick = (event?: any) => {
-							if (downX >= 0 && (Math.abs(event.clientX - downX) > 4 || Math.abs(event.clientY - downY) > 4)) {
-								return;
-							}
-							diagramZoom.open(svg, title);
-						};
-						node.onkeydown = (event?: any) => {
-							if (event.key === 'Enter' || event.key === ' ') {
-								event.preventDefault();
-								diagramZoom.open(svg, title);
-							}
-						};
-					}
-					return true;
-				})
-				.catch((error?: any) => {
-					container.textContent = String((error && error.message) || error);
-					return false;
-				});
-		} catch (error) {
-			container.textContent = String(error);
-			return Promise.resolve(false);
-		}
-	}
-
-	// Both diagrams record whether they are on screen, so re-entering a tab can retry a failed or
-	// not-yet-loaded render.
-	let flowSource: any = null;
-	let flowDrawn = false;
-
-	function scheduleFlow() {
-		if (activeTab !== 'inspect' || activeInspect !== 'flow' || !state || (state.flow === flowSource && flowDrawn)) {
-			return;
-		}
-		flowSource = state.flow;
-		drawDiagram($('flow'), state.flow, 'flow-diagram', 'Tool Policy Flow').then((drawn?: any) => {
-			flowDrawn = drawn;
-		});
-	}
-
-	/* ------------------------------------------------------ plugin dependency table */
-
-	function renderPluginDeps() {
-		const rows = (state && state.plugins && state.plugins.dependencies) || [];
-		const node = $('pg-deps');
-		node.innerHTML = '';
-		const head = document.createElement('tr');
-		for (const header of ['plugin', 'state']) {
-			const th = document.createElement('th');
-			th.textContent = header;
-			head.append(th);
-		}
-		node.append(head);
-		for (const row of rows) {
-			const tr = document.createElement('tr');
-			tr.className = 'pg-row';
-			tr.dataset.id = row.id;
-			tr.title = 'Click for the whole chain that stops with this plugin';
-			const name = document.createElement('td');
-			name.textContent = row.id;
-			name.className = 'mono';
-			tr.append(name);
-			// The services a plugin needs and who provides them live in the dependency tree below:
-			// the row stays one line per plugin, and the click is what asks for the wiring.
-			const status = document.createElement('td');
-			status.textContent = row.loaded ? 'loaded' : row.enabled ? (row.error || '').startsWith('pending') ? 'waiting' : 'failed' : 'off';
-			if (row.error) {
-				status.title = row.error;
-				if (!row.loaded) {
-					status.className = 'plugin-error';
-				}
-			}
-			tr.append(status);
-			tr.addEventListener('click', () => post({ type: 'pluginTree', id: row.id }));
-			node.append(tr);
-		}
-	}
 
 	/* ------------------------------------------------------ assembled message sequence */
 
@@ -2057,7 +1730,7 @@ declare function acquireVsCodeApi(): {
 		meta.textContent = '';
 		const preview = inspectPromptsData;
 		if (!preview) {
-			list.append(messageListHint(inspectPromptsLoading ? 'Reading the assembled messages…' : 'Open this tab to read the assembled messages.'));
+			list.append(messageListHint(inspectPromptsLoading ? 'Reading the assembled messages…' : 'Open Prompts to read the assembled messages.'));
 			return;
 		}
 		if (!preview.sessionId) {
@@ -2340,6 +2013,15 @@ declare function acquireVsCodeApi(): {
 			});
 			node.addEventListener('pointermove', (event?: any) => rowTip.move(event.clientX, event.clientY));
 			node.addEventListener('pointerleave', () => rowTip.hide());
+			node.addEventListener('focus', () => {
+				const text = node.dataset.tip || node.title || '';
+				if (!text) {
+					return;
+				}
+				const rect = node.getBoundingClientRect();
+				rowTip.show(text, rect.left, rect.bottom);
+			});
+			node.addEventListener('blur', () => rowTip.hide());
 		}
 	}
 
@@ -2412,17 +2094,31 @@ declare function acquireVsCodeApi(): {
 		node.append(head);
 		for (const row of plugins.rows || []) {
 			const tr = document.createElement('tr');
+			tr.className = 'pg-row';
+			tr.title = 'Click for the dependency tree';
 			const name = document.createElement('td');
 			name.textContent = row.id;
 			name.className = 'mono';
-			name.title = row.error || '';
+			name.title = row.error || 'Click for the dependency tree';
 			tr.append(name);
 			const from = document.createElement('td');
 			from.textContent = row.source;
 			tr.append(from);
 			const target = document.createElement('td');
-			target.textContent = row.target;
-			target.className = 'mono';
+			if (row.target === 'built-in') {
+				target.textContent = 'built-in';
+				target.className = 'mono';
+			} else {
+				// The resolved path is often longer than the column: a Path button keeps the row
+				// one line, and the hover tip carries the full value.
+				const pathButton = document.createElement('button');
+				pathButton.type = 'button';
+				pathButton.className = 'secondary plugin-path';
+				pathButton.textContent = 'Path';
+				pathButton.dataset.tip = row.target;
+				pathButton.setAttribute('aria-label', 'Path: ' + row.target);
+				target.append(pathButton);
+			}
 			tr.append(target);
 			const status = document.createElement('td');
 			status.textContent = row.loaded ? 'loaded' : row.enabled ? 'not loaded' : 'off';
@@ -2455,8 +2151,15 @@ declare function acquireVsCodeApi(): {
 				actions.append(remove);
 			}
 			tr.append(actions);
+			tr.addEventListener('click', (event?: any) => {
+				if (event.target.closest('button')) {
+					return;
+				}
+				post({ type: 'pluginTree', id: row.id });
+			});
 			node.append(tr);
 		}
+		bindDataTips();
 	}
 
 	/** The Providers section: definition-grouped rows over the entry list, with a status dot each. */
@@ -3111,21 +2814,12 @@ declare function acquireVsCodeApi(): {
 			{ text: String(item.tools), num: true },
 			{ text: item.error || '' },
 		]));
-		table($('tools'), ['tool', 'capability', 'network', 'workspace'], (state.tools || []).map((tool?: any) => ({
-			title: tool.description,
-			cells: [
-				{ text: tool.name, mono: true },
-				{ text: tool.capability },
-				{ text: tool.network ? 'yes' : '' },
-				{ text: tool.workspace ? 'yes' : '' },
-			],
-		})));
 	}
 
 	/* ------------------------------------------------------------------ prompts */
 
-	// The Prompts tab: Comonad's blocks (order, switch, editable static prefix) and the tool
-	// definitions (order, switch, read-only definition). The host reads the slice on demand.
+	// The Prompts tab edits Comonad's blocks; the Tools tab orders and switches tool definitions.
+	// The host reads the slice on demand.
 	let promptsData: any = null;
 	/** The editable copy: arrays whose order is the send order. */
 	let promptLayout: any = null;
@@ -3135,6 +2829,7 @@ declare function acquireVsCodeApi(): {
 	let promptDialog: any = null;
 	let promptDialogOpener: any = null;
 	let promptDialogSave: any = null;
+	let promptDialogGroup: any = null;
 
 	const promptKey = (group?: any, row?: any) => group + ':' + (group === 'comonad' ? row.id : row.name);
 
@@ -3143,24 +2838,56 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		promptsData = data;
+		const nextComonad = (data.comonad || []).map((row?: any) => ({ ...row }));
+		const nextTools = (data.tools || []).map((row?: any) => ({ ...row }));
 		// A push can land while the user is editing. Only a save response (or a clean form) replaces
 		// the local copy; a dirty one keeps its edits and merely refreshes the banner.
-		if (!promptLayout || !promptDirty || saved) {
-			// The open sheet points at a row of the copy being replaced, so it cannot stay up.
-			closePromptDialog();
-			promptLayout = {
-				comonad: (data.comonad || []).map((row?: any) => ({ ...row })),
-				tools: (data.tools || []).map((row?: any) => ({ ...row })),
-			};
+		if (!promptLayout) {
+			promptLayout = { comonad: nextComonad, tools: nextTools };
 			promptDirty = false;
+			toolsDirty = false;
+		} else {
+			if (saved === 'prompts' || !promptDirty) {
+				if (promptDialogGroup === 'comonad') {
+					closePromptDialog();
+				}
+				promptLayout.comonad = nextComonad;
+				if (saved === 'prompts') {
+					promptDirty = false;
+				}
+			}
+			if (saved === 'tools' || !toolsDirty) {
+				if (promptDialogGroup === 'tools') {
+					closePromptDialog();
+				}
+				promptLayout.tools = nextTools;
+				if (saved === 'tools') {
+					toolsDirty = false;
+				}
+			}
 		}
 		renderPrompts();
+		renderTools();
 	}
 
 	function promptMarkDirty() {
 		promptDirty = true;
 		updatePromptSave();
 		status('Unsaved changes — save or discard them before leaving this page.', false);
+	}
+
+	function toolsMarkDirty() {
+		toolsDirty = true;
+		updatePromptSave();
+		status('Unsaved changes — save or discard them before leaving this page.', false);
+	}
+
+	function markLayoutDirty(group?: any) {
+		if (group === 'tools') {
+			toolsMarkDirty();
+		} else {
+			promptMarkDirty();
+		}
 	}
 
 	function movePromptRow(group?: any, from?: any, to?: any) {
@@ -3170,8 +2897,9 @@ declare function acquireVsCodeApi(): {
 		}
 		const moved = rows.splice(from, 1)[0];
 		rows.splice(to, 0, moved);
-		promptMarkDirty();
+		markLayoutDirty(group);
 		renderPrompts();
+		renderTools();
 	}
 
 	function promptRowElement(group?: any, row?: any, index?: any) {
@@ -3188,7 +2916,7 @@ declare function acquireVsCodeApi(): {
 		item.addEventListener('dragend', () => {
 			promptDrag = null;
 			item.classList.remove('is-dragging');
-			document.querySelectorAll('#pr-list .is-drop-target').forEach((node?: any) => node.classList.remove('is-drop-target'));
+			document.querySelectorAll('#pr-list .is-drop-target, #tl-list .is-drop-target').forEach((node?: any) => node.classList.remove('is-drop-target'));
 		});
 		item.addEventListener('dragover', (event?: any) => {
 			if (!promptDrag || promptDrag.group !== group) {
@@ -3212,14 +2940,22 @@ declare function acquireVsCodeApi(): {
 
 		const toggle = document.createElement('label');
 		toggle.className = 'switch';
-		toggle.title = row.enabled === false ? 'Send this block' : 'Stop sending this block';
+		toggle.title =
+			group === 'tools'
+				? row.enabled === false
+					? 'Offer this tool'
+					: 'Stop offering this tool'
+				: row.enabled === false
+					? 'Send this block'
+					: 'Stop sending this block';
 		const input = document.createElement('input');
 		input.type = 'checkbox';
 		input.checked = row.enabled !== false;
 		input.addEventListener('change', () => {
 			row.enabled = input.checked;
-			promptMarkDirty();
+			markLayoutDirty(group);
 			renderPrompts();
+			renderTools();
 		});
 		toggle.append(input, Object.assign(document.createElement('span'), { className: 'knob' }));
 
@@ -3246,7 +2982,15 @@ declare function acquireVsCodeApi(): {
 		note.textContent =
 			group === 'comonad'
 				? (row.placement === 'runtime' ? 'runtime · ' : '') + (row.tokens || 0) + ' tokens'
-				: (row.enabled === false ? 'off · ' : '') + (row.visible ? row.capability : row.reason || 'not offered') + ' · ' + row.tokens + ' tokens';
+				: [
+						row.capability,
+						row.network ? 'network' : '',
+						row.workspace ? 'workspace' : '',
+						row.enabled === false ? 'off' : row.visible ? 'offered' : row.reason || 'not offered',
+						row.tokens + ' tokens',
+					]
+						.filter(Boolean)
+						.join(' · ');
 
 		const controls = document.createElement('div');
 		controls.className = 'pr-controls';
@@ -3276,6 +3020,7 @@ declare function acquireVsCodeApi(): {
 		promptDialog.remove();
 		promptDialog = null;
 		promptDialogSave = null;
+		promptDialogGroup = null;
 		const opener = promptDialogOpener;
 		promptDialogOpener = null;
 		if (opener && opener.isConnected) {
@@ -3289,6 +3034,7 @@ declare function acquireVsCodeApi(): {
 	function openPromptDialog(group?: any, row?: any, opener?: any) {
 		closePromptDialog();
 		promptDialogOpener = opener || null;
+		promptDialogGroup = group;
 
 		const overlay = document.createElement('div');
 		overlay.className = 'pr-dialog';
@@ -3365,15 +3111,16 @@ declare function acquireVsCodeApi(): {
 		} else {
 			title.textContent = 'Tool — ' + row.name;
 			overlay.setAttribute('aria-label', title.textContent);
-			meta.textContent =
-				(row.enabled === false ? 'off' : 'on') +
-				' · ' +
-				(row.visible ? 'offered' : row.reason || 'not offered') +
-				' · ' +
-				row.capability +
-				' · ' +
-				row.tokens +
-				' tokens';
+			meta.textContent = [
+				row.enabled === false ? 'off' : 'on',
+				row.visible ? 'offered' : row.reason || 'not offered',
+				row.capability,
+				row.network ? 'network' : '',
+				row.workspace ? 'workspace' : '',
+				row.tokens + ' tokens',
+			]
+				.filter(Boolean)
+				.join(' · ');
 			const view = document.createElement('pre');
 			view.className = 'pr-view';
 			view.textContent = (row.description || '') + '\n\n' + JSON.stringify(row.parameters || {}, null, 2);
@@ -3404,10 +3151,14 @@ declare function acquireVsCodeApi(): {
 		save.type = 'button';
 		save.className = 'primary';
 		save.textContent = 'Save';
-		save.disabled = !promptDirty;
+		save.disabled = group === 'tools' ? !toolsDirty : !promptDirty;
 		save.title = 'Write this layout to settings';
 		save.addEventListener('click', () => {
-			savePrompts();
+			if (group === 'tools') {
+				saveTools();
+			} else {
+				savePrompts();
+			}
 			closePromptDialog();
 		});
 		promptDialogSave = save;
@@ -3420,51 +3171,54 @@ declare function acquireVsCodeApi(): {
 		focusTarget.focus();
 	}
 
-	function renderPrompts() {
-		const list = $('pr-list');
+	function renderLayoutList(list?: any, group?: any, emptyText?: any) {
 		if (!list) {
 			return;
 		}
 		list.innerHTML = '';
-		if (!promptLayout) {
-			list.innerHTML = '<p class="hint">Reading the prompts…</p>';
+		if (!promptLayout || !promptLayout[group]) {
+			list.innerHTML = '<p class="hint">' + emptyText + '</p>';
 			return;
 		}
-		const groups = [
-			['Comonad', promptLayout.comonad, 'comonad'],
-			['Tools', promptLayout.tools, 'tools'],
-		];
-		let rows = 0;
-		for (const [label, entries, group] of groups) {
-			if (!entries.length) {
-				continue;
-			}
-			const heading = document.createElement('h3');
-			heading.textContent = label;
-			heading.append(Object.assign(document.createElement('span'), { className: 'pr-count', textContent: String(entries.length) }));
-			list.append(heading);
-			entries.forEach((row?: any, index?: any) => {
-				list.append(promptRowElement(group, row, index));
-				rows += 1;
-			});
-		}
-		if (!rows) {
+		const entries = promptLayout[group];
+		if (!entries.length) {
 			list.innerHTML = '<p class="hint">Nothing to show yet.</p>';
+			return;
 		}
+		entries.forEach((row?: any, index?: any) => {
+			list.append(promptRowElement(group, row, index));
+		});
+	}
 
+	function renderPrompts() {
+		renderLayoutList($('pr-list'), 'comonad', 'Reading the prompts…');
 		const note = $('prompts-note');
-		note.textContent = '';
-		if (promptsData && promptsData.toolsBlockEnabled === false) {
-			const line = document.createElement('p');
-			line.className = 'hint';
-			line.textContent = 'The Tools block is off: no tools will be sent this turn. Turn it back on to offer them.';
-			note.append(line);
+		if (note) {
+			note.textContent = '';
 		}
-		$('pr-chat').textContent =
-			promptsData && promptsData.chat
-				? 'The next turn would run as ' + promptsData.chat.mode + ' · ' + promptsData.chat.approval +
-					' · response: ' + promptsData.chat.approvalResponse + ' · ' + promptsData.chat.sandbox + '.'
-				: 'No active chat: tools are reported as not offered.';
+		updatePromptSave();
+	}
+
+	function renderTools() {
+		renderLayoutList($('tl-list'), 'tools', 'Reading the tools…');
+		const note = $('tools-note');
+		if (note) {
+			note.textContent = '';
+			if (promptsData && promptsData.toolsBlockEnabled === false) {
+				const line = document.createElement('p');
+				line.className = 'hint';
+				line.textContent = 'The Tools block is off: no tools will be sent this turn. Turn it back on in Prompts to offer them.';
+				note.append(line);
+			}
+		}
+		const chat = $('tl-chat');
+		if (chat) {
+			chat.textContent =
+				promptsData && promptsData.chat
+					? 'The next turn would run as ' + promptsData.chat.mode + ' · ' + promptsData.chat.approval +
+						' · response: ' + promptsData.chat.approvalResponse + ' · ' + promptsData.chat.sandbox + '.'
+					: 'No active chat: tools are reported as not offered.';
+		}
 		updatePromptSave();
 	}
 
@@ -3473,18 +3227,32 @@ declare function acquireVsCodeApi(): {
 		if (save) {
 			save.disabled = !promptDirty;
 		}
+		const toolsSave = $('tl-save');
+		if (toolsSave) {
+			toolsSave.disabled = !toolsDirty;
+		}
 		if (promptDialogSave) {
-			promptDialogSave.disabled = !promptDirty;
+			promptDialogSave.disabled = promptDialogGroup === 'tools' ? !toolsDirty : !promptDirty;
 		}
 	}
 
 	function savePrompts() {
-		if (!promptLayout) {
+		if (!promptLayout || !promptLayout.comonad) {
 			return;
 		}
 		post({
 			type: 'savePrompts',
 			prompts: promptLayout.comonad.map((row?: any) => ({ id: row.id, enabled: row.enabled !== false, prefix: row.prefix })),
+			scope: activeScope,
+		});
+	}
+
+	function saveTools() {
+		if (!promptLayout || !promptLayout.tools) {
+			return;
+		}
+		post({
+			type: 'saveTools',
 			toolPrompts: promptLayout.tools.map((row?: any) => ({ name: row.name, enabled: row.enabled !== false })),
 			scope: activeScope,
 		});
@@ -3494,7 +3262,7 @@ declare function acquireVsCodeApi(): {
 		if (!promptsData || !promptLayout) {
 			return;
 		}
-		const current = new Map(promptLayout.comonad.map((row?: any) => [row.id, row]));
+		const current = new Map((promptLayout.comonad || []).map((row?: any) => [row.id, row]));
 		const defaults = (promptsData.defaults && promptsData.defaults.comonad) || [];
 		promptLayout.comonad = defaults.map((row?: any, index?: any) => {
 			const live: any = current.get(row.id) || {};
@@ -3509,12 +3277,20 @@ declare function acquireVsCodeApi(): {
 				tokens: live.tokens || 0,
 			};
 		});
+		promptMarkDirty();
+		renderPrompts();
+	}
+
+	function resetTools() {
+		if (!promptLayout || !promptLayout.tools) {
+			return;
+		}
 		promptLayout.tools = promptLayout.tools
 			.slice()
 			.sort((left?: any, right?: any) => left.name.localeCompare(right.name))
 			.map((row?: any) => ({ ...row, enabled: true }));
-		promptMarkDirty();
-		renderPrompts();
+		toolsMarkDirty();
+		renderTools();
 	}
 
 	/* ------------------------------------------------------------------ inbound */
@@ -3534,8 +3310,14 @@ declare function acquireVsCodeApi(): {
 				renderSubagents();
 				break;
 			case 'mcp':
-			case 'tools':
 				renderReadOnly();
+				break;
+			case 'tools':
+				renderTools();
+				break;
+			case 'prompts':
+				renderPrompts();
+				renderInspectPrompts();
 				break;
 			case 'models':
 				// Rendering must stay pure: a probe here would round-trip inside the render path
@@ -3544,13 +3326,6 @@ declare function acquireVsCodeApi(): {
 				break;
 			case 'plugins':
 				renderPlugins();
-				break;
-			case 'inspect':
-				if (activeInspect === 'plugins') {
-					renderPluginDeps();
-				} else if (activeInspect === 'prompts') {
-					renderInspectPrompts();
-				}
 				break;
 			default:
 				break;
@@ -3597,20 +3372,20 @@ declare function acquireVsCodeApi(): {
 				if (!ready) {
 					ready = true;
 					showTab(activeTab);
-				} else {
-					scheduleFlow();
 				}
 				break;
 			case 'prompts':
-				acceptPrompts(message.prompts, message.saved === true);
-				if (message.saved === true) {
+				acceptPrompts(message.prompts, message.saved);
+				if (message.saved === 'prompts') {
 					status('Prompts saved.');
+				} else if (message.saved === 'tools') {
+					status('Tools saved.');
 				}
 				break;
 			case 'inspectPrompts':
 				inspectPromptsData = message.preview || null;
 				inspectPromptsLoading = false;
-				if (activeTab === 'inspect' && activeInspect === 'prompts') {
+				if (activeTab === 'prompts') {
 					renderInspectPrompts();
 				}
 				break;
@@ -3663,10 +3438,6 @@ declare function acquireVsCodeApi(): {
 	bindDataTips();
 	bindProviderEditor();
 	bindMcpEditor();
-	const agentModelOpen = $('agent-model-open');
-	if (agentModelOpen) {
-		agentModelOpen.addEventListener('click', () => showTab('models'));
-	}
 	for (const pane of document.querySelectorAll('section[data-pane]')) {
 		pane.setAttribute('role', 'tabpanel');
 		pane.id = 'pane-' + pane.dataset.pane;

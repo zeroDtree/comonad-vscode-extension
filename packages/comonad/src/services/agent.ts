@@ -472,7 +472,7 @@ function referenceRequests(
 	return wantedReferences(requests);
 }
 
-/** The assembled messages one request would carry, as the Inspect → Prompts pane shows them. */
+/** The assembled messages one request would carry, as the Prompts → Messages pane shows them. */
 export interface PromptPreview {
 	sessionId: string;
 	title: string;
@@ -2818,8 +2818,8 @@ export class Agent extends Service {
 					return;
 				}
 				if (!this.ctx.tools.isEnabled(call.name)) {
-					this.denyTrace(state, index, `tool ${call.name} is switched off in Prompts`);
-					results[index] = { role: 'tool', toolCallId: call.id, content: `Error: tool ${call.name} is switched off in Prompts`, at: Date.now() };
+					this.denyTrace(state, index, `tool ${call.name} is switched off in Tools`);
+					results[index] = { role: 'tool', toolCallId: call.id, content: `Error: tool ${call.name} is switched off in Tools`, at: Date.now() };
 					return;
 				}
 				// The second line of defence: a subagent's call is refused if the tool is not on its list, or

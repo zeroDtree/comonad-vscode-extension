@@ -118,7 +118,7 @@ export function modeRuntimeGuidance(
 				lines.push(limits);
 			}
 			if (!rules.canWrite && rules.capabilities.has('rw') && sandboxAllowsWrites(policy.sandboxMode)) {
-				lines.push('The tracked write tools are switched off in Prompts; enable write_file, edit_text or edit_ranges to run write tasks.');
+				lines.push('The tracked write tools are switched off in Tools; enable write_file, edit_text or edit_ranges to run write tasks.');
 			}
 		}
 	}
