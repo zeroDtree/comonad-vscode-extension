@@ -4,6 +4,14 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.3.0] — 2026-12-24
+
+- Update changelog and remove session title from chat UI
+- Refactor settings panel: reorganize tabs, remove Inspect tab and Mermaid dependency, and split prompt/tool management
+- Add provider setup checks, session management, and settings UI enhancements
+- Add grepMaxHits setting, optimize caching, and improve trace/audit performance
+- Bump protocol version to 3 and add denied path security checks
+
 ## [1.2.2] — 2026-12-22
 
 - Update package script to run type checks and linting before build and update docs
