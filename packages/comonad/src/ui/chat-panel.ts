@@ -495,7 +495,6 @@ export function chatPanel(ctx: Context): void {
 			running: activeRunning,
 			runningSessionId: activeRunning ? session?.id ?? null : null,
 			sessionId: session?.id ?? null,
-			sessionTitle: session?.title ?? '',
 			workspace: config.workingDirectory,
 			mode: config.mode,
 			approval: config.approval,
@@ -3665,7 +3664,6 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		</div>
 	</div>
 </header>
-<div id="session-title" hidden></div>
 <main id="messages"></main>
 <!-- A subagent's own conversation: the parent chat stays underneath, untouched. -->
 <div id="subagent-view" hidden role="dialog" aria-modal="true" aria-label="Subagent session">

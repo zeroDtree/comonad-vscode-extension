@@ -17,7 +17,7 @@ The title bar has four controls: **Recent Chats**, **Select Messages**, **Settin
   **All workspaces**, so chats from another folder never mix into the current one by accident.
 - `Cmd+N` (`Ctrl+Alt+N` outside the chat) starts a clean session and focuses the composer.
 - Right-click a session in the **Comonad** Activity Bar view to rename, delete or fork it.
-- **Recent chats** also offers **Rename**, **Fork** and **Delete** on each row. The current title is shown above the transcript.
+- **Recent chats** also offers **Rename**, **Fork** and **Delete** on each row.
 - Forks are numbered (`Title (fork 1)`, …) and start with a fresh checkpoint identity.
 
 ## Composer

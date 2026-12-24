@@ -9,6 +9,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - Update package script to run type checks and linting before build and update docs
 - Settings: Prompts edits Comonad blocks and previews assembled messages; Tools is the tool catalog; plugin dependency trees open from Plugins. The Inspect tab and Tool Policy Flow diagram are gone from the panel.
 - Settings: Default model, Reasoning and Context window now live together on the Models tab.
+- Chat: the session title row above the transcript is gone; titles stay in Recent chats and the sidebar.
 
 ## [1.2.1] — 2026-12-22
 

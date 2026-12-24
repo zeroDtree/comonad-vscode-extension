@@ -245,15 +245,6 @@ button:disabled {
 
 /* ------------------------------------------------------------------ messages */
 
-#session-title {
-	padding: 8px 18px 0;
-	font-size: 12px;
-	font-weight: 600;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
 #messages {
 	flex: 1;
 	overflow-y: auto;

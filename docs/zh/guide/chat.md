@@ -14,7 +14,7 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 - 列表默认只显示本工作区的聊天；**This workspace** 按钮可切到 **All workspaces**，避免其它文件夹的历史混进来。
 - `Cmd+N`（聊天外为 `Ctrl+Alt+N`）新建干净会话，并把焦点放进输入框。
 - 在 Activity Bar 的 **Comonad** 视图里右键会话，可重命名、删除或 fork。
-- **Recent chats** 的每一行也提供 **Rename**、**Fork** 和 **Delete**。当前标题显示在转录上方。
+- **Recent chats** 的每一行也提供 **Rename**、**Fork** 和 **Delete**。
 - Fork 的标题带编号（`Title (fork 1)`…），并使用新的检查点身份。
 
 ## 输入区

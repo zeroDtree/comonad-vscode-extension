@@ -6300,11 +6300,6 @@ declare global {
 		modelState.modelLabel =
 			state.modelReady === false ? 'Add a provider' : state.modelLabel || state.model || 'auto';
 		refreshWelcome();
-		const title = $('session-title');
-		if (title) {
-			title.hidden = !state.sessionTitle;
-			title.textContent = state.sessionTitle || '';
-		}
 		modelState.reasoningEffort = state.reasoningEffort || 'auto';
 		modelState.reasoningEffortResolved = state.reasoningEffortResolved || '';
 		modelState.contextWindow = Number(state.contextWindow) || 0;
