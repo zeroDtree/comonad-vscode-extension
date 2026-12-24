@@ -32,6 +32,7 @@ interface StreamState {
 export class LocalModelHost {
 	private readonly host: ModelHost;
 	private readonly streams = new Map<string, StreamState>();
+	private readonly completes = new Map<string, AbortController>();
 
 	constructor(
 		private readonly settings: LocalModelSettings,
@@ -66,6 +67,9 @@ export class LocalModelHost {
 	}
 
 	async start(params: ModelStartParams): Promise<{ streamId: string }> {
+		if (this.streams.size >= PROTOCOL_LIMITS.maxConcurrentStreams) {
+			throw new ModelError('invalid_request', `local host already has ${PROTOCOL_LIMITS.maxConcurrentStreams} streams`);
+		}
 		const streamId = randomUUID();
 		const controller = new AbortController();
 		const state: StreamState = {
@@ -83,6 +87,13 @@ export class LocalModelHost {
 			options: params.options,
 			ctx,
 			onEvent: (event) => {
+				if (state.queue.length >= PROTOCOL_LIMITS.maxQueueEvents) {
+					state.error = new ModelError('transport', `stream queue exceeds ${PROTOCOL_LIMITS.maxQueueEvents} events`);
+					state.done = true;
+					controller.abort();
+					this.notify(state);
+					return;
+				}
 				state.queue.push(event);
 				this.notify(state);
 			},
@@ -126,6 +137,12 @@ export class LocalModelHost {
 	}
 
 	async cancel(streamId: string): Promise<void> {
+		const complete = this.completes.get(streamId);
+		if (complete) {
+			complete.abort();
+			this.completes.delete(streamId);
+			return;
+		}
 		const state = this.streams.get(streamId);
 		if (!state) {
 			return;
@@ -136,12 +153,16 @@ export class LocalModelHost {
 		this.streams.delete(streamId);
 	}
 
-	complete(call: CompleteCall): Promise<string> {
-		return this.host.complete(call);
+	async complete(call: CompleteCall): Promise<string> {
+		return this.runComplete(call.ctx.requestId, call.ctx.signal, (signal) =>
+			this.host.complete({ ...call, ctx: { ...call.ctx, signal } }),
+		);
 	}
 
-	completeQuiet(call: QuietCall): Promise<string> {
-		return this.host.completeQuiet(call);
+	async completeQuiet(call: QuietCall): Promise<string> {
+		return this.runComplete(call.ctx.requestId, call.ctx.signal, (signal) =>
+			this.host.completeQuiet({ ...call, ctx: { ...call.ctx, signal } }),
+		);
 	}
 
 	probe(providerId: string) {
@@ -183,6 +204,27 @@ export class LocalModelHost {
 			state.controller.abort();
 		}
 		this.streams.clear();
+		for (const controller of this.completes.values()) {
+			controller.abort();
+		}
+		this.completes.clear();
+	}
+
+	private async runComplete(requestId: string, signal: AbortSignal, run: (signal: AbortSignal) => Promise<string>): Promise<string> {
+		const controller = new AbortController();
+		const abort = (): void => controller.abort();
+		if (signal.aborted) {
+			controller.abort();
+		} else {
+			signal.addEventListener('abort', abort, { once: true });
+		}
+		this.completes.set(requestId, controller);
+		try {
+			return await run(controller.signal);
+		} finally {
+			signal.removeEventListener('abort', abort);
+			this.completes.delete(requestId);
+		}
 	}
 
 	private context(context: ModelContextWire, signal: AbortSignal): InvocationContext {

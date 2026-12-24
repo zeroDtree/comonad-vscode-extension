@@ -1802,6 +1802,7 @@ export class Sessions extends Service {
 			this.cut(copy, at);
 			this.store.save(copy);
 		}
+		this.remember(copy);
 		// Activate and announce only after the copy already holds the chosen prefix.
 		this._activeId = copy.id;
 		this.changed(copy.id);

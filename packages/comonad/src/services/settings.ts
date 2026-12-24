@@ -138,11 +138,16 @@ function providerEntry(
 		errors.push(`${path}.base: expected a non-empty URL`);
 	} else if (!httpUrl(base)) {
 		errors.push(`${path}.base: expected an http(s) URL`);
+	} else {
+		const url = new URL(base);
+		if (url.username || url.password) {
+			errors.push(`${path}.base: must not contain credentials`);
+		}
 	}
 	if (!model) {
 		errors.push(`${path}.model: expected a non-empty model id`);
 	}
-	if (!base || !model || !httpUrl(base)) {
+	if (!base || !model || !httpUrl(base) || errors.some((error) => error.startsWith(`${path}.base:`))) {
 		return undefined;
 	}
 	const instance: ProviderEntry = { id: name, base, model };

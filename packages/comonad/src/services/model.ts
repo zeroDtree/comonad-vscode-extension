@@ -332,6 +332,7 @@ export class Model extends Service {
 				options: call.options,
 				timeoutMs: call.timeoutMs,
 				rejectReasoningOnly: call.rejectReasoningOnly,
+				ctx: call.ctx,
 			});
 		}
 		this.ensureProvider();
@@ -374,6 +375,7 @@ export class Model extends Service {
 				timeoutMs: call.timeoutMs,
 				maxTokens: call.maxTokens,
 				thinkingMaxTokens: call.thinkingMaxTokens,
+				ctx: call.ctx,
 			});
 		}
 		this.ensureProvider();

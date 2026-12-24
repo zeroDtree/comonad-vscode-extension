@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { existsSync, readdirSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
 import { missingAncestor } from '../lib/created';
 import {
+	deniedFiles,
 	formatResult,
 	runCommand,
 	shellArgv,
@@ -233,55 +232,6 @@ function shellOptions(
 	};
 }
 
-/** Resolves deny patterns to absolute paths so the OS sandbox can enforce them. */
-function deniedFiles(workspace: string, patterns: readonly string[]): string[] {
-	const found = new Set<string>();
-	if (patterns.includes('.env')) {
-		const direct = join(workspace, '.env');
-		if (existsSync(direct)) {
-			found.add(direct);
-		}
-	}
-	if (patterns.includes('**/.env')) {
-		collect(workspace, found, 0);
-	}
-	for (const pattern of patterns) {
-		if (pattern !== '.env' && pattern !== '**/.env' && !pattern.includes('*') && pattern.includes('/')) {
-			found.add(join(workspace, pattern));
-		}
-	}
-	return [...found];
-}
-
-function collect(dir: string, found: Set<string>, depth: number): void {
-	if (depth > 4) {
-		return;
-	}
-	let names: string[] = [];
-	try {
-		names = readdirSync(dir);
-	} catch {
-		return;
-	}
-	for (const name of names) {
-		if (name === 'node_modules' || name === '.git' || name === 'dist') {
-			continue;
-		}
-		const path = join(dir, name);
-		if (name === '.env') {
-			found.add(path);
-		} else {
-			try {
-				if (statSync(path).isDirectory()) {
-					collect(path, found, depth + 1);
-				}
-			} catch {
-				// unreadable entries are skipped
-			}
-		}
-	}
-}
-
 /** Reports the OS sandbox in use and the file range the sandbox mode enforces. */
 export function sandboxStatus(mode: SandboxMode, kind: SandboxKind = sandboxKind()): string {
 	const engine = kind === 'none' ? 'no OS sandbox available' : `sandbox: ${kind === 'macos' ? 'sandbox-exec' : kind}`;
@@ -362,7 +312,7 @@ export const shellTools = toolset([
 						sandboxMode: ctx.policy.sandboxMode,
 						write: 'scratch',
 						network: ctx.policy.network,
-						denyReadPaths: ctx.policy.denyReadPaths,
+						denyReadPaths: deniedFiles(ctx.policy.workingDirectory, ctx.policy.denyReadPaths),
 					});
 				} catch (error) {
 					return `Error: BrokerUnavailable: ${(error as Error).message}`;

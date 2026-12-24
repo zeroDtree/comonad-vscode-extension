@@ -2,7 +2,7 @@
 import { relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { abortable } from '../lib/cancel';
-import { formatResult, guardPath, resolveInside, runCommand, sandboxConfinesReads } from '../lib/sandbox';
+import { deniedFiles, deniedGitExcludes, formatResult, guardPath, isDeniedRead, resolveInside, runCommand, sandboxConfinesReads } from '../lib/sandbox';
 import { objectSchema } from '../lib/types';
 import { toolset } from '../services/tools';
 
@@ -36,6 +36,7 @@ export const vscodeTools = toolset([
 			const files = uris
 				.map((uri) => uri.fsPath)
 				.filter((path) => !sandboxConfinesReads(ctx.policy.sandboxMode) || within(root, path))
+				.filter((path) => !isDeniedRead(root, path, ctx.policy.denyReadPaths))
 				.map((path) => shown(root, path));
 			return files.join('\n') || '(no files)';
 		},
@@ -54,6 +55,7 @@ export const vscodeTools = toolset([
 			const root = ctx.policy.workingDirectory;
 			const lines = symbols
 				.filter((symbol) => !sandboxConfinesReads(ctx.policy.sandboxMode) || within(root, symbol.location.uri.fsPath))
+				.filter((symbol) => !isDeniedRead(root, symbol.location.uri.fsPath, ctx.policy.denyReadPaths))
 				.slice(0, Math.min(max ?? 50, 100))
 				.map((symbol) => {
 					const path = shown(root, symbol.location.uri.fsPath);
@@ -80,6 +82,9 @@ export const vscodeTools = toolset([
 					continue;
 				}
 				if (confine && !within(root, uri.fsPath)) {
+					continue;
+				}
+				if (isDeniedRead(root, uri.fsPath, ctx.policy.denyReadPaths)) {
 					continue;
 				}
 				for (const diagnostic of diagnostics) {
@@ -176,16 +181,19 @@ export const vscodeTools = toolset([
 		parameters: objectSchema({ staged: { type: 'boolean' } }),
 		async execute(args, ctx) {
 			const { staged } = args as { staged?: boolean };
+			const workspace = ctx.policy.workingDirectory;
 			const options = {
 				sandboxMode: ctx.policy.sandboxMode,
 				write: 'none' as const,
 				network: false,
-				denyReadPaths: [] as string[],
+				denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
 				timeoutMs: 20_000,
 				signal: ctx.signal,
 			};
-			const status = await runCommand(['git', 'status', '--porcelain=v1', '--branch'], ctx.policy.workingDirectory, options);
-			const diff = await runCommand(['git', 'diff', ...(staged ? ['--cached'] : [])], ctx.policy.workingDirectory, options);
+			const excludes = deniedGitExcludes(ctx.policy.denyReadPaths);
+			const pathspec = excludes.length ? ['--', '.', ...excludes] : [];
+			const status = await runCommand(['git', 'status', '--porcelain=v1', '--branch', ...pathspec], workspace, options);
+			const diff = await runCommand(['git', 'diff', ...(staged ? ['--cached'] : []), ...pathspec], workspace, options);
 			const parts = [formatResult(status, 6_000)];
 			if (diff.stdout.trim()) {
 				parts.push(formatResult(diff, 30_000));

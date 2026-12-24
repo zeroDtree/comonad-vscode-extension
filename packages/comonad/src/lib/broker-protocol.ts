@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { isInsideReal, realPathFor } from './scratch';
 import {
 	sandboxReads,
@@ -151,7 +151,7 @@ export function brokerCapabilityFor(input: BrokerOpenInput): BrokerCapability {
 		read: sandboxReads(input.sandboxMode),
 		network: input.network,
 		depth: 1,
-		denyReadPaths: input.denyReadPaths.map((path) => realPathFor(path)),
+		denyReadPaths: input.denyReadPaths.map((path) => realPathFor(isAbsolute(path) ? path : join(workspace, path))),
 		tools: toolsFor(write, sandboxReads(input.sandboxMode)),
 	};
 }

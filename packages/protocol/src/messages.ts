@@ -113,6 +113,8 @@ export interface ModelCompleteParams {
 	model: string;
 	system: string;
 	prompt: string;
+	requestId: string;
+	context: ModelContextWire;
 	options?: ChatOptions;
 	timeoutMs?: number;
 	rejectReasoningOnly?: boolean;
@@ -135,7 +137,7 @@ export interface ModelProbeResult {
 
 export interface BridgePingResult {
 	ok: true;
-	protocol: 2;
+	protocol: 3;
 	localVersion?: string;
 	capabilities?: Capability[];
 }

@@ -92,6 +92,7 @@ export const fsTools = toolset([
 			const entries = await readdir(target, { withFileTypes: true });
 			const lines = entries
 				.filter((entry) => entry.name !== '.DS_Store')
+				.filter((entry) => !isDeniedRead(ctx.policy.workingDirectory, join(target, entry.name), ctx.policy.denyReadPaths))
 				.map((entry) => `${entry.isDirectory() ? 'dir ' : 'file'}\t${entry.name}`)
 				.sort();
 			return lines.join('\n') || '(empty)';
@@ -189,7 +190,7 @@ export const fsTools = toolset([
 			const files: string[] = [];
 			if (info.isDirectory()) {
 				await walk(root, async (file) => {
-					if (!isDeniedRead(root, file, ctx.policy.denyReadPaths)) {
+					if (!isDeniedRead(ctx.policy.workingDirectory, file, ctx.policy.denyReadPaths)) {
 						files.push(file);
 					}
 				});

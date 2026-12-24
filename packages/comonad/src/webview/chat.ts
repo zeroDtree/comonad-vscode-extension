@@ -6766,9 +6766,7 @@ declare global {
 			case 'turn-end': {
 				// The panel may have switched chats mid-turn; only settle the turn it belongs to.
 				if (foreignSession(message)) {
-					setRunning(false);
-					runningSession = null;
-					break;
+					return;
 				}
 				// A live turn drawn from a transcript older than this field has no chat id: it can only
 				// be the one this turn-end settles, so it must not be skipped.

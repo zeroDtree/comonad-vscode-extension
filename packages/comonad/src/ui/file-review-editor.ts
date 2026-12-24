@@ -204,11 +204,14 @@ export class FileReviewEditor {
 	/** A hidden webview cannot receive messages; the document is sent on the first reveal. */
 	private documentSent = false;
 	private lastDiskText: string | undefined;
+	/** The chat whose journal this tab reviews; switching chats must not retarget Keep or Undo. */
+	private readonly scope: JournalScope | undefined;
 
-	constructor(ctx: Context, extensionUri: vscode.Uri, document: vscode.TextDocument, panel: vscode.WebviewPanel) {
+	constructor(ctx: Context, extensionUri: vscode.Uri, document: vscode.TextDocument, panel: vscode.WebviewPanel, scope?: JournalScope) {
 		this.ctx = ctx;
 		this.document = document;
 		this.panel = panel;
+		this.scope = scope ?? takePendingScope() ?? journalScope(ctx);
 		this.visible = panel.visible;
 		panel.webview.options = {
 			enableScripts: true,
@@ -285,12 +288,12 @@ export class FileReviewEditor {
 	}
 
 	private displayPath(): string {
-		const scope = journalScope(this.ctx);
+		const scope = this.scope;
 		return (scope && relativeOf(scope.workspace, this.document.uri.fsPath)) || basename(this.document.uri.fsPath);
 	}
 
 	private scopePath(): { scope: JournalScope; path: string } | undefined {
-		const scope = journalScope(this.ctx);
+		const scope = this.scope;
 		const path = scope ? relativeOf(scope.workspace, this.document.uri.fsPath) : undefined;
 		return scope && path ? { scope, path } : undefined;
 	}
@@ -367,7 +370,7 @@ export class FileReviewEditor {
 			const state = fileReviewIdle(
 				path,
 				'no-pending',
-				journalScope(this.ctx) ? 'This file is outside the chat workspace; there is nothing to review.' : 'Open a Comonad chat to review the files it writes.',
+				this.scope ? 'This file is outside the chat workspace; there is nothing to review.' : 'Open a Comonad chat to review the files it writes.',
 			);
 			this.push(state);
 			return state;
@@ -541,7 +544,7 @@ export class FileReviewEditor {
 					});
 					return;
 				case 'openDiff':
-					await vscode.commands.executeCommand('comonad.openChangeDiff', this.document.uri, this.panel.viewColumn ?? vscode.ViewColumn.Active);
+					await vscode.commands.executeCommand('comonad.openChangeDiff', this.document.uri, this.panel.viewColumn ?? vscode.ViewColumn.Active, this.scope);
 					return;
 			}
 		} catch (error) {
@@ -674,6 +677,14 @@ export class FileReviewEditor {
 	}
 }
 
+let pendingScope: JournalScope | undefined;
+
+function takePendingScope(): JournalScope | undefined {
+	const scope = pendingScope;
+	pendingScope = undefined;
+	return scope;
+}
+
 /** The file to review: the named one, the active editor's, or a pick from what is pending. */
 async function choose(ctx: Context, requested: unknown): Promise<vscode.Uri | undefined> {
 	if (requested instanceof vscode.Uri) {
@@ -716,7 +727,7 @@ async function openFileReview(ctx: Context, requested?: unknown): Promise<void> 
 	}
 	if (!existsSync(uri.fsPath)) {
 		// A deleted file has no document to edit; the native diff shows the baseline it came from.
-		await vscode.commands.executeCommand('comonad.openChangeDiff', uri);
+		await vscode.commands.executeCommand('comonad.openChangeDiff', uri, undefined, journalScope(ctx));
 		return;
 	}
 	const scope = journalScope(ctx);
@@ -725,13 +736,14 @@ async function openFileReview(ctx: Context, requested?: unknown): Promise<void> 
 		try {
 			const change = await ctx.checkpoints.change(scope.workspace, scope.sessionId, path);
 			if (change.binary) {
-				await vscode.commands.executeCommand('comonad.openChangeDiff', uri);
+				await vscode.commands.executeCommand('comonad.openChangeDiff', uri, undefined, scope);
 				return;
 			}
 		} catch {
 			// Not pending: the tab still opens, just without a diff.
 		}
 	}
+	pendingScope = scope;
 	await vscode.commands.executeCommand('vscode.openWith', uri, FILE_REVIEW_VIEW_TYPE, {
 		preview: true,
 		viewColumn: vscode.ViewColumn.Active,
@@ -750,7 +762,7 @@ class FileReviewProvider implements vscode.CustomTextEditorProvider {
 		if (document.uri.scheme !== 'file') {
 			return;
 		}
-		const editor = new FileReviewEditor(this.ctx, this.extensionUri, document, panel);
+		const editor = new FileReviewEditor(this.ctx, this.extensionUri, document, panel, takePendingScope() ?? journalScope(this.ctx));
 		this.editors.add(editor);
 		editor.onDispose(() => this.editors.delete(editor));
 	}

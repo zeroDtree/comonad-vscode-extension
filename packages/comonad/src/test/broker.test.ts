@@ -72,6 +72,19 @@ suite('Sandbox broker', () => {
 			assert.deepStrictEqual(cap.writeRoots, [realPathFor(scratch)]);
 			assert.strictEqual(cap.read, 'all');
 
+			writeFileSync(join(host, '.env'), 'TOKEN=1');
+			const denied = brokerCapabilityFor({
+				sessionId: 's',
+				rootSessionId: 's',
+				workspace: host,
+				scratch,
+				sandboxMode: 'workspace-write',
+				write: 'scratch',
+				network: false,
+				denyReadPaths: ['.env'],
+			});
+			assert.deepStrictEqual(denied.denyReadPaths, [realPathFor(join(host, '.env'))]);
+
 			const inside: BrokerExecRequest = {
 				type: 'exec',
 				tool: 'run_shell',

@@ -62,7 +62,7 @@ pnpm install
 pnpm --filter comonad watch        # 类型检查 + watch 打包
 pnpm -r check-types
 pnpm -r lint
-pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
+pnpm --filter comonad test         # 工作区扩展的 VS Code 套件
 pnpm test                          # 先构建共享模型包，再跑全部测试
 pnpm package                       # 先构建共享包，再对各个 package 做生产构建
 pnpm --filter comonad test:pair

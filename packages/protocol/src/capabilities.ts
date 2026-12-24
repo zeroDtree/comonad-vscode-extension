@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /** The contract version. Any incompatible change bumps this integer. */
-export const PROTOCOL_VERSION = 2 as const;
+export const PROTOCOL_VERSION = 3 as const;
 
 export const CAPABILITIES = ['model.v1', 'model.streaming', 'model.complete'] as const;
 export type Capability = (typeof CAPABILITIES)[number];

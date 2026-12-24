@@ -1177,7 +1177,7 @@ suite('Idle chat panel', () => {
 			'a foreign tool result never becomes a notice in the new chat',
 		);
 		assert.match(guest, /case 'turn-start':[\s\S]*?if \(foreignSession\(message\)\)/);
-		assert.match(guest, /case 'turn-end':[\s\S]*?if \(foreignSession\(message\)\)/);
+		assert.match(guest, /case 'turn-end':[\s\S]*?if \(foreignSession\(message\)\) \{\s*return;/);
 		assert.match(guest, /case 'turns':[\s\S]*?if \(foreignSession\(message\)\)/);
 	});
 

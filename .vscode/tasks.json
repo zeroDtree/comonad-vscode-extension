@@ -128,7 +128,10 @@
 		{
 			"label": "verify",
 			"type": "shell",
-			"command": "npm run check-types && npm run lint && npm run compile-tests && npx mocha --ui tdd out/test/extension.test.js",
+			"command": "pnpm --filter comonad test",
+			"options": {
+				"cwd": "${workspaceFolder}"
+			},
 			"problemMatcher": [],
 			"presentation": {
 				"reveal": "silent"

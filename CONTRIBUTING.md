@@ -7,7 +7,7 @@ the rules that keep the tree honest.
 
 ```sh
 pnpm install
-pnpm build            # typecheck + lint + bundle for every package
+pnpm build            # bundle every package; comonad also typechecks and lints
 ```
 
 Press `F5` to launch the Extension Development Host. Node 22 or newer and pnpm are required.
@@ -24,7 +24,7 @@ To rebuild and install a normal extension build into VS Code:
 ```sh
 pnpm -r check-types
 pnpm -r lint
-pnpm --filter comonad compile-tests && pnpm --filter comonad exec mocha --ui tdd out/test/extension.test.js
+pnpm --filter comonad test         # VS Code suite for the workspace extension
 pnpm test                          # builds shared model packages, then all tests
 pnpm --filter comonad test:pair
 ```

@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const protocol = require('../dist/index.js');
 
 test('protocol version and model methods are stable', () => {
-	assert.equal(protocol.PROTOCOL_VERSION, 2);
+	assert.equal(protocol.PROTOCOL_VERSION, 3);
 	assert.equal(protocol.isRpcMethod('bridge.hello'), true);
 	assert.equal(protocol.isRpcMethod('model.catalog'), true);
 	assert.equal(protocol.isRpcMethod('model.start'), true);
@@ -14,7 +14,7 @@ test('protocol version and model methods are stable', () => {
 
 test('rpc request validation rejects malformed and wrong-version messages', () => {
 	const valid = {
-		protocol: 2,
+		protocol: 3,
 		connectionId: 'c1',
 		requestId: 'r1',
 		method: 'model.catalog',

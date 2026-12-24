@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
@@ -106,6 +106,102 @@ export function isDeniedRead(workspace: string, target: string, patterns: readon
 		}
 		return rel === pattern || name === pattern;
 	});
+}
+
+const DENY_WALK_SKIP = new Set(['node_modules', '.git', 'dist']);
+
+/**
+ * Resolves deny patterns to absolute paths so the OS sandbox can enforce them.
+ * File tools still use `isDeniedRead`; this list is the seatbelt/bwrap counterpart.
+ */
+export function deniedFiles(workspace: string, patterns: readonly string[]): string[] {
+	const found = new Set<string>();
+	if (patterns.includes('.env')) {
+		const direct = join(workspace, '.env');
+		if (existsSync(direct)) {
+			found.add(direct);
+		}
+	}
+	const names = new Set<string>();
+	if (patterns.includes('**/.env')) {
+		names.add('.env');
+	}
+	for (const pattern of patterns) {
+		if (!pattern || pattern === '.env' || pattern === '**/.env' || pattern.includes('*')) {
+			continue;
+		}
+		if (isAbsolute(pattern)) {
+			found.add(pattern);
+			continue;
+		}
+		if (pattern.includes('/') || pattern.includes('\\')) {
+			found.add(join(workspace, pattern));
+			continue;
+		}
+		names.add(pattern);
+	}
+	if (names.size) {
+		collectDeniedNames(workspace, found, names, 0);
+	}
+	return [...found];
+}
+
+/** Git pathspecs that keep denied files out of status and diffs, including the index. */
+export function deniedGitExcludes(patterns: readonly string[]): string[] {
+	const excludes: string[] = [];
+	for (const pattern of patterns) {
+		if (!pattern) {
+			continue;
+		}
+		if (pattern === '.env') {
+			excludes.push(':(exclude).env');
+			continue;
+		}
+		if (pattern === '**/.env') {
+			excludes.push(':(exclude,glob)**/.env');
+			continue;
+		}
+		if (pattern.includes('*')) {
+			continue;
+		}
+		if (isAbsolute(pattern)) {
+			excludes.push(`:(exclude)${pattern}`);
+			continue;
+		}
+		excludes.push(`:(exclude)${pattern}`);
+		if (!pattern.includes('/') && !pattern.includes('\\')) {
+			excludes.push(`:(exclude,glob)**/${pattern}`);
+		}
+	}
+	return excludes;
+}
+
+function collectDeniedNames(dir: string, found: Set<string>, names: Set<string>, depth: number): void {
+	if (depth > 4) {
+		return;
+	}
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of entries) {
+		if (DENY_WALK_SKIP.has(name)) {
+			continue;
+		}
+		const path = join(dir, name);
+		if (names.has(name)) {
+			found.add(path);
+		}
+		try {
+			if (statSync(path).isDirectory()) {
+				collectDeniedNames(path, found, names, depth + 1);
+			}
+		} catch {
+			// unreadable entries are skipped
+		}
+	}
 }
 
 /** How a path argument is resolved and how far it may reach. */

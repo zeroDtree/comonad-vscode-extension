@@ -63,7 +63,9 @@ import {
 	bwrapArguments,
 	buildSbpl,
 	DEFAULT_SANDBOX_MODE,
+	deniedFiles,
 	guardPath,
+	isDeniedRead,
 	isProtectedPath,
 	loginShellArgv,
 	mergePath,
@@ -1914,6 +1916,57 @@ suite('Comonad domain', () => {
 		}
 	});
 
+	test('denyReadPaths hide a nested secret from grep, listing and git', async () => {
+		const kernel = await createTestKernel({ config: { denyReadPaths: ['src/secret.txt', '.env'] } });
+		try {
+			await kernel.ctx.plugin(fsTools);
+			await kernel.ctx.plugin(vscodeTools);
+			const workspace = kernel.host.workspace();
+			mkdirSync(join(workspace, 'src'), { recursive: true });
+			writeFileSync(join(workspace, 'src', 'secret.txt'), 'TOKEN=hidden-secret\n');
+			writeFileSync(join(workspace, 'src', 'visible.txt'), 'TOKEN=visible\n');
+			writeFileSync(join(workspace, '.env'), 'TOKEN=env-secret\n');
+			writeFileSync(join(workspace, 'readme.txt'), 'hello\n');
+			const grep = kernel.ctx.tools.get('grep_files');
+			const list = kernel.ctx.tools.get('list_dir');
+			const diff = kernel.ctx.tools.get('git_diff');
+			assert.ok(grep && list && diff);
+			const context = directToolContext(kernel);
+			const hits = String(await grep.execute({ pattern: 'TOKEN', path: 'src' }, context));
+			assert.match(hits, /visible\.txt/);
+			assert.doesNotMatch(hits, /hidden-secret/);
+			assert.doesNotMatch(hits, /secret\.txt/);
+			const listing = String(await list.execute({ path: '.' }, context));
+			assert.doesNotMatch(listing, /\.env/);
+			assert.match(listing, /readme\.txt/);
+			execFileSync('git', ['init'], { cwd: workspace });
+			execFileSync('git', ['add', '.env', 'readme.txt'], { cwd: workspace });
+			execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-m', 'seed'], { cwd: workspace });
+			writeFileSync(join(workspace, '.env'), 'TOKEN=env-changed\n');
+			writeFileSync(join(workspace, 'readme.txt'), 'hello world\n');
+			const git = String(await diff.execute({}, context));
+			assert.match(git, /hello world/);
+			assert.doesNotMatch(git, /env-changed/);
+			assert.doesNotMatch(git, /env-secret/);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('deniedFiles resolves basename patterns inside the workspace', () => {
+		const workspace = mkdtempSync(join(tmpdir(), 'comonad-deny-'));
+		try {
+			mkdirSync(join(workspace, 'cfg'), { recursive: true });
+			writeFileSync(join(workspace, 'cfg', 'credentials.json'), '{}');
+			const resolved = deniedFiles(workspace, ['credentials.json']);
+			assert.ok(resolved.includes(join(workspace, 'cfg', 'credentials.json')));
+			assert.strictEqual(isDeniedRead(workspace, join(workspace, 'cfg', 'credentials.json'), ['credentials.json']), true);
+			assert.strictEqual(isDeniedRead(join(workspace, 'cfg'), join(workspace, 'cfg', 'credentials.json'), ['src/secret.txt']), false);
+		} finally {
+			rmSync(workspace, { recursive: true, force: true });
+		}
+	});
+
 	test('run_shell notes files its command creates and proves removals', async function (this: { skip(): void }) {
 		// A brokered child may only ask for its outer capability; a full-access request is wider than
 		// the test shell that hosts this suite. The host run still exercises the direct path.
@@ -2063,6 +2116,25 @@ suite('Comonad domain', () => {
 			const result = await spec.execute({ command: 'sleep 5', timeout: 1 }, directToolContext(kernel));
 			assert.match(String(result), /timed_out: true/, String(result));
 			assert.ok(Date.now() - started < 4000, 'the command was killed at the requested deadline, not the fallback');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('run_shell_readonly cannot read a basename denyReadPaths entry', async function (this: { skip(): void }) {
+		if (sandboxKind() === 'none' || process.env.COMONAD_BROKER_SOCKET) {
+			this.skip();
+			return;
+		}
+		const kernel = await createTestKernel({ config: { denyReadPaths: ['credentials.json'], sandboxMode: 'workspace-write' } });
+		try {
+			await kernel.ctx.plugin(shellTools);
+			const spec = kernel.ctx.tools.get('run_shell_readonly');
+			assert.ok(spec);
+			const workspace = kernel.host.workspace();
+			writeFileSync(join(workspace, 'credentials.json'), 'SECRET=shell-hidden\n');
+			const result = String(await spec.execute({ command: 'cat credentials.json', description: 'Read credentials file' }, directToolContext(kernel)));
+			assert.doesNotMatch(result, /shell-hidden/);
 		} finally {
 			await kernel.dispose();
 		}
@@ -3288,6 +3360,12 @@ suite('Comonad domain', () => {
 		);
 		assert.ok(badUrl.errors.some((error) => error.includes('http(s)')));
 		assert.deepStrictEqual(Object.keys(badUrl.providers), [], 'invalid entries never reach runtime');
+		const credentialUrl = sanitizeProviderLayer(
+			{ a: { id: 'a', base: 'https://user:secret@proxy.test/v1', model: 'm' } },
+			'user.providers',
+		);
+		assert.ok(credentialUrl.errors.some((error) => error.includes('credentials')));
+		assert.deepStrictEqual(Object.keys(credentialUrl.providers), [], 'a base URL must not carry a secret');
 	});
 
 	test('the settings panel injects every service it reads', () => {
@@ -3934,6 +4012,14 @@ suite('Cordis kernel', () => {
 			const half = kernel.ctx.sessions.forkAt('three', middle.at);
 			assert.deepStrictEqual(half.transcript.map((message) => message.content), ['q1', 'a1', 'q2', 'a2']);
 			assert.strictEqual(kernel.ctx.sessions.get('three')?.transcript.length, 6, 'and the chat it came from is whole');
+			assert.ok(
+				kernel.ctx.sessions.list().some((session) => session.id === half.id),
+				'forkAt puts the copy in the history list without a later get()',
+			);
+			assert.ok(
+				kernel.ctx.sessions.search(half.title).some((hit) => hit.id === half.id),
+				'search sees the fork from the history cache',
+			);
 		} finally {
 			await kernel.dispose();
 		}

@@ -153,17 +153,17 @@ test('rpc handshake advertises model v2 and refuses unconfigured catalogs', asyn
 	const host = new LocalModelHost(settings, keys);
 	const server = new RpcServer({ host, localVersion: '0.1.0' });
 	const hello = await server.handle({
-		protocol: 2,
+		protocol: 3,
 		connectionId: 'c1',
 		requestId: 'r1',
 		method: 'bridge.hello',
 		params: { clientVersion: 'test' },
 	});
 	assert.equal(hello.ok, true);
-	assert.equal(hello.result.protocol, 2);
+	assert.equal(hello.result.protocol, 3);
 	assert.ok(hello.result.capabilities.includes('model.v1'));
 	const catalog = await server.handle({
-		protocol: 2,
+		protocol: 3,
 		connectionId: 'c1',
 		requestId: 'r2',
 		method: 'model.catalog',
@@ -175,7 +175,7 @@ test('rpc handshake advertises model v2 and refuses unconfigured catalogs', asyn
 
 function rpc(method, connectionId, params = {}) {
 	return {
-		protocol: 2,
+		protocol: 3,
 		connectionId,
 		requestId: 'r-' + Math.random().toString(36).slice(2),
 		method,
@@ -214,6 +214,130 @@ test('a lease survives an in-flight request and is re-helloable after it expires
 	assert.equal((await server.handle(rpc('bridge.hello', 'c1', { clientVersion: 'test' }))).ok, true);
 	assert.equal((await server.handle(rpc('bridge.ping', 'c1'))).ok, true);
 	server.dispose();
+});
+
+test('chunked uploads stay bound to the connection that opened them', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	const keys = new LocalKeys(secrets(), () => undefined);
+	const host = new LocalModelHost(settings, keys);
+	const server = new RpcServer({ host, localVersion: 'test' });
+	assert.equal((await server.handle(rpc('bridge.hello', 'c1', { clientVersion: 'test' }))).ok, true);
+	assert.equal((await server.handle(rpc('bridge.hello', 'c2', { clientVersion: 'test' }))).ok, true);
+	const opened = await server.handle(rpc('model.open', 'c1'));
+	assert.equal(opened.ok, true);
+	const stolen = await server.handle(rpc('model.chunk', 'c2', { bufferId: opened.result.bufferId, index: 0, data: '{}' }));
+	assert.equal(stolen.ok, false);
+	server.dispose();
+});
+
+test('the local host refuses a ninth concurrent stream', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	await settings.save({
+		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
+	});
+	const keys = new LocalKeys(secrets(), () => undefined);
+	await keys.promptStore(
+		{ base: 'http://127.0.0.1:3425/v1', providerId: 'custom', label: 'custom', keyEnv: [], preferred: 'keychain' },
+		async () => 'sk-local',
+	);
+	let release;
+	const held = new Promise((resolve) => {
+		release = resolve;
+	});
+	const transport = {
+		async send(request) {
+			if (request.url.endsWith('/models')) {
+				return {
+					status: 200,
+					headers: {},
+					text: async () => '{"data":[{"id":"qwen3"}]}',
+					json: async () => ({ data: [{ id: 'qwen3' }] }),
+					sse: async function* () {},
+				};
+			}
+			await held;
+			return {
+				status: 200,
+				headers: {},
+				text: async () => '',
+				json: async () => ({}),
+				sse: async function* () {
+					yield { data: '[DONE]' };
+				},
+			};
+		},
+	};
+	const host = new LocalModelHost(settings, keys, transport);
+	const start = () =>
+		host.start({
+			model: 'custom:qwen3',
+			messages: [{ role: 'user', content: 'hello' }],
+			tools: [],
+			context: { conversationId: 'c1', turnId: 'c1:0', requestId: 'r1' },
+		});
+	for (let i = 0; i < 8; i += 1) {
+		await start();
+	}
+	await assert.rejects(start, /8 streams/);
+	release();
+	host.dispose();
+});
+
+test('cancelling a complete aborts the in-flight local request', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	await settings.load();
+	await settings.save({
+		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
+	});
+	const keys = new LocalKeys(secrets(), () => undefined);
+	await keys.promptStore(
+		{ base: 'http://127.0.0.1:3425/v1', providerId: 'custom', label: 'custom', keyEnv: [], preferred: 'keychain' },
+		async () => 'sk-local',
+	);
+	let seen;
+	const transport = {
+		async send(request) {
+			if (request.url.endsWith('/models')) {
+				return {
+					status: 200,
+					headers: {},
+					text: async () => '{"data":[{"id":"qwen3"}]}',
+					json: async () => ({ data: [{ id: 'qwen3' }] }),
+					sse: async function* () {},
+				};
+			}
+			seen = request.signal;
+			await new Promise((resolve, reject) => {
+				request.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+			});
+			return {
+				status: 200,
+				headers: {},
+				text: async () => '',
+				json: async () => ({}),
+				sse: async function* () {},
+			};
+		},
+	};
+	const host = new LocalModelHost(settings, keys, transport);
+	const pending = host.complete({
+		model: 'custom:qwen3',
+		system: 'sys',
+		prompt: 'hello',
+		ctx: {
+			conversationId: 'c1',
+			turnId: 'c1:0',
+			requestId: 'complete-1',
+			signal: new AbortController().signal,
+		},
+	});
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await host.cancel('complete-1');
+	await assert.rejects(pending);
+	assert.equal(seen?.aborted, true);
+	host.dispose();
 });
 
 test('settings revision tells a real change from our own write', async () => {

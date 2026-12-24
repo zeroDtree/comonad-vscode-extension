@@ -92,7 +92,7 @@ export class RpcServer {
 				case 'model.open':
 					return this.success(request, this.openBuffer(request.connectionId));
 				case 'model.chunk': {
-					this.chunk((request.params ?? {}) as ModelChunkParams);
+					this.chunk(request.connectionId, (request.params ?? {}) as ModelChunkParams);
 					return this.success(request, { ok: true as const });
 				}
 				case 'model.start':
@@ -112,7 +112,7 @@ export class RpcServer {
 							options: params.options,
 							timeoutMs: params.timeoutMs,
 							rejectReasoningOnly: params.rejectReasoningOnly,
-							ctx: this.context('complete'),
+							ctx: this.completeContext(params),
 						}),
 					});
 				}
@@ -127,7 +127,7 @@ export class RpcServer {
 							timeoutMs: params.timeoutMs,
 							maxTokens: params.maxTokens,
 							thinkingMaxTokens: params.thinkingMaxTokens,
-							ctx: this.context('quiet'),
+							ctx: this.completeContext(params),
 						}),
 					});
 				}
@@ -183,9 +183,9 @@ export class RpcServer {
 		return { bufferId };
 	}
 
-	private chunk(params: ModelChunkParams): void {
+	private chunk(connectionId: string, params: ModelChunkParams): void {
 		const buffer = this.buffers.get(params.bufferId);
-		if (!buffer) {
+		if (!buffer || buffer.connectionId !== connectionId) {
 			throw new Error(`unknown model buffer ${params.bufferId}`);
 		}
 		const size = Buffer.byteLength(params.data, 'utf8');
@@ -203,7 +203,7 @@ export class RpcServer {
 		const params = { ...(request.params as ModelStartParams) };
 		if (params.bufferId) {
 			const buffer = this.buffers.get(params.bufferId);
-			if (!buffer) {
+			if (!buffer || buffer.connectionId !== request.connectionId) {
 				throw new Error(`unknown model buffer ${params.bufferId}`);
 			}
 			const text = [...buffer.chunks.entries()]
@@ -217,13 +217,17 @@ export class RpcServer {
 		return this.options.host.start(params);
 	}
 
-	private context(requestId: string): InvocationContext {
-		const controller = new AbortController();
+	private completeContext(params: ModelCompleteParams): InvocationContext {
+		const context = params.context;
+		if (!params.requestId || !context?.conversationId || !context.turnId || !context.requestId) {
+			throw new ModelError('invalid_request', 'complete requires requestId and context');
+		}
 		return {
-			conversationId: 'comonad-local',
-			turnId: 'comonad-local:0',
-			requestId,
-			signal: controller.signal,
+			conversationId: context.conversationId,
+			turnId: context.turnId,
+			requestId: params.requestId,
+			...(context.attributes ? { attributes: context.attributes } : {}),
+			signal: new AbortController().signal,
 		};
 	}
 

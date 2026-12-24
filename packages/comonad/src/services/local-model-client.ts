@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Service, type Context } from 'cordis';
-import { ModelError, type ChatRequest, type ChatResult, type RuntimeStreamEvent } from '@comonad/model';
+import { ModelError, type ChatRequest, type ChatResult, type InvocationContext, type RuntimeStreamEvent } from '@comonad/model';
 import {
 	PROTOCOL_LIMITS,
 	PROTOCOL_VERSION,
@@ -50,20 +50,26 @@ export class LocalModelClient extends Service {
 	private lastOkAt: number | undefined;
 	private hellos = 0;
 	private reconnects = 0;
-	private readonly focusListener: vscode.Disposable;
+	private closed = false;
 
 	constructor(ctx: Context) {
 		super(ctx, 'localModelClient');
 		// A laptop that slept or an SSH window that lost its host comes back focused: the next
 		// request must not be the first thing that discovers the lease is gone.
-		this.focusListener = vscode.window.onDidChangeWindowState((event) => {
-			if (event.focused) {
-				void this.check();
+		this.ctx.effect(() => {
+			const focusListener = vscode.window.onDidChangeWindowState((event) => {
+				if (event.focused) {
+					void this.check().catch(() => undefined);
+				}
+			});
+			if (ctx.host.remoteName() || vscode.extensions.getExtension('zeroDtree.comonad-local')) {
+				void this.ensureReady().catch(() => undefined);
 			}
-		});
-		if (ctx.host.remoteName() || vscode.extensions.getExtension('zeroDtree.comonad-local')) {
-			void this.ensureReady();
-		}
+			return () => {
+				focusListener.dispose();
+				void this.dispose();
+			};
+		}, 'localModelClient');
 	}
 
 	get active(): boolean {
@@ -183,18 +189,19 @@ export class LocalModelClient extends Service {
 		}
 	}
 
-	async complete(params: ModelCompleteParams): Promise<string> {
-		const result = await this.call<{ text: string }>('model.complete', params, PROTOCOL_LIMITS.maxRequestMs);
-		return result.text;
+	async complete(params: Omit<ModelCompleteParams, 'requestId' | 'context'> & { ctx: InvocationContext }): Promise<string> {
+		return this.completeCall('model.complete', params);
 	}
 
-	async completeQuiet(params: ModelCompleteQuietParams): Promise<string> {
-		const result = await this.call<{ text: string }>('model.completeQuiet', params, PROTOCOL_LIMITS.maxRequestMs);
-		return result.text;
+	async completeQuiet(params: Omit<ModelCompleteQuietParams, 'requestId' | 'context'> & { ctx: InvocationContext }): Promise<string> {
+		return this.completeCall('model.completeQuiet', params);
 	}
 
 	async dispose(): Promise<void> {
-		this.focusListener.dispose();
+		if (this.closed) {
+			return;
+		}
+		this.closed = true;
 		if (this.active) {
 			try {
 				await this.raw({
@@ -311,6 +318,46 @@ export class LocalModelClient extends Service {
 			this.reconnectInFlight = undefined;
 		});
 		return this.reconnectInFlight;
+	}
+
+	private wireContext(ctx: InvocationContext): ModelContextWire {
+		return {
+			conversationId: ctx.conversationId,
+			turnId: ctx.turnId,
+			requestId: ctx.requestId,
+			...(ctx.attributes ? { attributes: ctx.attributes } : {}),
+		};
+	}
+
+	private async completeCall(
+		method: 'model.complete' | 'model.completeQuiet',
+		params: Omit<ModelCompleteParams, 'requestId' | 'context'> & { ctx: InvocationContext } & Partial<Pick<ModelCompleteQuietParams, 'maxTokens' | 'thinkingMaxTokens'>>,
+	): Promise<string> {
+		const requestId = params.ctx.requestId || randomUUID();
+		const abort = (): void => {
+			void this.call('model.cancel', { streamId: requestId }).catch(() => undefined);
+		};
+		if (params.ctx.signal.aborted) {
+			abort();
+			throw new ModelError('aborted', 'local completion was cancelled');
+		}
+		params.ctx.signal.addEventListener('abort', abort, { once: true });
+		try {
+			const { ctx, ...rest } = params;
+			const result = await this.call<{ text: string }>(
+				method,
+				{ ...rest, requestId, context: this.wireContext(ctx) },
+				PROTOCOL_LIMITS.maxRequestMs,
+			);
+			return result.text;
+		} catch (error) {
+			if (params.ctx.signal.aborted) {
+				throw new ModelError('aborted', 'local completion was cancelled');
+			}
+			throw error;
+		} finally {
+			params.ctx.signal.removeEventListener('abort', abort);
+		}
 	}
 
 	private async call<T>(method: RpcRequest['method'], params?: unknown, timeoutMs = 5_000): Promise<T> {

@@ -71,8 +71,8 @@ export function changeDiff(ctx: Context): void {
 		},
 	});
 
-	registerCommand(ctx, 'comonad.openChangeDiff', async (uri?: vscode.Uri, column?: vscode.ViewColumn) => {
-		const current = journalScope(ctx);
+	registerCommand(ctx, 'comonad.openChangeDiff', async (uri?: vscode.Uri, column?: vscode.ViewColumn, scope?: JournalScope) => {
+		const current = scope?.sessionId && scope.workspace ? scope : journalScope(ctx);
 		const file = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
 		if (!current || !file || !relativeOf(current.workspace, file)) {
 			return;
