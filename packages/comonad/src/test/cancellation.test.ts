@@ -1151,9 +1151,11 @@ suite('Idle chat panel', () => {
 
 		// A new chat must not receive the tool output of a turn still running in another chat.
 		const token = panel.slice(panel.indexOf("ctx.on('agent/token'"), panel.indexOf("ctx.on('agent/reasoning'"));
-		assert.match(token, /postForSession\(ref\.sessionId, \{ type: 'text'/);
+		assert.match(token, /queueStream\(ref\.sessionId, 'text', text\)/);
 		const reasoning = panel.slice(panel.indexOf("ctx.on('agent/reasoning'"), panel.indexOf("// A new turn may rewrite"));
-		assert.match(reasoning, /postForSession\(ref\.sessionId, \{ type: 'reasoning'/);
+		assert.match(reasoning, /queueStream\(ref\.sessionId, 'reasoning', text\)/);
+		assert.match(panel, /postForSession\(sessionId, \{ type: 'text', text: pending\.text \}\)/);
+		assert.match(panel, /postForSession\(sessionId, \{ type: 'reasoning', text: pending\.reasoning \}\)/);
 		const toolStart = panel.slice(panel.indexOf("ctx.on('agent/tool-start'"), panel.indexOf("ctx.on('agent/tool-result'"));
 		assert.match(toolStart, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'tool-start'/);
 		const toolResult = panel.slice(panel.indexOf("ctx.on('agent/tool-result'"), panel.indexOf("ctx.on('agent/attachments'"));

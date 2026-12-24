@@ -127,7 +127,18 @@ export class LocalModelHost {
 		if (state.error) {
 			throw state.error;
 		}
-		const events = state.queue.splice(0, PROTOCOL_LIMITS.maxBatchEvents);
+		const events: RuntimeStreamEvent[] = [];
+		let bytes = 0;
+		while (state.queue.length && events.length < PROTOCOL_LIMITS.maxBatchEvents) {
+			const event = state.queue[0]!;
+			const size = Buffer.byteLength(JSON.stringify(event), 'utf8');
+			if (events.length && bytes + size > PROTOCOL_LIMITS.maxBatchBytes) {
+				break;
+			}
+			state.queue.shift();
+			events.push(event);
+			bytes += size;
+		}
 		const done = state.done && state.queue.length === 0;
 		const result = done ? state.result : undefined;
 		if (done) {

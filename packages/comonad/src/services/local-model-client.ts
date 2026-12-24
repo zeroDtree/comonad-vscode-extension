@@ -129,20 +129,19 @@ export class LocalModelClient extends Service {
 			requestId: request.ctx.requestId,
 			...(request.ctx.attributes ? { attributes: request.ctx.attributes } : {}),
 		};
-		const payload = JSON.stringify({
+		const start = {
 			model: request.model,
 			messages: request.messages,
 			tools: request.tools,
 			options: request.options,
 			context,
-		} satisfies ModelStartParams);
+		} satisfies ModelStartParams;
+		const payload = JSON.stringify(start);
 		let streamId: string;
 		if (Buffer.byteLength(payload, 'utf8') > PROTOCOL_LIMITS.maxChunkBytes) {
 			const opened = await this.call<{ bufferId: string }>('model.open', {});
 			const chunks = splitUtf8(payload, PROTOCOL_LIMITS.maxChunkBytes);
-			for (let index = 0; index < chunks.length; index += 1) {
-				await this.call('model.chunk', { bufferId: opened.bufferId, index, data: chunks[index] });
-			}
+			await mapPool(chunks.length, 4, (index) => this.call('model.chunk', { bufferId: opened.bufferId, index, data: chunks[index] }));
 			streamId = (await this.call<{ streamId: string }>('model.start', {
 				model: request.model,
 				messages: [],
@@ -151,7 +150,7 @@ export class LocalModelClient extends Service {
 				bufferId: opened.bufferId,
 			})).streamId;
 		} else {
-			streamId = (await this.call<{ streamId: string }>('model.start', JSON.parse(payload))).streamId;
+			streamId = (await this.call<{ streamId: string }>('model.start', start)).streamId;
 		}
 		const abort = (): void => {
 			void this.call('model.cancel', { streamId }).catch(() => undefined);
@@ -163,7 +162,11 @@ export class LocalModelClient extends Service {
 		}
 		try {
 			for (;;) {
-				const next = await this.call<ModelNextResult>('model.next', { streamId });
+				const next = await this.call<ModelNextResult>(
+					'model.next',
+					{ streamId, waitMs: PROTOCOL_LIMITS.waitMs },
+					PROTOCOL_LIMITS.waitMs + 9_000,
+				);
 				for (const event of next.events) {
 					request.onEvent?.(event as RuntimeStreamEvent);
 				}
@@ -425,23 +428,33 @@ export class LocalModelClient extends Service {
 }
 
 function splitUtf8(text: string, maxBytes: number): string[] {
+	const buffer = Buffer.from(text, 'utf8');
 	const chunks: string[] = [];
-	let current = '';
-	let bytes = 0;
-	for (const char of text) {
-		const size = Buffer.byteLength(char, 'utf8');
-		if (bytes + size > maxBytes && current) {
-			chunks.push(current);
-			current = '';
-			bytes = 0;
+	let offset = 0;
+	while (offset < buffer.length) {
+		let end = Math.min(offset + maxBytes, buffer.length);
+		while (end > offset && end < buffer.length && (buffer[end]! & 0xc0) === 0x80) {
+			end -= 1;
 		}
-		current += char;
-		bytes += size;
-	}
-	if (current) {
-		chunks.push(current);
+		if (end === offset) {
+			end = Math.min(offset + maxBytes, buffer.length);
+		}
+		chunks.push(buffer.subarray(offset, end).toString('utf8'));
+		offset = end;
 	}
 	return chunks;
+}
+
+async function mapPool(count: number, limit: number, worker: (index: number) => Promise<unknown>): Promise<void> {
+	let next = 0;
+	const run = async (): Promise<void> => {
+		while (next < count) {
+			const index = next;
+			next += 1;
+			await worker(index);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, count) }, () => run()));
 }
 
 declare module 'cordis' {

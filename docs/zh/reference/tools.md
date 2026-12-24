@@ -29,7 +29,11 @@
 
 `read_file` 还可以读取 PNG、JPEG、WebP 和 GIF（单张最多 4 MiB），并作为图像内容交给模型。安装
 **PDF documents** 插件后，它可以把 PDF 读成带页码的文本；用 `pages`（如 `"1-5"`）选择页范围。未安装
-插件时返回安装提示，不会把字节当成 UTF-8 文本。
+插件时返回安装提示，不会把字节当成 UTF-8 文本。`startLine` 与 `lines` 只读取文本文件的一段，不必装入其余内容。
+
+`grep_files` 会跳过工作区忽略集合中的目录（`node_modules`、`.git`、构建产物）以及 `.gitignore`
+匹配的路径。二进制文件和大于 1 MB 的文件会被跳过，并在结果末尾注明。默认命中上限是 `grepMaxHits`
+（1000）；单次搜索可传 `max` 覆盖。截断结果以 `[...truncated at N hits]` 结束。
 
 ## 编排工具
 

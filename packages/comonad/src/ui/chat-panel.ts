@@ -1194,7 +1194,32 @@ export function chatPanel(ctx: Context): void {
 		return steps.length ? steps : undefined;
 	};
 
-	// Stream the agent's events for this surface into the webview.
+	// Stream the agent's events for this surface into the webview. Tokens arrive faster than a
+	// webview can paint, so a short window folds them into one message per kind.
+	const pendingStream = new Map<string, { text: string; reasoning: string }>();
+	let streamTimer: NodeJS.Timeout | undefined;
+	const flushStream = (): void => {
+		clearTimeout(streamTimer);
+		streamTimer = undefined;
+		for (const [sessionId, pending] of pendingStream) {
+			if (pending.reasoning) {
+				postForSession(sessionId, { type: 'reasoning', text: pending.reasoning });
+			}
+			if (pending.text) {
+				postForSession(sessionId, { type: 'text', text: pending.text });
+			}
+		}
+		pendingStream.clear();
+	};
+	const queueStream = (sessionId: string, kind: 'text' | 'reasoning', text: string): void => {
+		const pending = pendingStream.get(sessionId) ?? { text: '', reasoning: '' };
+		pending[kind] += text;
+		pendingStream.set(sessionId, pending);
+		if (!streamTimer) {
+			streamTimer = setTimeout(flushStream, 24);
+		}
+	};
+	ctx.effect(() => () => flushStream());
 	ctx.on('agent/token', (ref, text) => {
 		if (ref.surface === SURFACE) {
 			const trace = quietTraceFor(ref);
@@ -1207,7 +1232,7 @@ export function chatPanel(ctx: Context): void {
 				run.streamed = true;
 			}
 			if (activeSession(ref.sessionId)) {
-				postForSession(ref.sessionId, { type: 'text', text });
+				queueStream(ref.sessionId, 'text', text);
 			}
 		}
 	});
@@ -1223,7 +1248,7 @@ export function chatPanel(ctx: Context): void {
 				trace.open.step.text = `${trace.open.step.text ?? ''}${text}`;
 			}
 			if (activeSession(ref.sessionId)) {
-				postForSession(ref.sessionId, { type: 'reasoning', text });
+				queueStream(ref.sessionId, 'reasoning', text);
 			}
 		}
 	});
@@ -1235,6 +1260,7 @@ export function chatPanel(ctx: Context): void {
 	});
 	ctx.on('agent/tool-start', (ref, call) => {
 		if (ref.surface === SURFACE) {
+			flushStream();
 			const trace = quietTraceFor(ref);
 			if (trace) {
 				closeQuietThought(trace);
@@ -1378,6 +1404,9 @@ export function chatPanel(ctx: Context): void {
 		ctx.log.message('chat: repainted after a turn this surface did not stream');
 	};
 	ctx.on('agent/turn-end', (ref) => {
+		if (ref.surface === SURFACE) {
+			flushStream();
+		}
 		// Neither this panel's own turn (the guest streamed it, and a replay would drop what it
 		// animated) nor a child run or a chat this panel is not showing.
 		if (

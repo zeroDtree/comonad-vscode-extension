@@ -3393,7 +3393,7 @@ declare global {
 	 * text it was created with — the whole thought lost because a tool call followed immediately.
 	 */
 	function flushOpen() {
-		paint();
+		paint(true);
 	}
 
 	function appendStep(turn?: any, step?: any, busy?: any) {
@@ -4793,7 +4793,9 @@ declare global {
 	}
 
 	/** Writes the buffers of the open steps into the DOM; text is re-rendered as markdown. */
-	function paint() {
+	let lastMarkdownAt = 0;
+	let markdownTimer = 0;
+	function paint(forceMarkdown?: any) {
 		if (!live) {
 			return;
 		}
@@ -4803,7 +4805,18 @@ declare global {
 			paintThoughtTokens(live.thought, true);
 		}
 		if (live.text) {
-			live.text._body.innerHTML = md(live.text.text);
+			const now = Date.now();
+			if (forceMarkdown || now - lastMarkdownAt >= 50) {
+				live.text._body.innerHTML = md(live.text.text);
+				lastMarkdownAt = now;
+				clearTimeout(markdownTimer);
+				markdownTimer = 0;
+			} else if (!markdownTimer) {
+				markdownTimer = setTimeout(() => {
+					markdownTimer = 0;
+					paint(true);
+				}, 50);
+			}
 		}
 		scroll();
 	}

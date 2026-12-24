@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { access, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { deflateSync } from 'node:zlib';
 import { dirname, join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { Service, type Context } from 'cordis';
@@ -578,11 +579,15 @@ export class Checkpoints extends Service implements JournalApi {
 
 	/** Hashes bytes as a stored blob. */
 	private async hashBytes(repo: Repo, bytes: Buffer): Promise<string> {
-		const result = await gitInput(repo, ['hash-object', '-w', '--no-filters', '--stdin'], bytes);
-		if (result.code !== 0 || !result.stdout.trim()) {
-			throw new Error(result.stderr || 'could not store the new baseline');
+		try {
+			return await writeLooseBlob(repo, bytes);
+		} catch {
+			const result = await gitInput(repo, ['hash-object', '-w', '--no-filters', '--stdin'], bytes);
+			if (result.code !== 0 || !result.stdout.trim()) {
+				throw new Error(result.stderr || 'could not store the new baseline');
+			}
+			return result.stdout.trim();
 		}
-		return result.stdout.trim();
 	}
 
 	/** The bytes of a stored blob, cached: a blob never changes, and the review reads it every click. */
@@ -616,11 +621,7 @@ export class Checkpoints extends Service implements JournalApi {
 		if (cached) {
 			return cached;
 		}
-		const result = await gitInput(repo, ['hash-object', '-w', '--no-filters', '--stdin'], '');
-		const hash = result.stdout.trim();
-		if (result.code !== 0 || !hash) {
-			throw new Error(result.stderr || 'could not hash the empty blob');
-		}
+		const hash = await this.hashBytes(repo, Buffer.alloc(0));
 		this.empties.set(repo.dir, hash);
 		return hash;
 	}
@@ -847,6 +848,23 @@ function relativePath(file: string): string {
 		throw new Error('invalid path');
 	}
 	return clean;
+}
+
+/** Writes a git loose blob in-process; `git cat-file` can still read it. */
+async function writeLooseBlob(repo: Repo, bytes: Buffer): Promise<string> {
+	const header = Buffer.from(`blob ${bytes.length}\0`);
+	const store = Buffer.concat([header, bytes]);
+	const hash = createHash('sha1').update(store).digest('hex');
+	const dir = join(repo.dir, 'objects', hash.slice(0, 2));
+	const file = join(dir, hash.slice(2));
+	if (await exists(file)) {
+		return hash;
+	}
+	await mkdir(dir, { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	await writeFile(temp, deflateSync(store));
+	await rename(temp, file);
+	return hash;
 }
 
 async function exists(path: string): Promise<boolean> {

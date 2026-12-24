@@ -38,6 +38,11 @@ export const MAX_PROMPT_FOLD_LINES = 40;
 /** Whether a settled turn starts with its thoughts and tool calls hidden. */
 export const DEFAULT_AUTO_COLLAPSE_PROCESS = false;
 
+/** Default `grep_files` hit cap; the previous hardcoded 200 was tight for code search. */
+export const DEFAULT_GREP_MAX_HITS = 1000;
+export const MIN_GREP_MAX_HITS = 50;
+export const MAX_GREP_MAX_HITS = 5000;
+
 /** The root agent is unlimited unless the user sets a budget; a child gets a focused default. */
 export const DEFAULT_ROOT_BUDGET: BudgetLimits = { turns: 0, tools: 0, tokens: 0, milliseconds: 0 };
 export const DEFAULT_SUBAGENT_BUDGET: BudgetLimits = { turns: 24, tools: 100, tokens: 0, milliseconds: 0 };
@@ -614,6 +619,8 @@ export interface Config {
 	excludeGitignoredFromReferences: boolean;
 	/** Leave the workspace's `.comonad` out of the `@` picker and folder overview. */
 	excludeComonadFromReferences: boolean;
+	/** Default hit cap for `grep_files`; a call's `max` may override it within 1–5000. */
+	grepMaxHits: number;
 	chatWindow: boolean;
 	/** Show a VS Code notification when a question waits and no chat webview is attached. */
 	questionNotification: boolean;
@@ -703,6 +710,7 @@ export const CONFIG_KEYS = [
 	'excludeComonadFromReview',
 	'excludeGitignoredFromReferences',
 	'excludeComonadFromReferences',
+	'grepMaxHits',
 	'chatWindow',
 	'questionNotification',
 	'contextForm',
@@ -767,6 +775,7 @@ export const AGENT_KEYS = [
 	'excludeComonadFromReview',
 	'excludeGitignoredFromReferences',
 	'excludeComonadFromReferences',
+	'grepMaxHits',
 	'network',
 	'sandboxMode',
 	'workingDirectory',
@@ -925,6 +934,12 @@ export function normalizeAgentPatch(
 	if (has('excludeComonadFromReferences')) {
 		const value = patch.excludeComonadFromReferences;
 		next.excludeComonadFromReferences = typeof value === 'boolean' ? value : current.excludeComonadFromReferences;
+	}
+	if (has('grepMaxHits')) {
+		const value = Number(patch.grepMaxHits);
+		next.grepMaxHits = Number.isFinite(value)
+			? Math.min(MAX_GREP_MAX_HITS, Math.max(MIN_GREP_MAX_HITS, Math.round(value)))
+			: current.grepMaxHits;
 	}
 	if (has('network')) {
 		next.network = Boolean(patch.network);
@@ -1114,6 +1129,7 @@ export class Settings extends Service {
 			excludeComonadFromReview: flag('excludeComonadFromReview', true),
 			excludeGitignoredFromReferences: flag('excludeGitignoredFromReferences', true),
 			excludeComonadFromReferences: flag('excludeComonadFromReferences', true),
+			grepMaxHits: range('grepMaxHits', DEFAULT_GREP_MAX_HITS, MIN_GREP_MAX_HITS, MAX_GREP_MAX_HITS),
 			chatWindow: flag('chatWindow', false),
 			questionNotification: flag('questionNotification', true),
 			contextForm: oneOf('contextForm', CONTEXT_FORMS, 'rendered'),

@@ -34,9 +34,12 @@ export class Usage extends Service {
 	static inject = ['host'];
 
 	private file = '';
+	private cache: Record<string, UsageDay> | undefined;
+	private timer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(ctx: Context) {
 		super(ctx, 'usage');
+		ctx.effect(() => () => this.flush());
 	}
 
 	private get path(): string {
@@ -52,8 +55,24 @@ export class Usage extends Service {
 		day.output += usage.output ?? 0;
 		day.requests += usage.requests ?? 0;
 		days[key] = day;
+		this.cache = days;
+		if (!this.timer) {
+			this.timer = setTimeout(() => {
+				this.timer = undefined;
+				this.flush();
+			}, 250);
+			this.timer.unref?.();
+		}
+	}
+
+	flush(): void {
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		if (!this.cache) {
+			return;
+		}
 		mkdirSync(dirname(this.path), { recursive: true });
-		writeFileSync(this.path, JSON.stringify(days));
+		writeFileSync(this.path, JSON.stringify(this.cache));
 	}
 
 	today(): UsageDay {
@@ -68,14 +87,19 @@ export class Usage extends Service {
 	}
 
 	days(): Record<string, UsageDay> {
+		if (this.cache) {
+			return this.cache;
+		}
 		if (!existsSync(this.path)) {
-			return {};
+			this.cache = {};
+			return this.cache;
 		}
 		try {
-			return JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, UsageDay>;
+			this.cache = JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, UsageDay>;
 		} catch {
-			return {};
+			this.cache = {};
 		}
+		return this.cache;
 	}
 }
 

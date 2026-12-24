@@ -174,6 +174,7 @@ suite('Decision trace service', () => {
 			const steps = [{ layer: 'capability' as const, decision: 'allow' as const, matchedRule: 'ro', reason: 'ok' }];
 			const first = kernel.ctx.decisions.begin(context('one'), steps, snapshot);
 			const second = kernel.ctx.decisions.begin(context('two'), steps, snapshot);
+			await kernel.ctx.decisions.flush();
 			const file = join(kernel.host.storage.audit, 'decisions', `${first.day}.jsonl`);
 			assert.strictEqual((readFileSync(file, 'utf8').match(/"kind":"policy"/g) ?? []).length, 1);
 			appendFileSync(file, '{not json}\n');

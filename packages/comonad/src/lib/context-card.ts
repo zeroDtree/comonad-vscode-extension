@@ -63,11 +63,21 @@ const BLOCK_ROW: Partial<Record<string, ContextRow>> = {
 /** The largest count a stored row may carry; anything above it is a hand-edited value. */
 const MAX_ROW_TOKENS = 1_000_000_000;
 
+const toolTokenCache = new Map<string, number>();
+
 /** What a set of tool definitions costs in a request, counted the way the turn budget counts them. */
 export function toolDefinitionTokens(tools: readonly ToolSpec[]): number {
-	return estimateTokens(
-		JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))),
-	);
+	const key = JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })));
+	const cached = toolTokenCache.get(key);
+	if (cached !== undefined) {
+		return cached;
+	}
+	const tokens = estimateTokens(key);
+	if (toolTokenCache.size >= 32) {
+		toolTokenCache.clear();
+	}
+	toolTokenCache.set(key, tokens);
+	return tokens;
 }
 
 /**

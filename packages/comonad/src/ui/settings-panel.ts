@@ -453,6 +453,7 @@ export function settingsPanel(ctx: Context): void {
 				excludeComonadFromReview: config.excludeComonadFromReview,
 				excludeGitignoredFromReferences: config.excludeGitignoredFromReferences,
 				excludeComonadFromReferences: config.excludeComonadFromReferences,
+				grepMaxHits: config.grepMaxHits,
 				model: config.model,
 				providers: config.providers,
 				modelRoutes: config.modelRoutes,
@@ -1115,6 +1116,7 @@ export function settingsPanel(ctx: Context): void {
 	});
 	registerCommand(ctx, 'comonad.reloadMcp', async () => {
 		await ctx.mcp.reload();
+		await ctx.mcp.ensure();
 		void vscode.window.showInformationMessage('Comonad: MCP servers reloaded.');
 	});
 	registerCommand(ctx, 'comonad.pickModel', (scope?: SettingsScope) => pickModel(ctx, scope));
@@ -1922,6 +1924,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="exclude-comonad-refs">Skip <code>.comonad</code> in <code>@</code> search</label>
         <p class="hint">Leave the workspace's <code>.comonad</code> folder — plans, scratch and Comonad's own bookkeeping — out of the <code>@</code> picker and folder overview. This wins over <code>.gitignore</code>.</p>
         <label class="check"><input type="checkbox" id="exclude-comonad-refs" data-key="excludeComonadFromReferences" /></label>
+      </div>
+      <div class="field">
+        <label for="grep-max-hits">Search hit limit</label>
+        <p class="hint">Default maximum matches returned by <code>grep_files</code>. A call may pass <code>max</code> to override this for one search. 50–5000.</p>
+        <input id="grep-max-hits" class="control" type="number" min="50" max="5000" step="1" data-key="grepMaxHits" />
       </div>
     </div>
     <h2 class="group-title">Notifications</h2>

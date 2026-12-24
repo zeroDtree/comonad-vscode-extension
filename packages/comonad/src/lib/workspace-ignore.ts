@@ -50,6 +50,11 @@ export class WorkspaceIgnore {
 	constructor(readonly root: string) {}
 
 	async ignored(path: string, directory: boolean, options: IgnoreOptions): Promise<boolean> {
+		return this.ignoredWith(await this.matcher(), path, directory, options);
+	}
+
+	/** Same test as `ignored`, against a matcher the caller already loaded. */
+	ignoredWith(matcher: Ignore, path: string, directory: boolean, options: IgnoreOptions): boolean {
 		const relativePath = normalise(this.root, path);
 		if (!relativePath || relativePath === '.') {
 			return false;
@@ -64,8 +69,12 @@ export class WorkspaceIgnore {
 		if (!options.excludeGitignored) {
 			return false;
 		}
-		const matcher = await this.matcher();
 		return matcher.ignores(directory ? `${relativePath}/` : relativePath);
+	}
+
+	/** The parsed matcher, for a caller that will test many paths. */
+	async load(): Promise<Ignore> {
+		return this.matcher();
 	}
 
 	private async matcher(): Promise<Ignore> {

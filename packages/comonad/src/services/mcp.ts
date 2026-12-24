@@ -48,10 +48,11 @@ class StdioTransport implements Transport {
 		this.child.stdout.setEncoding('utf8');
 		this.child.stdout.on('data', (chunk: string) => {
 			this.buffer += chunk;
-			let index = this.buffer.indexOf('\n');
+			let start = 0;
+			let index = this.buffer.indexOf('\n', start);
 			while (index >= 0) {
-				const line = this.buffer.slice(0, index).trim();
-				this.buffer = this.buffer.slice(index + 1);
+				const line = this.buffer.slice(start, index).trim();
+				start = index + 1;
 				if (line) {
 					try {
 						this.handler(JSON.parse(line) as RpcMessage);
@@ -59,7 +60,10 @@ class StdioTransport implements Transport {
 						// ignore malformed lines
 					}
 				}
-				index = this.buffer.indexOf('\n');
+				index = this.buffer.indexOf('\n', start);
+			}
+			if (start) {
+				this.buffer = this.buffer.slice(start);
 			}
 		});
 		this.child.stderr.setEncoding('utf8');
@@ -279,6 +283,8 @@ export class Mcp extends Service {
 
 	private fiber: Fiber | undefined;
 	private readonly state = new Map<string, ServerState>();
+	private readonly pending = new Map<string, McpServerSettings>();
+	private connecting: Promise<void> | undefined;
 
 	constructor(ctx: Context) {
 		super(ctx, 'mcp');
@@ -289,9 +295,38 @@ export class Mcp extends Service {
 	async reload(): Promise<void> {
 		const previous = this.fiber;
 		this.fiber = undefined;
+		this.connecting = undefined;
 		await previous?.dispose();
+		for (const entry of this.state.values()) {
+			entry.connection?.close();
+		}
 		this.state.clear();
+		this.pending.clear();
 		this.fiber = this.ctx.plugin(mcpServers, { owner: this });
+	}
+
+	/** Connects scheduled servers. Activation only records them; the first turn or call pays the spawn. */
+	async ensure(): Promise<void> {
+		if (this.connecting) {
+			return this.connecting;
+		}
+		if (!this.pending.size) {
+			return;
+		}
+		const batch = [...this.pending.entries()];
+		this.pending.clear();
+		this.connecting = Promise.all(batch.map(([name, settings]) => this.connect(name, settings))).then(() => undefined);
+		try {
+			await this.connecting;
+		} finally {
+			this.connecting = undefined;
+		}
+	}
+
+	/** @internal */
+	schedule(name: string, settings: McpServerSettings): void {
+		this.expect(name, settings);
+		this.pending.set(name, settings);
 	}
 
 	status(): McpStatus[] {
@@ -304,6 +339,7 @@ export class Mcp extends Service {
 	}
 
 	async callTool(server: string, tool: string, args: Record<string, unknown>): Promise<string> {
+		await this.ensure();
 		const entry = this.state.get(server);
 		if (!entry?.connection) {
 			throw new Error(`MCP server ${server} is not connected`);
@@ -332,15 +368,29 @@ export class Mcp extends Service {
 		entry.error = message;
 		this.state.set(name, entry);
 	}
+
+	private async connect(name: string, settings: McpServerSettings): Promise<void> {
+		try {
+			const connection = await McpConnection.connect(settings, this.ctx.settings.workspace());
+			const tools = await connection.listTools();
+			this.attach(name, connection, tools.length);
+			const excluded = new Set(settings.exclude ?? []);
+			for (const tool of tools) {
+				if (excluded.has(tool.name)) {
+					continue;
+				}
+				this.ctx.tools.register(mcpToolSpec(name, settings, connection, tool));
+			}
+			this.ctx.log.message(`mcp ${name}: ${tools.length} tools`);
+		} catch (error) {
+			const message = describe(error);
+			this.fail(name, message);
+			this.ctx.log.message(`mcp ${name} failed: ${message}`);
+		}
+	}
 }
 
 export const mcpPlugin = Mcp;
-
-interface ServerConfig {
-	name: string;
-	settings: McpServerSettings;
-	owner: Mcp;
-}
 
 function mcpServers(ctx: Context, config: { owner: Mcp }): void {
 	const servers = ctx.settings.get().mcpServers;
@@ -348,41 +398,11 @@ function mcpServers(ctx: Context, config: { owner: Mcp }): void {
 		if (settings.enabled === false) {
 			continue;
 		}
-		config.owner.expect(name, settings);
-		ctx.plugin(mcpServer, { name, settings, owner: config.owner });
+		config.owner.schedule(name, settings);
 	}
 }
 mcpServers.inject = ['settings'];
 
-async function mcpServer(ctx: Context, config: ServerConfig): Promise<void> {
-	const { name, settings, owner } = config;
-	try {
-		const connection = await McpConnection.connect(settings, ctx.settings.workspace());
-		if (ctx.fiber.uid === null) {
-			connection.close();
-			return;
-		}
-		ctx.effect(() => () => connection.close());
-		const tools = await connection.listTools();
-		if (ctx.fiber.uid === null) {
-			return;
-		}
-		owner.attach(name, connection, tools.length);
-		const excluded = new Set(settings.exclude ?? []);
-		for (const tool of tools) {
-			if (excluded.has(tool.name)) {
-				continue;
-			}
-			ctx.tools.register(mcpToolSpec(name, settings, connection, tool));
-		}
-		ctx.log.message(`mcp ${name}: ${tools.length} tools`);
-	} catch (error) {
-		const message = describe(error);
-		owner.fail(name, message);
-		ctx.log.message(`mcp ${name} failed: ${message}`);
-	}
-}
-mcpServer.inject = ['settings', 'tools', 'log'];
 
 function mcpToolSpec(server: string, settings: McpServerSettings, connection: McpConnection, tool: McpToolInfo): ToolSpec {
 	const override = settings.overrides?.[tool.name];

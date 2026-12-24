@@ -1233,9 +1233,13 @@ export class Sessions extends Service {
 	private historyCache: Session[] | undefined;
 	/** Sessions whose model context hash this process already checked against the covered prefix. */
 	private readonly verified = new WeakSet<Session>();
+	/** Mid-turn writes waiting for the coalesce window; a later `save` or `flush` lands them. */
+	private readonly pending = new Map<string, Session>();
+	private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(ctx: Context) {
 		super(ctx, 'sessions');
+		ctx.effect(() => () => this.flush());
 	}
 
 	private get store(): SessionStore {
@@ -1342,17 +1346,51 @@ export class Sessions extends Service {
 
 	/** Persists a chat — unless it is still an unused draft, which would only add noise. */
 	save(session: Session): void {
+		this.pending.delete(session.id);
+		if (this.pending.size === 0) {
+			clearTimeout(this.saveTimer);
+			this.saveTimer = undefined;
+		}
 		if (this._draft?.id === session.id && unusedChat(session)) {
 			return;
 		}
 		this.store.save(session);
-		// A save may carry a hand-edited shape (or a caller's mutable object); a later read must
-		// normalize the file like it always did. Keep only the history row warm.
-		this.loaded.delete(session.id);
-		this.loadedStamp.delete(session.id);
-		this.rememberHistory(session);
+		// The live object is what the next `get()` should return. A hand edit changes the stamp,
+		// so the cache still yields to the file.
+		this.verified.delete(session);
+		this.remember(session);
 		if (this._draft?.id === session.id) {
 			this._draft = null;
+		}
+	}
+
+	/**
+	 * Coalesces mid-turn transcript writes. Approval, turn end and dispose still call `save`/`flush`,
+	 * so a crash loses at most one short window of in-flight steps.
+	 */
+	saveSoon(session: Session): void {
+		if (this._draft?.id === session.id && unusedChat(session)) {
+			return;
+		}
+		this.pending.set(session.id, session);
+		if (this.saveTimer) {
+			return;
+		}
+		this.saveTimer = setTimeout(() => {
+			this.saveTimer = undefined;
+			this.flush();
+		}, 250);
+		this.saveTimer.unref?.();
+	}
+
+	/** Writes every coalesced session immediately. */
+	flush(): void {
+		clearTimeout(this.saveTimer);
+		this.saveTimer = undefined;
+		const pending = [...this.pending.values()];
+		this.pending.clear();
+		for (const session of pending) {
+			this.save(session);
 		}
 	}
 

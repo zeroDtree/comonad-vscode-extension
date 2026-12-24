@@ -304,7 +304,8 @@ export class WorkspaceFileCache implements vscode.Disposable {
 		const seen = new Set<string>();
 		const files: string[] = [];
 		const ignores = new WorkspaceIgnore(root);
-		const add = async (uri: vscode.Uri, explicit = false): Promise<void> => {
+		const matcher = await ignores.load();
+		const add = (uri: vscode.Uri, explicit = false): void => {
 			if (uri.scheme !== 'file' || !isInside(root, uri.fsPath) || isDeniedRead(root, uri.fsPath, scope.denyReadPaths)) {
 				return;
 			}
@@ -313,22 +314,22 @@ export class WorkspaceFileCache implements vscode.Disposable {
 				return;
 			}
 			// An explicitly opened editor stays referenceable; automatic discovery obeys the switches.
-			if (!explicit && (await ignores.ignored(path, false, options))) {
+			if (!explicit && ignores.ignoredWith(matcher, path, false, options)) {
 				return;
 			}
 			seen.add(path);
 			files.push(path);
 		};
 		for (const document of vscode.workspace.textDocuments) {
-			await add(document.uri, true);
+			add(document.uri, true);
 		}
 		for (const uri of truncated ? uris.slice(0, cap) : uris) {
-			await add(uri);
+			add(uri);
 		}
 		files.sort((left, right) => left.localeCompare(right));
 		const folders: string[] = [];
 		for (const path of foldersOf(files)) {
-			if (!(await ignores.ignored(path, true, options))) {
+			if (!ignores.ignoredWith(matcher, path, true, options)) {
 				folders.push(path);
 			}
 		}

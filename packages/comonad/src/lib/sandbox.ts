@@ -784,9 +784,19 @@ export function runProcess(
 		const child = spawn(executable(argv[0]!, env), argv.slice(1), spawnOptions(cwd, env));
 		let stdout = '';
 		let stderr = '';
+		let stdoutCut = false;
+		let stderrCut = false;
 		let timedOut = false;
 		let aborted = false;
 		let settled = false;
+		const cap = 30_000;
+		const take = (current: string, chunk: string, cut: boolean): { text: string; cut: boolean } => {
+			if (cut) {
+				return { text: current, cut: true };
+			}
+			const next = current + chunk;
+			return next.length > cap ? { text: next.slice(0, cap), cut: true } : { text: next, cut: false };
+		};
 		let timer: NodeJS.Timeout | undefined;
 		let drain: NodeJS.Timeout | undefined;
 		const finish = (result: RunResult): void => {
@@ -800,7 +810,11 @@ export function runProcess(
 			// A pipe-holding grandchild must not keep the turn waiting after the tree was killed.
 			child.stdout?.destroy();
 			child.stderr?.destroy();
-			resolvePromise(result);
+			resolvePromise({
+				...result,
+				stdout: stdoutCut ? `${result.stdout}\n[...truncated, ${cap} chars]` : result.stdout,
+				stderr: stderrCut ? `${result.stderr}\n[...truncated, ${cap} chars]` : result.stderr,
+			});
 		};
 		const kill = (why: 'timeout' | 'abort'): void => {
 			if (settled) {
@@ -822,10 +836,14 @@ export function runProcess(
 		child.stdout?.setEncoding('utf8');
 		child.stderr?.setEncoding('utf8');
 		child.stdout?.on('data', (chunk: string) => {
-			stdout += chunk;
+			const next = take(stdout, chunk, stdoutCut);
+			stdout = next.text;
+			stdoutCut = next.cut;
 		});
 		child.stderr?.on('data', (chunk: string) => {
-			stderr += chunk;
+			const next = take(stderr, chunk, stderrCut);
+			stderr = next.text;
+			stderrCut = next.cut;
 		});
 		child.on('error', (error) => {
 			if (settled) {

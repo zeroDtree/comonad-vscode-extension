@@ -1164,6 +1164,7 @@ suite('Comonad domain', () => {
 			excludeComonadFromReview: true,
 			excludeGitignoredFromReferences: true,
 			excludeComonadFromReferences: true,
+			grepMaxHits: 1000,
 			network: false,
 			sandboxMode: 'workspace-write' as const,
 			workingDirectory: '/ws',
@@ -1205,6 +1206,9 @@ suite('Comonad domain', () => {
 		});
 		assert.deepStrictEqual(normalizeAgentPatch({ excludeGitignoredFromReferences: false }, current), { excludeGitignoredFromReferences: false });
 		assert.deepStrictEqual(normalizeAgentPatch({ excludeComonadFromReferences: false }, current), { excludeComonadFromReferences: false });
+		assert.deepStrictEqual(normalizeAgentPatch({ grepMaxHits: 2500 }, current), { grepMaxHits: 2500 });
+		assert.deepStrictEqual(normalizeAgentPatch({ grepMaxHits: 10 }, current), { grepMaxHits: 50 });
+		assert.deepStrictEqual(normalizeAgentPatch({ grepMaxHits: 9000 }, current), { grepMaxHits: 5000 });
 		assert.deepStrictEqual(normalizeAgentPatch({ excludeGitignoredFromReferences: 'nonsense' }, current), { excludeGitignoredFromReferences: true });
 		assert.deepStrictEqual(normalizeAgentPatch({ compactionHeadroom: -5 }, current), { compactionHeadroom: 0 });
 		assert.deepStrictEqual(normalizeAgentPatch({ compactionHeadroom: '45000' }, current), { compactionHeadroom: 45_000 });
@@ -1255,6 +1259,7 @@ suite('Comonad domain', () => {
 				'excludeComonadFromReview',
 				'excludeGitignoredFromReferences',
 				'excludeComonadFromReferences',
+				'grepMaxHits',
 				'network',
 				'sandboxMode',
 				'workingDirectory',
@@ -1948,6 +1953,57 @@ suite('Comonad domain', () => {
 			assert.match(git, /hello world/);
 			assert.doesNotMatch(git, /env-changed/);
 			assert.doesNotMatch(git, /env-secret/);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('grep_files skips gitignored and binary files and honours max', async () => {
+		const kernel = await createTestKernel();
+		try {
+			await kernel.ctx.plugin(fsTools);
+			const workspace = kernel.host.workspace();
+			writeFileSync(join(workspace, '.gitignore'), 'ignored.txt\n');
+			writeFileSync(join(workspace, 'visible.txt'), 'TOKEN=visible\nTOKEN=again\n');
+			writeFileSync(join(workspace, 'ignored.txt'), 'TOKEN=ignored\n');
+			writeFileSync(join(workspace, 'blob.bin'), Buffer.from([0x00, 0x54, 0x4f, 0x4b, 0x45, 0x4e]));
+			const grep = kernel.ctx.tools.get('grep_files');
+			assert.ok(grep);
+			const context = directToolContext(kernel);
+			const hits = String(await grep.execute({ pattern: 'TOKEN' }, context));
+			assert.match(hits, /visible\.txt/);
+			assert.doesNotMatch(hits, /ignored\.txt/);
+			assert.match(hits, /skipped/);
+			const capped = String(await grep.execute({ pattern: 'TOKEN', max: 1 }, context));
+			assert.match(capped, /truncated at 1 hits/);
+			assert.strictEqual(capped.split('\n').filter((line) => line.includes('visible.txt')).length, 1);
+			await kernel.ctx.settings.update('grepMaxHits', 50, 'workspace');
+			assert.strictEqual(kernel.ctx.settings.get().grepMaxHits, 50);
+			const read = kernel.ctx.tools.get('read_file')!;
+			writeFileSync(join(workspace, 'lines.txt'), 'a\nb\nc\nd\n');
+			assert.strictEqual(await read.execute({ path: 'lines.txt', startLine: 2, lines: 2 }, context), '2\tb\n3\tc\n[...more lines]');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('saving a session keeps the loaded document until the file changes', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'cache-save');
+			session.transcript = [{ role: 'user', content: 'hello', at: 1 }];
+			session.title = 'Cached';
+			kernel.ctx.sessions.save(session);
+			assert.strictEqual(kernel.ctx.sessions.get('cache-save'), session, 'the live object stays warm after save');
+			const file = join(kernel.host.storage.sessions, 'cache-save.json');
+			const stored = JSON.parse(readFileSync(file, 'utf8')) as { title: string };
+			stored.title = 'Edited';
+			writeFileSync(file, JSON.stringify(stored));
+			assert.strictEqual(kernel.ctx.sessions.get('cache-save')?.title, 'Edited', 'a hand edit still wins');
+			session.title = 'Soon';
+			kernel.ctx.sessions.saveSoon(session);
+			kernel.ctx.sessions.flush();
+			assert.strictEqual(JSON.parse(readFileSync(file, 'utf8')).title, 'Soon');
 		} finally {
 			await kernel.dispose();
 		}
@@ -3175,6 +3231,8 @@ suite('Comonad domain', () => {
 		assert.match(panel, /id="exclude-comonad-refs"[^>]*data-key="excludeComonadFromReferences"/);
 		assert.match(guest, /checked\('exclude-gitignored', config\.excludeGitignoredFromReferences\)/);
 		assert.match(guest, /checked\('exclude-comonad-refs', config\.excludeComonadFromReferences\)/);
+		assert.match(panel, /id="grep-max-hits"[^>]*data-key="grepMaxHits"/);
+		assert.match(guest, /put\(\$\('grep-max-hits'\), String\(config\.grepMaxHits\)\)/);
 		assert.match(
 			readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'file-review-editor.ts'), 'utf8'),
 			/includeExcluded: true/,
@@ -3917,6 +3975,8 @@ suite('Cordis kernel', () => {
 			const clamped = kernel.ctx.sessions.require('quiet-anchor');
 			clamped.quietReplies = [{ ...clamped.quietReplies![0]!, anchor: 99 }];
 			kernel.ctx.sessions.save(clamped);
+			const quietFile = join(kernel.host.storage.sessions, 'quiet-anchor.json');
+			writeFileSync(quietFile, readFileSync(quietFile));
 			assert.strictEqual(
 				kernel.ctx.sessions.require('quiet-anchor').quietReplies?.[0]?.anchor,
 				4,
@@ -3950,6 +4010,8 @@ suite('Cordis kernel', () => {
 			legacy.title = 'legacy quiet card';
 			(legacy as unknown as { quietReply?: unknown }).quietReply = { text: 'old card', at: 42, steps: [{ kind: 'thought', text: 'old thought' }] };
 			kernel.ctx.sessions.save(legacy);
+			const legacyFile = join(kernel.host.storage.sessions, 'legacy-quiet.json');
+			writeFileSync(legacyFile, readFileSync(legacyFile));
 			const migrated = kernel.ctx.sessions.require('legacy-quiet');
 			assert.strictEqual(migrated.quietReplies?.length, 1);
 			assert.strictEqual(migrated.quietReplies?.[0]?.text, 'old card');
@@ -6088,7 +6150,7 @@ suite('Cordis kernel', () => {
 			kernel.ctx.sessions.save(first);
 			const reloaded = kernel.ctx.sessions.get('cached-session');
 			assert.ok(reloaded);
-			assert.notStrictEqual(reloaded, first, 'a save invalidates the normalized cache entry');
+			assert.strictEqual(reloaded, first, 'a save keeps the live document warm');
 			assert.strictEqual(reloaded.title, 'Renamed cached chat');
 		} finally {
 			await kernel.dispose();
@@ -12455,6 +12517,7 @@ suite('Images', () => {
 			assert.strictEqual(image.images?.[0]?.mime, 'image/png');
 			assert.ok(Buffer.from(image.images![0]!.data).equals(pngOf(3, 2)));
 			assert.strictEqual(await tool.execute({ path: 'note.txt' }, context), 'hello\nworld\n');
+			assert.match(String(await tool.execute({ path: 'note.txt', startLine: 2, lines: 1 }, context)), /^2\tworld/);
 			const broken = await tool.execute({ path: 'broken.png' }, context);
 			assert.ok(typeof broken === 'string' && broken.startsWith('Error:'), 'a fake image says so');
 		} finally {

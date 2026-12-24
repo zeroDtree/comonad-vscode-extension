@@ -1227,6 +1227,7 @@ declare function acquireVsCodeApi(): {
 		checked('exclude-comonad', config.excludeComonadFromReview);
 		checked('exclude-gitignored', config.excludeGitignoredFromReferences);
 		checked('exclude-comonad-refs', config.excludeComonadFromReferences);
+		put($('grep-max-hits'), String(config.grepMaxHits));
 		put($('plans'), config.planDirectory);
 		renderBudget('', config.budget);
 		put($('deny'), (config.denyReadPaths || []).join('\n'));

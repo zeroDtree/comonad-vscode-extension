@@ -15,7 +15,21 @@ const MAX_FILE = 64 * 1024;
 const MAX_TOTAL = 200 * 1024;
 const MAX_RULES = 30;
 
+const instructionCache = new Map<string, { fingerprint: string; layers: InstructionLayer[] }>();
+const memoryCache = new Map<string, { mtime: number; text: string }>();
+
+export function clearInstructionCache(): void {
+	instructionCache.clear();
+	memoryCache.clear();
+}
+
 export async function loadInstructions(workspace: string, home: string, trusted: boolean): Promise<InstructionLayer[]> {
+	const key = `${workspace}\0${home}\0${trusted ? 1 : 0}`;
+	const fingerprint = await instructionFingerprint(workspace, home, trusted);
+	const cached = instructionCache.get(key);
+	if (cached && cached.fingerprint === fingerprint) {
+		return cached.layers;
+	}
 	const layers: InstructionLayer[] = [];
 	const user = join(home, '.comonad', 'COMONAD.md');
 	const userContent = await readText(user);
@@ -23,6 +37,7 @@ export async function loadInstructions(workspace: string, home: string, trusted:
 		layers.push({ source: user, content: userContent });
 	}
 	if (!trusted || !workspace.trim()) {
+		instructionCache.set(key, { fingerprint, layers });
 		return layers;
 	}
 	const chain: string[] = [];
@@ -62,6 +77,7 @@ export async function loadInstructions(workspace: string, home: string, trusted:
 		layers.push(rule);
 		total += rule.content.length;
 	}
+	instructionCache.set(key, { fingerprint, layers });
 	return layers;
 }
 
@@ -130,6 +146,32 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
+async function instructionFingerprint(workspace: string, home: string, trusted: boolean): Promise<string> {
+	const files = [join(home, '.comonad', 'COMONAD.md')];
+	if (trusted && workspace.trim()) {
+		let dir = resolve(workspace);
+		for (let depth = 0; depth < 3; depth += 1) {
+			files.push(join(dir, 'COMONAD.md'), join(dir, '.comonad', 'instructions.md'), join(dir, 'AGENTS.md'));
+			const parent = dirname(dir);
+			if (parent === dir) {
+				break;
+			}
+			dir = parent;
+		}
+		files.push(join(resolve(workspace), '.comonad', 'rules'));
+	}
+	const parts: string[] = [];
+	for (const file of files) {
+		try {
+			const info = await stat(file);
+			parts.push(`${file}:${info.mtimeMs}:${info.size}`);
+		} catch {
+			parts.push(`${file}:missing`);
+		}
+	}
+	return parts.join('|');
+}
+
 /** Auto memory: model-maintained notes, kept outside the user's repository. */
 
 export function memoryDir(storageRoot: string, workspace: string): string {
@@ -141,11 +183,20 @@ const MEMORY_MAX = 25 * 1024;
 const MEMORY_LINES = 200;
 
 export async function readMemory(dir: string): Promise<string> {
+	const file = join(dir, 'MEMORY.md');
 	try {
-		const text = await readFile(join(dir, 'MEMORY.md'), 'utf8');
-		const lines = text.split('\n').slice(0, MEMORY_LINES).join('\n');
-		return lines.length > MEMORY_MAX ? lines.slice(0, MEMORY_MAX) : lines;
+		const info = await stat(file);
+		const cached = memoryCache.get(file);
+		if (cached && cached.mtime === info.mtimeMs) {
+			return cached.text;
+		}
+		const raw = await readFile(file, 'utf8');
+		const lines = raw.split('\n').slice(0, MEMORY_LINES).join('\n');
+		const text = lines.length > MEMORY_MAX ? lines.slice(0, MEMORY_MAX) : lines;
+		memoryCache.set(file, { mtime: info.mtimeMs, text });
+		return text;
 	} catch {
+		memoryCache.delete(file);
 		return '';
 	}
 }
@@ -161,4 +212,5 @@ export async function appendMemory(dir: string, text: string): Promise<void> {
 	}
 	const stamp = new Date().toISOString().slice(0, 10);
 	await writeFile(file, `${existing.trimEnd()}\n- (${stamp}) ${text.replace(/\s+/g, ' ').trim()}\n`);
+	memoryCache.delete(file);
 }

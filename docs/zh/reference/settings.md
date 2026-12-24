@@ -88,6 +88,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `chatWindow` | `false` | 在独立浮动窗口中打开聊天 |
 | `excludeGitignoredFromReferences` | `true` | `@` 选择器与文件夹概览跳过工作区 `.gitignore` 匹配的文件和目录。显式 `@path` 仍会解析 |
 | `excludeComonadFromReferences` | `true` | `@` 选择器与文件夹概览跳过工作区的 `.comonad` 目录 |
+| `grepMaxHits` | `1000` | `grep_files` 默认最多返回的命中数；单次调用可用 `max` 覆盖。范围 50–5000 |
 
 ## 通知
 

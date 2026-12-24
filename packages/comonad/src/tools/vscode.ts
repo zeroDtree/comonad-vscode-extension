@@ -31,7 +31,11 @@ export const vscodeTools = toolset([
 		parameters: objectSchema({ glob: { type: 'string' }, max: { type: 'number' } }, ['glob']),
 		async execute(args, ctx) {
 			const { glob, max } = args as { glob: string; max?: number };
-			const uris = await vscode.workspace.findFiles(glob, '**/node_modules/**', Math.min(max ?? 200, 400));
+			const uris = await vscode.workspace.findFiles(
+				glob,
+				'**/{node_modules,.git,bower_components,.next,dist,out,build,vendor}/**',
+				Math.min(max ?? 200, 400),
+			);
 			const root = ctx.policy.workingDirectory;
 			const files = uris
 				.map((uri) => uri.fsPath)

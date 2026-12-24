@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Service, type Context } from 'cordis';
 import type { PolicyStep } from '../lib/policy';
@@ -42,9 +43,16 @@ export class Decisions extends Service {
 	private readonly revisions = new WeakMap<PolicySnapshot, string>();
 	/** Calls that already have a terminal event, so a second write is ignored. */
 	private readonly terminals = new Set<string>();
+	private readonly queue: Array<{ file: string; line: string }> = [];
+	private writing: Promise<void> | undefined;
 
 	constructor(ctx: Context) {
 		super(ctx, 'decisions');
+		ctx.effect(() => () => this.flush());
+	}
+
+	async flush(): Promise<void> {
+		await this.drain();
 	}
 
 	/** Creates the chain for one freshly gated call and persists it immediately. */
@@ -224,11 +232,42 @@ export class Decisions extends Service {
 
 	private append(day: string, record: TraceRecord): void {
 		try {
-			const dir = this.dir();
-			mkdirSync(dir, { recursive: true });
-			appendFileSync(join(dir, `${day}.jsonl`), `${JSON.stringify(record)}\n`);
+			this.queue.push({ file: join(this.dir(), `${day}.jsonl`), line: `${JSON.stringify(record)}\n` });
+			// Reconstruct reads the files synchronously, so the queue is flushed before it returns.
+			this.flushSync();
 		} catch (error) {
 			this.warn(`decisions: could not write trace: ${describe(error)}`);
+		}
+	}
+
+	private drain(): Promise<void> {
+		if (this.writing) {
+			return this.writing;
+		}
+		this.writing = this.writeQueue().finally(() => {
+			this.writing = undefined;
+			if (this.queue.length) {
+				void this.drain();
+			}
+		});
+		return this.writing;
+	}
+
+	private async writeQueue(): Promise<void> {
+		while (this.queue.length) {
+			const batch = this.queue.splice(0, this.queue.length);
+			const byFile = new Map<string, string>();
+			for (const item of batch) {
+				byFile.set(item.file, `${byFile.get(item.file) ?? ''}${item.line}`);
+			}
+			for (const [file, text] of byFile) {
+				try {
+					await mkdir(this.dir(), { recursive: true });
+					await appendFile(file, text);
+				} catch (error) {
+					this.warn(`decisions: could not write trace: ${describe(error)}`);
+				}
+			}
 		}
 	}
 
@@ -242,6 +281,9 @@ export class Decisions extends Service {
 	}
 
 	private *records(): Generator<TraceRecord> {
+		// Readers need the queued lines; a sync flush keeps reconstruct() honest without making
+		// every gate step wait on disk.
+		this.flushSync();
 		const dir = this.dir();
 		let files: string[] = [];
 		try {
@@ -272,6 +314,25 @@ export class Decisions extends Service {
 				} catch {
 					// One damaged line is skipped; the rest of the audit stays readable.
 				}
+			}
+		}
+	}
+
+	private flushSync(): void {
+		if (!this.queue.length) {
+			return;
+		}
+		const batch = this.queue.splice(0, this.queue.length);
+		const byFile = new Map<string, string>();
+		for (const item of batch) {
+			byFile.set(item.file, `${byFile.get(item.file) ?? ''}${item.line}`);
+		}
+		for (const [file, text] of byFile) {
+			try {
+				mkdirSync(this.dir(), { recursive: true });
+				appendFileSync(file, text);
+			} catch (error) {
+				this.warn(`decisions: could not write trace: ${describe(error)}`);
 			}
 		}
 	}

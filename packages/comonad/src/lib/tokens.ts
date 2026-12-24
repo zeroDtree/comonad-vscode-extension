@@ -65,11 +65,16 @@ export function countRaw(text: string): number {
 	}
 	const seen = counted.get(text);
 	if (seen !== undefined) {
+		counted.delete(text);
+		counted.set(text, seen);
 		return seen;
 	}
 	const count = encoder ? encoder(text) : guesstimate(text);
 	if (counted.size >= COUNTED_MAX) {
-		counted.clear();
+		const oldest = counted.keys().next().value;
+		if (oldest !== undefined) {
+			counted.delete(oldest);
+		}
 	}
 	counted.set(text, count);
 	return count;

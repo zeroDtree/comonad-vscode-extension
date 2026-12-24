@@ -106,6 +106,7 @@ The full table is in [Models](/guide/models#presets).
 | `chatWindow` | `false` | Open the chat in its own floating window |
 | `excludeGitignoredFromReferences` | `true` | Leave files and folders matched by the workspace's `.gitignore` out of the `@` picker and folder overview. An explicit `@path` still resolves |
 | `excludeComonadFromReferences` | `true` | Leave the workspace's `.comonad` folder out of the `@` picker and folder overview |
+| `grepMaxHits` | `1000` | Default maximum matches returned by `grep_files`; a call may pass `max` to override it. 50–5000 |
 
 ## Notifications
 

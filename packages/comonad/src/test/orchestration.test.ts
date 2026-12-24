@@ -1193,6 +1193,11 @@ suite('Orchestrator task loop', () => {
 			const rootId = kernel.ctx.sessions.active()!.id;
 			await kernel.ctx.runs.stop(rootId, ['a']);
 			await waitFor('the wake turn', () => wakes === 1, { timeoutMs: 2_000 });
+			await waitFor(
+				'the wake to consume the notice',
+				() => Boolean(kernel.ctx.sessions.require(rootId).inbox?.find((item) => item.nodeId === 'a')?.readAt),
+				{ timeoutMs: 2_000 },
+			);
 			assert.strictEqual(wakes, 1, 'a user stop wakes exactly one notification turn');
 			assert.match(wakeText, /interrupted: stopped by the user/);
 			assert.match(wakeText, /The user stopped: a\./);

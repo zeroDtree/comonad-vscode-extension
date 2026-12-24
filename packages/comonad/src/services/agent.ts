@@ -738,7 +738,7 @@ export class Agent extends Service {
 						{
 							role: 'user',
 							content: text,
-							attachments,
+							...(attachments?.length ? { attachments } : {}),
 							...(spans.length ? { referenceSpans: spans } : {}),
 							...(trigger === 'notification'
 								? {
@@ -956,14 +956,15 @@ export class Agent extends Service {
 				// A native selection of a file the prompt already picked must not send it twice.
 				const paths = new Set(referenced.map((part) => part.source?.path).filter((path): path is string => Boolean(path)));
 				const extra = (native?.attachments ?? []).filter((part) => !part.source?.path || !paths.has(part.source.path));
-				attachments = [...base, ...referenced, ...extra];
+				const combined = [...base, ...referenced, ...extra];
+				attachments = combined;
 				// A pill is trusted only if the turn really carries its pick: the set is what the surface
 				// named plus what every attachment can name (a part stored before picks were recorded is
 				// rebuilt from its form and path). The notation must also be the one written today. The
 				// offsets are the ones `trimWithSpans` moved onto the stored text; an edit that sends no
 				// spans keeps the ones the edited prompt had, where they still hold.
 				const claimed = input.referenceSpans !== undefined ? spans : input.rewriteAt !== undefined ? previous?.referenceSpans : undefined;
-				spans = asReferenceSpans(claimed, text, referenceRequests(input.references, attachments), 'ingest');
+				spans = asReferenceSpans(claimed, text, referenceRequests(input.references, attachments ?? []), 'ingest');
 				for (const notice of new Set([...(resolved.notices ?? []), ...(native?.notices ?? [])])) {
 					this.notice(ref, notice);
 				}
@@ -2365,6 +2366,7 @@ export class Agent extends Service {
 				this.persistTranscript(session, state);
 				session.cursor = { node: outcome.node, payload: outcome.payload, step: outcome.step, state };
 				this.ctx.sessions.save(session);
+				this.ctx.sessions.flush();
 				const answer = calls.length
 					? await this.ctx.approval.request({
 							calls,
@@ -2492,7 +2494,7 @@ export class Agent extends Service {
 			return;
 		}
 		session.transcript = state.transcript;
-		this.ctx.sessions.save(session);
+		this.ctx.sessions.saveSoon(session);
 	}
 
 	/**
@@ -2598,6 +2600,9 @@ export class Agent extends Service {
 		if (!SILENT_TRIGGERS.has(state.trigger)) {
 			this.ctx.audit.write(session.id, { kind: 'turn-end', turn: session.turnIndex });
 		}
+		void this.ctx.audit.flush();
+		void this.ctx.decisions.flush();
+		this.ctx.usage.flush();
 		this.ctx.sessions.changed(session.id);
 	}
 
@@ -3843,7 +3848,7 @@ export class Agent extends Service {
 			child.transcript = next;
 			child.turnIndex = next.some((message) => message.role === 'user') ? 1 : 0;
 			try {
-				this.ctx.sessions.save(child);
+				this.ctx.sessions.saveSoon(child);
 			} catch (error) {
 				this.ctx.log.message(`subagent session: ${describe(error)}`);
 			}
@@ -4036,6 +4041,7 @@ export class Agent extends Service {
 	 * whether this generation may carry tools at all.
 	 */
 	async promptBlocks(session: Session, contexts: string[] = [], trigger?: GenerationTrigger): Promise<PromptBlock[]> {
+		await this.ctx.get('mcp')?.ensure();
 		const config = this.ctx.settings.get();
 		const host = this.ctx.host;
 		const setting = new Map(config.prompts.map((entry) => [entry.id, entry]));

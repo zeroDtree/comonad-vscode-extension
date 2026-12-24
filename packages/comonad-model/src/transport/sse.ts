@@ -24,7 +24,7 @@ export async function* parseSse(
 ): AsyncIterable<SseEvent> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
-	let buffer = '';
+	const parts: string[] = [];
 	let eventName: string | undefined;
 	let data: string[] = [];
 	let totalBytes = 0;
@@ -43,9 +43,11 @@ export async function* parseSse(
 	};
 
 	const feed = function* (chunk: string): Iterable<SseEvent> {
-		buffer += chunk;
+		parts.push(chunk);
+		const buffer = parts.join('');
+		parts.length = 0;
 		const lines = buffer.split('\n');
-		buffer = lines.pop() ?? '';
+		parts.push(lines.pop() ?? '');
 		for (const raw of lines) {
 			const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
 			if (line === '') {

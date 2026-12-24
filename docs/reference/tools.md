@@ -35,7 +35,13 @@ reopens; a VS Code notification with an **Open Chat** action points to it unless
 `read_file` also reads PNG, JPEG, WebP and GIF images (up to 4 MiB each) and hands them to the model
 as image content. With the **PDF documents** plugin it reads PDFs as page-marked text; pass `pages`
 (such as `"1-5"`) to choose a range. Without the plugin it returns an installation hint rather than
-decoding the bytes as UTF-8.
+decoding the bytes as UTF-8. `startLine` and `lines` read a window of a text file without loading
+the rest of it.
+
+`grep_files` skips directories named in the workspace ignore set (`node_modules`, `.git`, build
+output) and paths matched by `.gitignore`. Binary files and files larger than 1 MB are skipped and
+named at the end of the result. The default hit cap is `grepMaxHits` (1000); pass `max` to change
+it for one search. A truncated result ends with `[...truncated at N hits]`.
 
 ## Orchestration tools
 

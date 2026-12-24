@@ -192,14 +192,14 @@ export class Tokenizers extends Service {
 async function tiktokenEncoder(encoding: TikEncoding): Promise<(text: string) => number> {
 	if (encoding === 'o200k_base') {
 		const mod = await import('gpt-tokenizer/encoding/o200k_base');
-		return (text) => mod.encode(text).length;
+		return (text) => mod.countTokens(text);
 	}
 	if (encoding === 'r50k_base') {
 		const mod = await import('gpt-tokenizer/encoding/gpt2');
-		return (text) => mod.encode(text).length;
+		return (text) => mod.countTokens(text);
 	}
 	const mod = await import('gpt-tokenizer/encoding/cl100k_base');
-	return (text) => mod.encode(text).length;
+	return (text) => mod.countTokens(text);
 }
 
 export const tokenizersPlugin = Tokenizers;

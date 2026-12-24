@@ -70,7 +70,8 @@ async function withSkillTool(
 }
 
 /** Every audit record written during the test, newest last. */
-function auditEntries(kernel: TestKernel): Array<Record<string, unknown>> {
+async function auditEntries(kernel: TestKernel): Promise<Array<Record<string, unknown>>> {
+	await kernel.ctx.audit.flush();
 	const file = join(kernel.host.storage.audit, `${new Date().toISOString().slice(0, 10)}.jsonl`);
 	try {
 		return readFileSync(file, 'utf8')
@@ -128,7 +129,7 @@ suite('Skill tool', () => {
 				// The canonical id loads the same skill.
 				assert.match(await run(tool, { name: 'comonad:demo' }), /^# Skill: comonad:demo$/m);
 
-				const entry = auditEntries(kernel).filter((record) => record['kind'] === 'skill').at(-1);
+				const entry = (await auditEntries(kernel)).filter((record) => record['kind'] === 'skill').at(-1);
 				assert.ok(entry, 'loading wrote an audit record');
 				assert.strictEqual(entry['sessionId'], 'skills-test');
 				assert.strictEqual(entry['skill'], 'comonad:demo');
@@ -171,7 +172,7 @@ suite('Skill tool', () => {
 				assert.match(refused, /disable-model-invocation/);
 				assert.match(refused, /\$comonad:hidden/);
 				assert.ok(
-					!auditEntries(kernel).some((record) => record['skill'] === 'comonad:hidden'),
+					!(await auditEntries(kernel)).some((record) => record['skill'] === 'comonad:hidden'),
 					'a refused load writes no audit record',
 				);
 			},

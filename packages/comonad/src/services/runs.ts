@@ -1382,26 +1382,37 @@ export class Runs extends Service {
 					stopped.length === unread.length ? (unread.length === 1 ? 'Task stopped' : 'Tasks stopped') : 'Task update',
 				),
 			});
+			const current = this.ctx.sessions.get(rootSessionId) ?? session;
+			const ids = new Set(unread.map((item) => item.id));
 			if (result.promptKept === false || result.stopped) {
 				// Release, don't drop: the user took the chat, so the notice must be claimable again.
 				// 0 is durable across the save merge; undefined would be restored to the old timestamp.
-				for (const item of unread) {
-					item.claimedAt = CLAIM_RELEASED;
+				for (const item of current.inbox ?? []) {
+					if (ids.has(item.id)) {
+						item.claimedAt = CLAIM_RELEASED;
+					}
 				}
-				this.rollbackNotificationTurn(session);
-				this.save(session);
+				this.rollbackNotificationTurn(current);
+				this.save(current);
 			} else {
-				for (const item of unread) {
-					item.readAt = Date.now();
+				const readAt = Date.now();
+				for (const item of current.inbox ?? []) {
+					if (ids.has(item.id)) {
+						item.readAt = readAt;
+					}
 				}
-				this.save(session);
+				this.save(current);
 			}
 		} catch (error) {
-			for (const item of unread) {
-				item.claimedAt = CLAIM_RELEASED;
+			const current = this.ctx.sessions.get(rootSessionId) ?? session;
+			const ids = new Set(unread.map((item) => item.id));
+			for (const item of current.inbox ?? []) {
+				if (ids.has(item.id)) {
+					item.claimedAt = CLAIM_RELEASED;
+				}
 			}
-			this.rollbackNotificationTurn(session);
-			this.save(session);
+			this.rollbackNotificationTurn(current);
+			this.save(current);
 			this.ctx.log.message(`task notification: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			this.notifying.delete(rootSessionId);
