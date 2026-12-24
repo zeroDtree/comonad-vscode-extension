@@ -12,8 +12,9 @@ workspace 扩展负责 **远程** provider。
 
 1. 打开 **Settings → Models**。
 2. 添加一个预设，或添加基于 OpenAI Chat Completions、Anthropic Messages 或 Gemini 的自定义端点。
-3. 保存 API key，或让 `keyEnv` 指向环境变量。
-4. 用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
+3. 点击 provider 行，编辑 base URL、默认模型、wire 和密钥。原始 JSON 留在 Advanced。
+4. 保存 API key，或让 `keyEnv` 指向环境变量。
+5. 用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
 
 远程 provider 也可以用 **Comonad: Configure Model Provider** 添加。
 本地 provider 用 **Comonad Local: Open Model Settings** 添加。

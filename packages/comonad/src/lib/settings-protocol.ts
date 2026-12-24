@@ -16,6 +16,9 @@ export type SettingsGuestMessage =
 	| { type: 'openLocalModels' }
 	| { type: 'reconnectLocal' }
 	| { type: 'configureModel'; scope?: string }
+	| { type: 'saveProvider'; entry?: unknown; scope?: string }
+	| { type: 'setProviderKey'; id?: string; scope?: string }
+	| { type: 'deleteProvider'; id?: string; scope?: string }
 	| { type: 'saveProviders'; json?: string; scope?: string }
 	| { type: 'saveRoutes'; routes?: unknown; scope?: string }
 	| { type: 'probeProviders' }

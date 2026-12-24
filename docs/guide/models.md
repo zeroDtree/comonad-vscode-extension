@@ -12,8 +12,9 @@ The model menu merges both catalogues.
 
 1. Open **Settings → Models**.
 2. Add a preset, or a custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini.
-3. Save the API key, or point `keyEnv` at an environment variable.
-4. Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+3. Click the provider row to edit its base URL, default model, wire and key. Raw JSON stays under Advanced.
+4. Save the API key, or point `keyEnv` at an environment variable.
+5. Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
 
 Remote providers are also added with **Comonad: Configure Model Provider**.
 Local providers are added with **Comonad Local: Open Model Settings**.

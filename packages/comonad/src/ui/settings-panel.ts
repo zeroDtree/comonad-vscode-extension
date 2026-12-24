@@ -32,6 +32,7 @@ import {
 	sanitizeSubagentGrants,
 	subagentGrant,
 	SESSION_KEYS,
+	type McpServerSettings,
 	type ToolCardMode,
 } from '../services/settings';
 import { formatModelId, groupModelChoices, providerLabelFor } from '../services/model';
@@ -454,6 +455,14 @@ export function settingsPanel(ctx: Context): void {
 				excludeGitignoredFromReferences: config.excludeGitignoredFromReferences,
 				excludeComonadFromReferences: config.excludeComonadFromReferences,
 				grepMaxHits: config.grepMaxHits,
+				chatWindow: config.chatWindow,
+				filterSensitiveEnv: config.filterSensitiveEnv,
+				allowFullAccess: config.allowFullAccess,
+				budgetUsd: config.budgetUsd,
+				skills: config.skills,
+				instructions: config.instructions,
+				memory: config.memory,
+				checkpoints: config.checkpoints,
 				model: config.model,
 				providers: config.providers,
 				modelRoutes: config.modelRoutes,
@@ -513,6 +522,17 @@ export function settingsPanel(ctx: Context): void {
 				base: entry.base,
 				model: entry.model ?? '',
 				origin: entry.origin ?? 'user',
+			})),
+			providerEntries: providersOf(config).map((entry) => {
+				const copy = { ...entry };
+				delete copy.origin;
+				return copy;
+			}),
+			definitions: ctx.model.definitions().map((def) => ({
+				id: def.id,
+				label: providerLabelFor(def.id),
+				baseURL: def.baseURL ?? '',
+				wires: Object.keys(def.wires),
 			})),
 			// The status snapshot travels with the rows it describes, so the two can never disagree
 			// and a fresh row is rendered as "checking…" rather than as a healthy unknown.
@@ -789,7 +809,93 @@ export function settingsPanel(ctx: Context): void {
 					// ran after it would start from a cold cache for no reason.
 					await postProviderStatus();
 					void refreshModels(true);
+					{
+						const model = ctx.settings.get().model;
+						const id = model && model !== 'auto' ? model.split(':')[0] : '';
+						if (id) {
+							void panel.webview.postMessage({ type: 'editProvider', id });
+						}
+					}
 					break;
+				case 'saveProvider': {
+					const raw = message.entry;
+					if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+						void panel.webview.postMessage({ type: 'error', message: 'A provider entry is required.' });
+						return;
+					}
+					const id = String((raw as { id?: unknown }).id ?? '').trim().toLowerCase();
+					const scope = fileScope(message.scope);
+					const result = sanitizeProviderLayer({ [id]: raw }, `${scope}.providers`);
+					if (result.errors.length || !result.providers[id] || result.providers[id] === null) {
+						void panel.webview.postMessage({
+							type: 'error',
+							message: result.errors.join('\n') || 'The provider entry could not be saved.',
+						});
+						return;
+					}
+					const layers = ctx.settings.providerLayers();
+					const target: ProviderLayer = { ...layers[scope], [id]: result.providers[id] as ProviderEntry };
+					await ctx.settings.updateMany({ providers: target }, scope);
+					ctx.model.invalidateCatalog(id);
+					void panel.webview.postMessage({ type: 'ok', message: `${id}: provider saved.` });
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
+				case 'setProviderKey': {
+					const id = String(message.id ?? '');
+					const entry = providersOf(ctx.settings.get()).find((row) => row.id === id);
+					if (!entry) {
+						return;
+					}
+					const scope = fileScope(message.scope);
+					const answer = await vscode.window.showInputBox({
+						prompt: `API key for ${id} — stored by VS Code for this endpoint`,
+						password: true,
+						ignoreFocusOut: true,
+					});
+					if (answer === undefined) {
+						return;
+					}
+					if (!answer) {
+						void panel.webview.postMessage({ type: 'error', message: 'The API key was empty; nothing was stored.' });
+						return;
+					}
+					await ctx.model.setSecret(id, answer, entry.base, scope);
+					ctx.model.invalidateCatalog(id);
+					void panel.webview.postMessage({ type: 'ok', message: `${id}: key saved.` });
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
+				case 'deleteProvider': {
+					const id = String(message.id ?? '');
+					const scope = fileScope(message.scope);
+					const layers = ctx.settings.providerLayers();
+					const owned = layers[scope][id] !== undefined;
+					const answer = await vscode.window.showWarningMessage(
+						owned
+							? `Delete provider "${id}" from ${scope} settings?`
+							: `Disable inherited provider "${id}" in ${scope} settings?`,
+						{ modal: true },
+						owned ? 'Delete' : 'Disable',
+					);
+					if (!answer) {
+						return;
+					}
+					const target: ProviderLayer = { ...layers[scope] };
+					if (owned) {
+						delete target[id];
+					} else {
+						target[id] = null;
+					}
+					await ctx.settings.updateMany({ providers: target }, scope);
+					ctx.model.invalidateCatalog(id);
+					void panel.webview.postMessage({ type: 'ok', message: `${id}: provider removed from this scope.` });
+					void postProviderStatus();
+					void refreshModels(true);
+					break;
+				}
 				case 'saveProviders': {
 					let parsed: unknown;
 					try {
@@ -942,9 +1048,16 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'saveMcp': {
-					const parsed = JSON.parse(String(message.json ?? '{}')) as Record<string, unknown>;
+					let parsed: unknown;
+					try {
+						parsed = JSON.parse(String(message.json ?? '{}'));
+					} catch {
+						void panel.webview.postMessage({ type: 'error', message: 'MCP servers must be a JSON object.' });
+						return;
+					}
+					const servers = sanitizeMcpServers(parsed);
 					const scope = fileScope(message.scope);
-					await ctx.settings.update('mcpServers', parsed, scope);
+					await ctx.settings.update('mcpServers', servers, scope);
 					await ctx.mcp.reload();
 					void panel.webview.postMessage({
 						type: 'ok',
@@ -1508,6 +1621,29 @@ export async function configureModel(
 	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model})${file ? ` in ${file}` : ''}.`);
 }
 
+function sanitizeMcpServers(value: unknown): Record<string, McpServerSettings> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new Error('MCP servers must be a JSON object.');
+	}
+	const next: Record<string, McpServerSettings> = {};
+	for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+		if (!id.trim()) {
+			throw new Error('An MCP server name cannot be empty.');
+		}
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new Error(`${id}: each MCP server must be an object.`);
+		}
+		const row = raw as Record<string, unknown>;
+		const command = typeof row.command === 'string' ? row.command.trim() : '';
+		const url = typeof row.url === 'string' ? row.url.trim() : '';
+		if (!command && !url) {
+			throw new Error(`${id}: set a command or a URL.`);
+		}
+		next[id] = raw as McpServerSettings;
+	}
+	return next;
+}
+
 /** A pane names its own tab and titles it, and that text lands in the host's markup: it is escaped. */
 function escapeHtml(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1576,12 +1712,13 @@ export function settingsDocument(
 ): string {
 	const nonce = randomBytes(16).toString('base64');
 	const script = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'settings.js'));
+	const mermaid = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'mermaid.js'));
 	const style = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'settings.css'));
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="${style}" />
 </head>
@@ -1589,16 +1726,20 @@ export function settingsDocument(
   <aside id="side">
     <input id="search" class="control" type="search" size="16" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
     <nav id="tabs" role="tablist" aria-orientation="vertical" aria-label="Comonad settings">
-${tabButton('agent', 'Agent', 'Agent — model, workspace, conversation', TAB_ICONS.agent)}
+      <div class="tab-group">Setup</div>
 ${tabButton('models', 'Models', 'Models — providers, discovery and routing', TAB_ICONS.models)}
 ${tabButton('policies', 'Policies', 'Policies — the runtime policy pipeline', TAB_ICONS.policies)}
+      <div class="tab-group">Chat</div>
+${tabButton('agent', 'Agent', 'Agent — model, workspace, conversation', TAB_ICONS.agent)}
 ${tabButton('ui', 'UI', 'UI — how the conversation is displayed', TAB_ICONS.ui)}
-${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent capability grants', TAB_ICONS.subagents)}
+      <div class="tab-group">Extend</div>
 ${tabButton('mcp', 'MCP', 'MCP — servers and their status', TAB_ICONS.mcp)}
-${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
-${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
-${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and assembled messages', TAB_ICONS.inspect)}
 ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and what became of it', TAB_ICONS.plugins)}
+${tabButton('subagents', 'Subagents', 'Subagents — step budget and per-agent capability grants', TAB_ICONS.subagents)}
+      <div class="tab-group">Inspect</div>
+${tabButton('prompts', 'Prompts', 'Prompts — Comonad blocks and tool definitions', TAB_ICONS.prompts)}
+${tabButton('tools', 'Tools', 'Tools — what a turn may run', TAB_ICONS.tools)}
+${tabButton('inspect', 'Inspect', 'Inspect — the tool policy flow, plugin dependencies and assembled messages', TAB_ICONS.inspect)}
     </nav>
     <div id="side-foot">
       <div class="row">
@@ -1618,6 +1759,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <button class="scope-tab" type="button" role="radio" data-scope="session" aria-checked="${scope.defaultScope === 'session'}" title="Session — this chat only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.session}</span><span>Session</span></button>
       </div>
       <button id="session-reset" class="secondary scope-reset" type="button" hidden title="Clear every Session override for this chat">Reset chat</button>
+      <span id="session-overrides" class="hint" hidden></span>
       <span id="save-status" class="scope-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
       <button id="scope-path" class="link scope-icon-button" type="button" aria-label="Open the settings file" title="Open the settings file"><span aria-hidden="true">${SCOPE_ICONS.file}</span></button>
     </div>
@@ -1658,12 +1800,31 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h2 class="group-title">Conversation</h2>
     <div class="group">
       <div class="field">
-        <label for="agent-model">Model</label>
-        <p class="hint">The model this chat talks to. New chats start from Models → Default model.</p>
+        <label>Model</label>
+        <p class="hint">The chat model pill changes this chat only. New chats start from Models → Default model.</p>
+        <p class="hint" id="agent-model">No model selected.</p>
         <div class="row">
-          <select id="agent-model-provider" class="control" title="Provider"></select>
-          <select id="agent-model" class="control" data-key="model" title="Model"></select>
+          <button class="secondary" id="agent-model-open" type="button">Open Models</button>
         </div>
+      </div>
+      <div class="field">
+        <label for="reasoning-effort">Reasoning</label>
+        <p class="hint">Default thinking effort for new chats. The chat model menu can override it for this chat.</p>
+        <select id="reasoning-effort" class="control" data-key="reasoningEffort">
+          <option value="auto">Auto</option>
+          <option value="none">Off</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="xhigh">Extra high</option>
+          <option value="max">Max</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="context-window">Context window</label>
+        <p class="hint">Token window override for new chats. <code>0</code> uses the model's own window. The chat model menu can override it for this chat.</p>
+        <input id="context-window" class="control" type="number" min="0" step="1" data-key="contextWindow" />
       </div>
       <div class="field">
         <label for="context">Context</label>
@@ -1712,10 +1873,84 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label>Added providers</label>
-        <p class="hint">Every provider you have added. Click a row to edit its raw entry under Advanced.</p>
+        <p class="hint">Every provider you have added. Click a row to edit it. Raw JSON stays under Advanced.</p>
         <div id="provider-list" class="provider-list"></div>
         <div class="row">
           <button class="secondary" id="providers-add" type="button">Add provider…</button>
+        </div>
+        <div id="provider-editor" class="provider-editor" hidden>
+          <div class="provider-editor-head">
+            <h3 id="provider-editor-title">Edit provider</h3>
+            <span id="provider-editor-dirty" class="hint" hidden>Unsaved changes</span>
+          </div>
+          <div id="provider-editor-errors" class="provider-issues" hidden></div>
+          <div class="row">
+            <div class="field">
+              <label for="pe-id">Provider ID</label>
+              <input id="pe-id" class="control" type="text" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="pe-definition">Definition</label>
+              <select id="pe-definition" class="control"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="pe-base">Base URL</label>
+            <input id="pe-base" class="control" type="text" spellcheck="false" />
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="pe-wire">Wire</label>
+              <select id="pe-wire" class="control"></select>
+            </div>
+            <div class="field">
+              <label for="pe-model">Default model</label>
+              <input id="pe-model" class="control" type="text" spellcheck="false" />
+            </div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="pe-key-source">Key source</label>
+              <select id="pe-key-source" class="control">
+                <option value="keychain">Keychain</option>
+                <option value="env">Environment variable</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pe-key-env">Environment variable names</label>
+              <input id="pe-key-env" class="control" type="text" spellcheck="false" placeholder="OPENAI_API_KEY" />
+            </div>
+          </div>
+          <div class="row">
+            <button class="secondary" id="pe-set-key" type="button">Set key</button>
+            <button class="secondary" id="pe-forget-key" type="button">Forget key</button>
+          </div>
+          <details class="help-fold">
+            <summary>Advanced fields</summary>
+            <div class="row">
+              <div class="field">
+                <label for="pe-chat-path">Chat path</label>
+                <input id="pe-chat-path" class="control" type="text" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="pe-models-path">Models path</label>
+                <input id="pe-models-path" class="control" type="text" spellcheck="false" />
+              </div>
+            </div>
+            <div class="field"><label for="pe-headers">Headers</label><textarea id="pe-headers" class="control" spellcheck="false" rows="3"></textarea></div>
+            <div class="field"><label for="pe-options">Options</label><textarea id="pe-options" class="control" spellcheck="false" rows="3"></textarea></div>
+            <div class="field"><label for="pe-retry">Retry</label><textarea id="pe-retry" class="control" spellcheck="false" rows="3"></textarea></div>
+            <div class="field"><label for="pe-timeouts">Timeouts</label><textarea id="pe-timeouts" class="control" spellcheck="false" rows="3"></textarea></div>
+            <div class="field"><label for="pe-fallback">Fallback provider IDs</label><textarea id="pe-fallback" class="control" spellcheck="false" rows="2"></textarea></div>
+            <div class="field"><label for="pe-models">Model overrides</label><textarea id="pe-models" class="control" spellcheck="false" rows="3"></textarea></div>
+            <div class="field"><label for="pe-model-rules">Model rules</label><textarea id="pe-model-rules" class="control" spellcheck="false" rows="2"></textarea></div>
+            <div class="field"><label for="pe-auth">Auth scheme</label><textarea id="pe-auth" class="control" spellcheck="false" rows="2"></textarea></div>
+          </details>
+          <div class="row">
+            <button class="primary" id="pe-save" type="button">Save provider</button>
+            <button class="secondary" id="pe-cancel" type="button">Close</button>
+            <button class="secondary" id="pe-delete" type="button">Delete</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1723,10 +1958,10 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label>Local providers (this computer)</label>
-        <p class="hint">Read-only here. Local providers and their keys are managed by the UI-side Comonad Local extension.</p>
+        <p class="hint">Managed by Comonad Local on this computer. Click a row to open Local Model Settings. Remote providers are added above; local ones are added there.</p>
         <p class="hint" id="local-provider-status"></p>
         <div id="local-provider-list" class="provider-list"></div>
-        <p class="hint" id="local-provider-empty" hidden>No local providers configured.</p>
+        <p class="hint" id="local-provider-empty" hidden>No local providers configured. Open Local Model Settings to add one on this computer.</p>
         <div class="row">
           <button class="secondary" id="local-reconnect" type="button">Reconnect</button>
           <button class="secondary" id="open-local-models" type="button">Open Local Model Settings</button>
@@ -1737,7 +1972,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label for="model">Default model</label>
-        <p class="hint">What a new chat talks to. Pick the provider first, then one of its models.</p>
+        <p class="hint">What a new chat talks to. Pick the provider first, then one of its models. Tokenizer files stay JSON-only: set <code>tokenizerDir</code> in the settings file.</p>
         <div class="row">
           <select id="model-provider" class="control" title="Provider"></select>
           <select id="model" class="control" data-key="model" title="Model"></select>
@@ -1879,6 +2114,21 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <button id="scratch-clean" class="secondary" type="button">Clean now</button>
       </div>
       <div class="field">
+        <label for="filter-sensitive-env">Filter sensitive environment</label>
+        <p class="hint">Strip keys, tokens and passwords from command environments.</p>
+        <label class="check"><input type="checkbox" id="filter-sensitive-env" data-key="filterSensitiveEnv" /></label>
+      </div>
+      <div class="field">
+        <label for="allow-full-access">Offer unrestricted preset</label>
+        <p class="hint">When off, the No sandbox preset is hidden from the composer.</p>
+        <label class="check"><input type="checkbox" id="allow-full-access" data-key="allowFullAccess" /></label>
+      </div>
+      <div class="field">
+        <label for="budget-usd">Session cost alert</label>
+        <p class="hint">US dollars. <code>0</code> means no alert.</p>
+        <input id="budget-usd" class="control" type="number" min="0" step="0.01" data-key="budgetUsd" />
+      </div>
+      <div class="field">
         <label for="deny">Deny read paths</label>
         <p class="hint">One workspace-relative path or basename per line — file and shell tools refuse to read or write them.</p>
         <textarea id="deny" class="control" data-key="denyReadPaths" spellcheck="false" rows="3"></textarea>
@@ -1894,7 +2144,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <div class="group">
       <div class="field">
         <label for="display">Display</label>
-        <p class="hint">How the context sent with a turn is shown in the chat.</p>
+        <p class="hint">How the transcript is drawn: rendered cards, token counts, or raw text.</p>
         <select id="display" class="control" data-key="displayForm"></select>
       </div>
       <div class="field">
@@ -1937,6 +2187,11 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
         <label for="question-notification">Question notification</label>
         <p class="hint">Show a VS Code notification when a question waits for an answer and the chat panel is closed.</p>
         <label class="check"><input type="checkbox" id="question-notification" data-key="questionNotification" /></label>
+      </div>
+      <div class="field">
+        <label for="chat-window">Open chat in its own window</label>
+        <p class="hint">When on, Open Chat uses a floating window instead of the side bar.</p>
+        <label class="check"><input type="checkbox" id="chat-window" data-key="chatWindow" /></label>
       </div>
     </div>
     <h2 class="group-title">Review</h2>
@@ -2036,6 +2291,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
 
   <section data-pane="inspect" hidden>
     <h1 class="page-title">Inspect</h1>
+    <p class="group-note">The default graph source is JSON-only: set <code>graph</code> in the User or Workspace settings file.</p>
     <nav id="inspect-tabs" role="tablist" aria-label="Inspect">
       <button class="subtab" type="button" role="tab" data-inspect="flow" title="Tool Policy Flow — how one tool call is gated">Tool Policy Flow (TPF)</button>
       <button class="subtab" type="button" role="tab" data-inspect="plugins" title="Plugins — how the tree is wired, and what needs it">Plugins</button>
@@ -2095,15 +2351,69 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     <h1 class="page-title">MCP</h1>
     <div class="group">
       <div class="field">
-        <label for="mcp">Servers</label>
-        <p class="hint">JSON object keyed by server name: { "name": { "command": "npx", "args": ["-y", "server"], "capability": "ro" } }</p>
-        <textarea id="mcp" class="control" spellcheck="false" style="min-height:160px"></textarea>
+        <label>Servers</label>
+        <p class="hint">Add a stdio command or an HTTP URL. JSON stays under Advanced.</p>
+        <div id="mcp-list" class="provider-list"></div>
         <div class="row">
-          <button class="primary" id="mcp-save" type="button" disabled>Save and reload</button>
-          <button class="secondary" id="mcp-reset" type="button">Discard</button>
-          <button class="secondary" id="mcp-reload" type="button">Reload</button>
+          <button class="secondary" id="mcp-add" type="button">Add server…</button>
+        </div>
+        <div id="mcp-editor" class="provider-editor" hidden>
+          <div class="field">
+            <label for="mcp-id">Server name</label>
+            <input id="mcp-id" class="control" type="text" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="mcp-kind">Transport</label>
+            <select id="mcp-kind" class="control">
+              <option value="stdio">stdio</option>
+              <option value="http">HTTP</option>
+            </select>
+          </div>
+          <div class="field" id="mcp-stdio-fields">
+            <label for="mcp-command">Command</label>
+            <input id="mcp-command" class="control" type="text" spellcheck="false" />
+            <label for="mcp-args">Arguments (one per line)</label>
+            <textarea id="mcp-args" class="control" spellcheck="false" rows="3"></textarea>
+            <label for="mcp-env">Environment (KEY=value, one per line)</label>
+            <textarea id="mcp-env" class="control" spellcheck="false" rows="3"></textarea>
+          </div>
+          <div class="field" id="mcp-http-fields" hidden>
+            <label for="mcp-url">URL</label>
+            <input id="mcp-url" class="control" type="text" spellcheck="false" />
+            <label for="mcp-headers">Headers (JSON)</label>
+            <textarea id="mcp-headers" class="control" spellcheck="false" rows="3"></textarea>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="mcp-capability">Capability</label>
+              <input id="mcp-capability" class="control" type="text" spellcheck="false" placeholder="ro" />
+            </div>
+            <div class="field">
+              <label for="mcp-timeout">Timeout (ms)</label>
+              <input id="mcp-timeout" class="control" type="number" min="0" step="1" />
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" id="mcp-enabled" checked /> Enabled</label>
+          <div class="row">
+            <button class="primary" id="mcp-editor-save" type="button">Save server</button>
+            <button class="secondary" id="mcp-editor-cancel" type="button">Close</button>
+            <button class="secondary" id="mcp-editor-delete" type="button">Delete</button>
+          </div>
         </div>
       </div>
+      <details class="help-fold">
+        <summary>Advanced JSON</summary>
+        <div class="field">
+          <label for="mcp">Servers JSON</label>
+          <p class="hint">JSON object keyed by server name: { "name": { "command": "npx", "args": ["-y", "server"], "capability": "ro" } }</p>
+          <textarea id="mcp" class="control" spellcheck="false" style="min-height:160px"></textarea>
+          <div class="row">
+            <button class="primary" id="mcp-save" type="button" disabled>Save and reload</button>
+            <button class="secondary" id="mcp-reset" type="button">Discard</button>
+            <button class="secondary" id="mcp-reload" type="button">Reload</button>
+          </div>
+        </div>
+      </details>
       <div class="field">
         <label>Status</label>
         <div class="table-scroll"><table id="mcp-status"></table></div>
@@ -2139,6 +2449,26 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
           <button class="secondary" id="plugins-install" type="button" title="Install — copy a plugin into your library and add its entry">Install…</button>
           <span class="hint" id="plugins-note"></span>
         </div>
+        <div class="field">
+          <label for="skills-index">Skill index in the system prompt</label>
+          <p class="hint">Gates the skill metadata index only. <code>$name</code> mentions and the skill tool keep working with it off.</p>
+          <label class="check"><input type="checkbox" id="skills-index" data-key="skills" /></label>
+        </div>
+        <div class="field">
+          <label for="load-instructions">Project instructions</label>
+          <p class="hint">Load <code>COMONAD.md</code>, <code>AGENTS.md</code> and <code>.comonad/instructions.md</code>.</p>
+          <label class="check"><input type="checkbox" id="load-instructions" data-key="instructions" /></label>
+        </div>
+        <div class="field">
+          <label for="load-memory">Agent memory</label>
+          <p class="hint">Load agent-owned <code>MEMORY.md</code> into the prompt.</p>
+          <label class="check"><input type="checkbox" id="load-memory" data-key="memory" /></label>
+        </div>
+        <div class="field">
+          <label for="checkpoints-on">Checkpoints</label>
+          <p class="hint">Journal every file the agent writes. Turning the checkpoints plugin off removes the journal and review commands.</p>
+          <label class="check"><input type="checkbox" id="checkpoints-on" data-key="checkpoints" /></label>
+        </div>
         <div class="table-scroll"><table id="plugins"></table></div>
       </div>
     </div>
@@ -2155,7 +2485,7 @@ ${tabButton('plugins', 'Plugins', 'Plugins — every plugin in the tree, and wha
     </div>
   </section>
   </main>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.min.js"></script>
+<script nonce="${nonce}" src="${mermaid}"></script>
 <script nonce="${nonce}" src="${script}" data-scope="${scope.defaultScope}" data-folder-open="${scope.folderOpen}" data-trusted="${scope.trusted}" data-user-file="${escapeHtml(scope.userFile)}" data-workspace-file="${escapeHtml(scope.workspaceFile)}" data-session-available="${scope.sessionAvailable ? 'true' : 'false'}" data-session-title="${escapeHtml(scope.sessionTitle ?? '')}"></script>
 </body>
 </html>`;

@@ -1165,6 +1165,16 @@ suite('Comonad domain', () => {
 			excludeGitignoredFromReferences: true,
 			excludeComonadFromReferences: true,
 			grepMaxHits: 1000,
+			reasoningEffort: 'auto' as const,
+			contextWindow: 0,
+			chatWindow: false,
+			filterSensitiveEnv: true,
+			allowFullAccess: true,
+			budgetUsd: 0,
+			skills: true,
+			instructions: true,
+			memory: true,
+			checkpoints: true,
 			network: false,
 			sandboxMode: 'workspace-write' as const,
 			workingDirectory: '/ws',
@@ -1260,6 +1270,16 @@ suite('Comonad domain', () => {
 				'excludeGitignoredFromReferences',
 				'excludeComonadFromReferences',
 				'grepMaxHits',
+				'reasoningEffort',
+				'contextWindow',
+				'chatWindow',
+				'filterSensitiveEnv',
+				'allowFullAccess',
+				'budgetUsd',
+				'skills',
+				'instructions',
+				'memory',
+				'checkpoints',
 				'network',
 				'sandboxMode',
 				'workingDirectory',
@@ -5189,7 +5209,11 @@ suite('Cordis kernel', () => {
 			assert.match(document, /data-scope="workspace"/, 'and the workspace scope');
 			assert.match(document, /data-scope="session"/, 'and the per-chat session scope');
 			assert.match(document, /data-session-available="false"/, 'the first paint knows whether a chat exists');
-			assert.match(document, /id="agent-model"/, 'the Agent tab carries a model control');
+			assert.match(document, /id="agent-model"/, 'the Agent tab shows the current model');
+			assert.match(document, /id="agent-model-open"/, 'and sends model edits to the Models tab');
+			assert.match(document, /class="tab-group">Setup/, 'the sidebar groups everyday pages');
+			assert.match(document, /id="mcp-list"/, 'MCP has a server list');
+			assert.match(document, /id="reasoning-effort"/, 'reasoning is editable in settings');
 			assert.match(document, /data-scope="workspace"[^>]*aria-checked="true"/, 'a trusted folder opens on workspace');
 			assert.match(document, /data-scope="user"[^>]*aria-checked="false"/, 'with user unselected');
 			assert.match(
@@ -5208,6 +5232,9 @@ suite('Cordis kernel', () => {
 			assert.match(document, /role="radiogroup"/, 'the scope selector is a radio group, not a fake tab panel');
 			assert.match(document, /class="[^"]*budget-grid"/, 'the budget inputs use one compact grid');
 			assert.match(document, /id="providers-reset"/, 'the provider editor can discard a draft');
+			assert.match(document, /id="provider-editor"/, 'a provider row opens a form, not only the JSON box');
+			assert.match(document, /id="pe-save"/, 'the form can save one provider');
+			assert.match(document, /Click a row to edit it/, 'the list no longer sends every edit through Advanced');
 			assert.match(document, /id="mcp-reset"/, 'the MCP editor can discard a draft');
 			assert.ok(
 				document.indexOf('id="scope-bar"') < document.indexOf('<section data-pane="agent">'),
@@ -5215,7 +5242,8 @@ suite('Cordis kernel', () => {
 			);
 			assert.match(document, /class="tab-icon"/, 'and every tab carries an icon');
 			const scripts = [...document.matchAll(/<script nonce="[^"]*" src="([^"]+)"/g)].map((match) => basename(decodeURIComponent(match[1])));
-			assert.deepStrictEqual(scripts, ['settings.js'], 'the host’s client is the only guest script');
+			assert.deepStrictEqual(scripts, ['mermaid.js', 'settings.js'], 'Mermaid is bundled beside the settings client');
+			assert.ok(!document.includes('cdn.jsdelivr.net'), 'the settings document does not load a CDN');
 			assert.match(document, /id="plugins-install"/, 'and the host’s own tabs are still there');
 			assert.match(document, /class="inspect-prompts-pane"/, 'and the assembled-message pane container is in the document');
 			assert.match(document, /id="inspect-prompts-list"/, 'with its message list');
@@ -5226,6 +5254,7 @@ suite('Cordis kernel', () => {
 			assert.match(document, /User rules/, 'the rule lists are named as the pipeline names them');
 			assert.match(document, /data-tab="policies"/, 'the policies tab is a core tab');
 			assert.match(document, /<section data-pane="policies" hidden>/, 'with its own section');
+			assert.match(document, /How the transcript is drawn: rendered cards, token counts, or raw text/, 'Display describes the transcript, not the model context');
 			assert.match(document, /data-tab="subagents"/, 'the subagents tab is a core tab');
 			assert.match(document, /<section data-pane="subagents" hidden>/, 'with its own section');
 			assert.match(document, /id="subagent-rows"/, 'holding the grant matrix');
@@ -5247,6 +5276,11 @@ suite('Cordis kernel', () => {
 			assert.match(document, /id="orchestration-mode"[^>]*data-key="orchestrationMode"/, 'the scheduler mode control');
 			assert.match(document, /id="background-notifications"[^>]*data-key="backgroundNotifications"/, 'the background notification control');
 			const hostScript = readFileSync(join(root, 'src', 'webview', 'settings.ts'), 'utf8');
+			assert.ok(hostScript.includes('renderLiveForm();'), 'live controls refill on every state push');
+			assert.ok(
+				hostScript.includes('Policies, Agent and UI share this fill'),
+				'a remembered Policies tab is filled even when Agent was never shown',
+			);
 			assert.match(hostScript, /function renderBudget\(/, 'the client draws all four dimensions');
 			assert.match(hostScript, /saveBudget\('budget'/, 'and saves the root budget as one object');
 			assert.match(hostScript, /saveBudget\('subagentBudget'/, 'and the child budget as one object');
@@ -5421,7 +5455,8 @@ suite('Cordis kernel', () => {
 		const fillModels = guest.slice(guest.indexOf('function fillModels('), guest.indexOf('/** The routing pair'));
 		assert.match(fillModels, /refreshModelCombo\(node\)/, 'the empty branch resyncs the visible combo');
 		assert.ok(!fillModels.includes('choiceName'), 'model options keep their full names');
-		assert.match(chat, /Comonad: Reconnect Local Model Host/, 'the chat status line offers the command');
+		assert.match(chat, /'Reconnect'/, 'the chat notice offers a Reconnect button');
+		assert.match(chat, /'reconnectLocal'/, 'and that button asks the host to reconnect');
 	});
 
 	test('the settings guest boots against its document and asks the host for state', () => {
@@ -12656,6 +12691,10 @@ suite('Images', () => {
 		assert.ok(!/input\.value = ''/.test(submit), 'Send must not clear before the host accepts');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.ok(panel.includes("type: 'send-refused'"), 'the host answers an unaccepted send');
+		assert.ok(panel.includes('refuseIfModelMissing'), 'a model turn is refused before it starts when no provider can run');
+		assert.ok(panel.includes('modelReady:'), 'the chat snapshot says whether the current model can run');
+		assert.ok(js.includes('data-setup="provider"'), 'the empty chat offers Add provider');
+		assert.ok(js.includes("post({ type: 'configureModel' })"), 'that button opens the provider setup');
 		assert.ok(panel.includes('pendingPrompt'), 'the in-flight prompt is published to a resync');
 		assert.ok(panel.includes('live: turn.index === liveIndex'), 'only the host-marked live turn is re-armed');
 		assert.ok(!readFileSync(join(root, 'src', 'services', 'agent.ts'), 'utf8').includes('Summarizing the conversation'));

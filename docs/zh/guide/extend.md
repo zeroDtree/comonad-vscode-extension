@@ -211,7 +211,7 @@ frontmatter **选择**工具；写能力还需要 `subagents` 设置中的授权
 
 ### MCP
 
-MCP 服务器在[设置文件](/zh/reference/settings#mcp)的 `mcpServers` 设置中配置：
+MCP 服务器在 **Settings → MCP** 中配置，或写在[设置文件](/zh/reference/settings#mcp)的 `mcpServers` 里：
 
 ```json
 {

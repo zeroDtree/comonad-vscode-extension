@@ -776,6 +776,16 @@ export const AGENT_KEYS = [
 	'excludeGitignoredFromReferences',
 	'excludeComonadFromReferences',
 	'grepMaxHits',
+	'reasoningEffort',
+	'contextWindow',
+	'chatWindow',
+	'filterSensitiveEnv',
+	'allowFullAccess',
+	'budgetUsd',
+	'skills',
+	'instructions',
+	'memory',
+	'checkpoints',
 	'network',
 	'sandboxMode',
 	'workingDirectory',
@@ -990,6 +1000,38 @@ export function normalizeAgentPatch(
 			typeof patch.backgroundNotifications === 'boolean'
 				? patch.backgroundNotifications
 				: (current.backgroundNotifications ?? DEFAULT_BACKGROUND_NOTIFICATIONS);
+	}
+	if (has('reasoningEffort')) {
+		next.reasoningEffort = asReasoningEffort(patch.reasoningEffort);
+	}
+	if (has('contextWindow')) {
+		const value = Number(patch.contextWindow);
+		next.contextWindow = Number.isFinite(value) ? Math.max(0, Math.round(value)) : current.contextWindow;
+	}
+	if (has('chatWindow')) {
+		next.chatWindow = Boolean(patch.chatWindow);
+	}
+	if (has('filterSensitiveEnv')) {
+		next.filterSensitiveEnv = Boolean(patch.filterSensitiveEnv);
+	}
+	if (has('allowFullAccess')) {
+		next.allowFullAccess = Boolean(patch.allowFullAccess);
+	}
+	if (has('budgetUsd')) {
+		const value = Number(patch.budgetUsd);
+		next.budgetUsd = Number.isFinite(value) ? Math.max(0, value) : current.budgetUsd;
+	}
+	if (has('skills')) {
+		next.skills = Boolean(patch.skills);
+	}
+	if (has('instructions')) {
+		next.instructions = Boolean(patch.instructions);
+	}
+	if (has('memory')) {
+		next.memory = Boolean(patch.memory);
+	}
+	if (has('checkpoints')) {
+		next.checkpoints = Boolean(patch.checkpoints);
 	}
 	return next;
 }

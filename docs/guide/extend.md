@@ -229,7 +229,7 @@ See [Settings](/reference/settings#orchestrator-and-subagents).
 
 ### MCP
 
-MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings#mcp):
+MCP servers are configured in **Settings → MCP**, or in the `mcpServers` setting of the [settings file](/reference/settings#mcp):
 
 ```json
 {

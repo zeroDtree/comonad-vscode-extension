@@ -288,6 +288,7 @@ async function main() {
 	// The chat and settings guests: converted from handwritten IIFEs, still loaded as resources/*.js.
 	await buildWebview('src/webview/chat.ts', 'resources/chat.js');
 	await buildWebview('src/webview/settings.ts', 'resources/settings.js');
+	await buildWebview('src/webview/mermaid-boot.ts', 'resources/mermaid.js');
 
 	const ctx = await esbuild.context(
 		tests

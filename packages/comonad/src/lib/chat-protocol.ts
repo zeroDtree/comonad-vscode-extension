@@ -19,6 +19,10 @@ export type ChatGuestMessage =
 	| { type: 'newSession' }
 	| { type: 'resetTodos'; sessionId?: string }
 	| { type: 'switchSession'; id?: string }
+	| { type: 'renameSession'; id?: string }
+	| { type: 'deleteSession'; id?: string }
+	| { type: 'forkSession'; id?: string }
+	| { type: 'reconnectLocal' }
 	| { type: 'setHistoryScope'; scope?: string }
 	| { type: 'openSubagent'; id?: string }
 	| { type: 'closeSubagent' }

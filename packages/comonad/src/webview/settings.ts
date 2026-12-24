@@ -123,7 +123,7 @@ declare function acquireVsCodeApi(): {
 		for (const button of document.querySelectorAll('#scope-tabs .scope-tab')) {
 			const name = button.dataset.scope;
 			const on = name === activeScope;
-			const available = scopeAvailable(name) && (name !== 'session' || SESSION_TABS.has(activeTab));
+			const available = scopeAvailable(name);
 			button.classList.toggle('is-on', on);
 			button.setAttribute('aria-checked', String(on));
 			button.disabled = !available;
@@ -141,15 +141,17 @@ declare function acquireVsCodeApi(): {
 			button.title = tip;
 			button.dataset.tip = tip;
 		}
-		// Session scope only covers the two tabs whose keys can live in a chat record.
+		// Session can open every tab. Shared pages stay visible and read-only.
 		for (const tab of document.querySelectorAll('#tabs .tab')) {
 			if (!tab.dataset.baseTitle) {
 				tab.dataset.baseTitle = tab.title;
 			}
-			const shared = !SESSION_TABS.has(tab.dataset.tab);
-			tab.disabled = activeScope === 'session' && shared;
-			tab.classList.toggle('is-scope-disabled', tab.disabled);
-			tab.title = tab.disabled ? 'Shared across chats — switch to User or Workspace.' : tab.dataset.baseTitle;
+			tab.disabled = false;
+			tab.classList.remove('is-scope-disabled');
+			tab.title =
+				activeScope === 'session' && !SESSION_TABS.has(tab.dataset.tab)
+					? 'Shared across chats — this page is read-only in Session scope.'
+					: tab.dataset.baseTitle;
 		}
 		const path = $('scope-path');
 		const file = scopeFile(activeScope);
@@ -160,6 +162,12 @@ declare function acquireVsCodeApi(): {
 		const reset = $('session-reset');
 		if (reset) {
 			reset.hidden = activeScope !== 'session' || !scopeInfo.sessionAvailable;
+		}
+		const overrides = $('session-overrides');
+		if (overrides) {
+			const keys = (state && state.session && state.session.overrides) || [];
+			overrides.hidden = activeScope !== 'session' || !keys.length;
+			overrides.textContent = keys.length ? 'This chat overrides: ' + keys.join(', ') : '';
 		}
 	}
 
@@ -174,10 +182,6 @@ declare function acquireVsCodeApi(): {
 		const fallback = scopeInfo.folderOpen && scopeInfo.trusted ? 'workspace' : 'user';
 		if (validate && !scopeAvailable(scope)) {
 			scope = fallback;
-		}
-		if (scope === 'session' && !SESSION_TABS.has(activeTab)) {
-			scope = fallback;
-			status('This page is shared across chats — switched to ' + (fallback === 'workspace' ? 'Workspace.' : 'User.'), false);
 		}
 		if (scope !== activeScope && hasDirtyEditors()) {
 			status('Unsaved changes — save or discard them before switching scope.', true);
@@ -274,12 +278,8 @@ declare function acquireVsCodeApi(): {
 		activeTab = name;
 		vscode.setState({ ...(vscode.getState() || {}), tab: name, inspect: activeInspect });
 		if (activeScope === 'session' && !SESSION_TABS.has(name)) {
-			activeScope = scopeInfo.folderOpen && scopeInfo.trusted ? 'workspace' : 'user';
-			store.set({ settingsScope: activeScope });
-			status('This page is shared across chats — switched to ' + (activeScope === 'workspace' ? 'Workspace.' : 'User.'), false);
+			status('This page is shared across chats — Session scope is read-only here.', false);
 		}
-		// Scope availability depends on activeTab; a tab switch must recompute it even when the
-		// scope itself did not change (Models -> Agent re-enables Session).
 		syncScopeControls();
 		for (const tab of document.querySelectorAll('.tab')) {
 			const on = tab.dataset.tab === name;
@@ -703,6 +703,9 @@ declare function acquireVsCodeApi(): {
 		if (!node || document.activeElement === node) {
 			return;
 		}
+		if (!node.options) {
+			return;
+		}
 		node.innerHTML = '';
 		for (const entry of Object.entries(items || {})) {
 			const optionNode = option(entry, current);
@@ -714,7 +717,7 @@ declare function acquireVsCodeApi(): {
 			node.append(option([current, current], current));
 		}
 		// The closed control names only the short value; the full text stays in its tooltip.
-		const selected = node.options[node.selectedIndex];
+		const selected = node.options ? node.options[node.selectedIndex] : undefined;
 		node.title = selected ? String(selected.title || selected.textContent || '') : '';
 	}
 
@@ -1211,7 +1214,12 @@ declare function acquireVsCodeApi(): {
 		put($('compaction-headroom'), String(config.compactionHeadroom));
 		put($('compaction-retain'), String(config.compactionRetainPercent));
 		fillModels(state.models, config.model);
-		fillModels(state.models, config.model, 'agent-');
+		const agentModel = $('agent-model');
+		if (agentModel) {
+			agentModel.textContent = config.model && config.model !== 'auto' ? config.model : 'Auto — add a provider if none is configured.';
+		}
+		put($('reasoning-effort'), config.reasoningEffort || 'auto');
+		put($('context-window'), String(config.contextWindow ?? 0));
 		const checked = (id?: any, value?: any) => {
 			const node = $(id);
 			if (node && document.activeElement !== node) {
@@ -1227,6 +1235,14 @@ declare function acquireVsCodeApi(): {
 		checked('exclude-comonad', config.excludeComonadFromReview);
 		checked('exclude-gitignored', config.excludeGitignoredFromReferences);
 		checked('exclude-comonad-refs', config.excludeComonadFromReferences);
+		checked('chat-window', config.chatWindow);
+		checked('filter-sensitive-env', config.filterSensitiveEnv);
+		checked('allow-full-access', config.allowFullAccess);
+		checked('skills-index', config.skills);
+		checked('load-instructions', config.instructions);
+		checked('load-memory', config.memory);
+		checked('checkpoints-on', config.checkpoints);
+		put($('budget-usd'), String(config.budgetUsd ?? 0));
 		put($('grep-max-hits'), String(config.grepMaxHits));
 		put($('plans'), config.planDirectory);
 		renderBudget('', config.budget);
@@ -1281,6 +1297,14 @@ declare function acquireVsCodeApi(): {
 			const allowed = keys.has(container.dataset.sessionKey);
 			for (const node of container.querySelectorAll('input, select, textarea, button')) {
 				setControl(node, allowed);
+			}
+		}
+		if (session && !SESSION_TABS.has(activeTab)) {
+			const pane = document.querySelector('section[data-pane="' + activeTab + '"]');
+			if (pane) {
+				for (const node of pane.querySelectorAll('input, select, textarea, button')) {
+					setControl(node, false);
+				}
 			}
 		}
 	}
@@ -1812,7 +1836,7 @@ declare function acquireVsCodeApi(): {
 			return Promise.resolve(false);
 		}
 		if (!window.mermaid) {
-			node.textContent = 'The diagram needs the Mermaid CDN; everything still works without it.';
+			node.textContent = 'The diagram needs the bundled Mermaid script; everything still works without it.';
 			return Promise.resolve(false);
 		}
 		const container = document.createElement('div');
@@ -2542,14 +2566,8 @@ declare function acquireVsCodeApi(): {
 				if (status && status.keyStored && status.storedScope === activeScope) {
 					action('Forget key', 'forgetKey');
 				}
-				row.title = 'Edit under Advanced';
-				row.addEventListener('click', () => {
-					const advanced = $('providers');
-					if (advanced) {
-						advanced.focus();
-						advanced.scrollIntoView({ block: 'center' });
-					}
-				});
+				row.title = 'Edit this provider';
+				row.addEventListener('click', () => openProviderEditor(entry.id));
 				row.addEventListener('keydown', (event?: any) => {
 					if (event.target !== row) {
 						return;
@@ -2656,6 +2674,16 @@ declare function acquireVsCodeApi(): {
 					? 'No key on the local host — open Comonad Local Model Settings to add one'
 					: 'The local host holds a key for this provider';
 			item.append(dot, text, badge, key);
+			item.tabIndex = 0;
+			item.setAttribute('role', 'button');
+			item.title = 'Open Local Model Settings';
+			item.addEventListener('click', () => post({ type: 'openLocalModels' }));
+			item.addEventListener('keydown', (event?: any) => {
+				if (event.key === 'Enter' || event.key === ' ') {
+					event.preventDefault();
+					post({ type: 'openLocalModels' });
+				}
+			});
 			node.append(item);
 		}
 	}
@@ -2693,10 +2721,187 @@ declare function acquireVsCodeApi(): {
 		return Math.round(seconds / 60) + 'm ago';
 	}
 
+	let editingProvider = '';
+	let providerEditorDirty = false;
+
+	function jsonField(id?: any, fallback?: any) {
+		const node = $(id);
+		const text = node ? String(node.value || '').trim() : '';
+		if (!text) {
+			return fallback;
+		}
+		return JSON.parse(text);
+	}
+
+	function setProviderEditorDirty(dirty?: any) {
+		providerEditorDirty = Boolean(dirty);
+		const badge = $('provider-editor-dirty');
+		if (badge) {
+			badge.hidden = !providerEditorDirty;
+		}
+	}
+
+	function fillDefinitionSelect(current?: any) {
+		const node = $('pe-definition');
+		if (!node) {
+			return;
+		}
+		node.innerHTML = '';
+		for (const def of (state && state.definitions) || []) {
+			node.append(option([def.id, def.label || def.id], ''));
+		}
+		if (current) {
+			node.value = current;
+		}
+	}
+
+	function fillWireSelect(definitionId?: any, current?: any) {
+		const node = $('pe-wire');
+		if (!node) {
+			return;
+		}
+		const def = ((state && state.definitions) || []).find((row?: any) => row.id === definitionId);
+		node.innerHTML = '';
+		node.append(option(['', 'Default (catalog family)'], ''));
+		for (const wire of (def && def.wires) || []) {
+			node.append(option([wire, wire], ''));
+		}
+		node.value = current || '';
+	}
+
+	function openProviderEditor(id?: any) {
+		const editor = $('provider-editor');
+		const entry = ((state && state.providerEntries) || []).find((row?: any) => row.id === id);
+		if (!editor || !entry) {
+			return;
+		}
+		editingProvider = entry.id;
+		editor.hidden = false;
+		$('provider-editor-title').textContent = 'Edit ' + entry.id;
+		$('pe-id').value = entry.id;
+		$('pe-id').disabled = true;
+		fillDefinitionSelect(entry.provider || entry.id);
+		$('pe-base').value = entry.base || '';
+		fillWireSelect(entry.provider || entry.id, entry.wire || '');
+		$('pe-model').value = entry.model || '';
+		$('pe-key-source').value = entry.keySource === 'env' ? 'env' : 'keychain';
+		$('pe-key-env').value = Array.isArray(entry.keyEnv) ? entry.keyEnv.join(', ') : entry.keyEnv || '';
+		$('pe-chat-path').value = entry.chatPath || '';
+		$('pe-models-path').value = entry.modelsPath || '';
+		const dump = (value?: any) => (value === undefined ? '' : JSON.stringify(value, null, 2));
+		$('pe-headers').value = dump(entry.headers);
+		$('pe-options').value = dump(entry.options);
+		$('pe-retry').value = dump(entry.retry);
+		$('pe-timeouts').value = dump(entry.timeouts);
+		$('pe-fallback').value = dump(entry.fallback);
+		$('pe-models').value = dump(entry.models);
+		$('pe-model-rules').value = dump(entry.modelRules);
+		$('pe-auth').value = dump(entry.auth);
+		$('provider-editor-errors').hidden = true;
+		setProviderEditorDirty(false);
+		editor.scrollIntoView({ block: 'nearest' });
+	}
+
+	function closeProviderEditor() {
+		editingProvider = '';
+		setProviderEditorDirty(false);
+		const editor = $('provider-editor');
+		if (editor) {
+			editor.hidden = true;
+		}
+	}
+
+	function readProviderEditor() {
+		const id = String($('pe-id').value || editingProvider).trim().toLowerCase();
+		const definition = String($('pe-definition').value || id);
+		const keyEnv = String($('pe-key-env').value || '')
+			.split(',')
+			.map((name?: any) => name.trim())
+			.filter(Boolean);
+		const entry: any = {
+			id,
+			base: String($('pe-base').value || '').trim(),
+			model: String($('pe-model').value || '').trim(),
+			keySource: $('pe-key-source').value === 'env' ? 'env' : 'keychain',
+		};
+		if (definition && definition !== id) {
+			entry.provider = definition;
+		}
+		if ($('pe-wire').value) {
+			entry.wire = $('pe-wire').value;
+		}
+		if (keyEnv.length) {
+			entry.keyEnv = keyEnv.length === 1 ? keyEnv[0] : keyEnv;
+		}
+		if ($('pe-chat-path').value.trim()) {
+			entry.chatPath = $('pe-chat-path').value.trim();
+		}
+		if ($('pe-models-path').value.trim()) {
+			entry.modelsPath = $('pe-models-path').value.trim();
+		}
+		const optional = [
+			['headers', 'pe-headers'],
+			['options', 'pe-options'],
+			['retry', 'pe-retry'],
+			['timeouts', 'pe-timeouts'],
+			['fallback', 'pe-fallback'],
+			['models', 'pe-models'],
+			['modelRules', 'pe-model-rules'],
+			['auth', 'pe-auth'],
+		];
+		for (const [key, field] of optional) {
+			const value = jsonField(field, undefined);
+			if (value !== undefined) {
+				entry[key] = value;
+			}
+		}
+		return entry;
+	}
+
+	function bindProviderEditor() {
+		const editor = $('provider-editor');
+		if (!editor) {
+			return;
+		}
+		editor.addEventListener('input', () => setProviderEditorDirty(true));
+		editor.addEventListener('change', () => setProviderEditorDirty(true));
+		$('pe-definition').addEventListener('change', () => fillWireSelect($('pe-definition').value, $('pe-wire').value));
+		$('pe-save').addEventListener('click', () => {
+			try {
+				post({ type: 'saveProvider', entry: readProviderEditor(), scope: activeScope });
+				setProviderEditorDirty(false);
+			} catch (error: any) {
+				const box = $('provider-editor-errors');
+				box.hidden = false;
+				box.textContent = String(error && error.message ? error.message : error);
+			}
+		});
+		$('pe-cancel').addEventListener('click', () => closeProviderEditor());
+		$('pe-delete').addEventListener('click', () => {
+			if (editingProvider) {
+				post({ type: 'deleteProvider', id: editingProvider, scope: activeScope });
+				closeProviderEditor();
+			}
+		});
+		$('pe-set-key').addEventListener('click', () => {
+			if (editingProvider) {
+				post({ type: 'setProviderKey', id: editingProvider, scope: activeScope });
+			}
+		});
+		$('pe-forget-key').addEventListener('click', () => {
+			if (editingProvider) {
+				post({ type: 'forgetKey', id: editingProvider, scope: activeScope });
+			}
+		});
+	}
+
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */
 	function renderModels() {
 		renderProviderList();
 		renderLocalProviders();
+		if (editingProvider && !providerEditorDirty) {
+			openProviderEditor(editingProvider);
+		}
 		const providers = $('providers');
 		if (providers && !editorDirty('providers') && document.activeElement !== providers) {
 			const layer = (state && state.providerLayers && state.providerLayers[activeScope]) || {};
@@ -2735,7 +2940,163 @@ declare function acquireVsCodeApi(): {
 		}
 	}
 
+	let editingMcp = '';
+
+	function mcpServersOf() {
+		return (state && state.mcpServers) || {};
+	}
+
+	function renderMcpList() {
+		const node = $('mcp-list');
+		if (!node) {
+			return;
+		}
+		node.innerHTML = '';
+		const servers = mcpServersOf();
+		const ids = Object.keys(servers);
+		if (!ids.length) {
+			const empty = document.createElement('p');
+			empty.className = 'hint';
+			empty.textContent = 'No MCP servers yet.';
+			node.append(empty);
+			return;
+		}
+		for (const id of ids) {
+			const row = servers[id] || {};
+			const item = document.createElement('div');
+			item.className = 'provider-list-row';
+			item.tabIndex = 0;
+			item.setAttribute('role', 'button');
+			const text = document.createElement('span');
+			text.className = 'provider-list-text';
+			text.textContent = [id, row.command || row.url || '', row.enabled === false ? 'disabled' : ''].filter(Boolean).join(' · ');
+			item.append(text);
+			item.addEventListener('click', () => openMcpEditor(id));
+			node.append(item);
+		}
+	}
+
+	function syncMcpKind() {
+		const http = $('mcp-kind') && $('mcp-kind').value === 'http';
+		if ($('mcp-stdio-fields')) {
+			$('mcp-stdio-fields').hidden = http;
+		}
+		if ($('mcp-http-fields')) {
+			$('mcp-http-fields').hidden = !http;
+		}
+	}
+
+	function openMcpEditor(id?: any) {
+		const editor = $('mcp-editor');
+		if (!editor) {
+			return;
+		}
+		const servers = mcpServersOf();
+		const row = id ? servers[id] || {} : {};
+		editingMcp = id || '';
+		editor.hidden = false;
+		$('mcp-id').value = id || '';
+		$('mcp-id').disabled = Boolean(id);
+		$('mcp-kind').value = row.url ? 'http' : 'stdio';
+		$('mcp-command').value = row.command || '';
+		$('mcp-args').value = Array.isArray(row.args) ? row.args.join('\n') : '';
+		$('mcp-env').value = row.env
+			? Object.keys(row.env)
+					.map((key) => key + '=' + row.env[key])
+					.join('\n')
+			: '';
+		$('mcp-url').value = row.url || '';
+		$('mcp-headers').value = row.headers ? JSON.stringify(row.headers, null, 2) : '';
+		$('mcp-capability').value = row.capability || '';
+		$('mcp-timeout').value = row.timeoutMs ? String(row.timeoutMs) : '';
+		$('mcp-enabled').checked = row.enabled !== false;
+		syncMcpKind();
+	}
+
+	function readMcpEditor() {
+		const id = String($('mcp-id').value || '').trim();
+		if (!id) {
+			throw new Error('A server name is required.');
+		}
+		const row: any = { enabled: $('mcp-enabled').checked };
+		if ($('mcp-kind').value === 'http') {
+			row.url = String($('mcp-url').value || '').trim();
+			if ($('mcp-headers').value.trim()) {
+				row.headers = JSON.parse($('mcp-headers').value);
+			}
+		} else {
+			row.command = String($('mcp-command').value || '').trim();
+			row.args = String($('mcp-args').value || '')
+				.split('\n')
+				.map((line?: any) => line.trim())
+				.filter(Boolean);
+			const env: any = {};
+			for (const line of String($('mcp-env').value || '').split('\n')) {
+				const at = line.indexOf('=');
+				if (at > 0) {
+					env[line.slice(0, at).trim()] = line.slice(at + 1);
+				}
+			}
+			if (Object.keys(env).length) {
+				row.env = env;
+			}
+		}
+		if ($('mcp-capability').value.trim()) {
+			row.capability = $('mcp-capability').value.trim();
+		}
+		if ($('mcp-timeout').value) {
+			row.timeoutMs = Number($('mcp-timeout').value);
+		}
+		return { id, row };
+	}
+
+	function saveMcpServers(servers?: any) {
+		pendingSave = 'mcp';
+		const text = JSON.stringify(servers, null, 2);
+		if ($('mcp')) {
+			$('mcp').value = text;
+		}
+		post({ type: 'saveMcp', json: text, scope: activeScope });
+	}
+
+	function bindMcpEditor() {
+		if (!$('mcp-add')) {
+			return;
+		}
+		$('mcp-add').addEventListener('click', () => openMcpEditor(''));
+		$('mcp-kind').addEventListener('change', syncMcpKind);
+		$('mcp-editor-cancel').addEventListener('click', () => {
+			editingMcp = '';
+			$('mcp-editor').hidden = true;
+		});
+		$('mcp-editor-save').addEventListener('click', () => {
+			try {
+				const next = { ...mcpServersOf() };
+				const edited = readMcpEditor();
+				if (editingMcp && editingMcp !== edited.id) {
+					delete next[editingMcp];
+				}
+				next[edited.id] = edited.row;
+				saveMcpServers(next);
+				editingMcp = edited.id;
+			} catch (error: any) {
+				status(String(error && error.message ? error.message : error), true);
+			}
+		});
+		$('mcp-editor-delete').addEventListener('click', () => {
+			if (!editingMcp) {
+				return;
+			}
+			const next = { ...mcpServersOf() };
+			delete next[editingMcp];
+			saveMcpServers(next);
+			editingMcp = '';
+			$('mcp-editor').hidden = true;
+		});
+	}
+
 	function renderReadOnly() {
+		renderMcpList();
 		const mcp = $('mcp');
 		if (mcp && !editorDirty('mcp') && document.activeElement !== mcp) {
 			const text = JSON.stringify(state.mcpServers || {}, null, 2);
@@ -3165,12 +3526,10 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		renderRules();
+		// Live controls are always safe to redraw: a focused field is left alone by put().
+		// Policies, Agent and UI share this fill, so a remembered Policies tab is never left empty.
+		renderLiveForm();
 		switch (activeTab) {
-			case 'agent':
-			case 'ui':
-				// Live controls are always safe to redraw: a focused field is left alone by put().
-				renderLiveForm();
-				break;
 			case 'subagents':
 				renderSubagents();
 				break;
@@ -3259,13 +3618,18 @@ declare function acquireVsCodeApi(): {
 				state.models = Array.isArray(message.models) ? message.models : state.models;
 				const config = configOf() || (state && state.config) || {};
 				fillModels(message.models, config.model);
-				fillModels(message.models, config.model, 'agent-');
 				fillRoutes();
 				break;
 			}
 			case 'dirs':
 				dirs = message as any;
 				renderDirs();
+				break;
+			case 'editProvider':
+				if (typeof message.id === 'string' && message.id) {
+					showTab('models');
+					openProviderEditor(message.id);
+				}
 				break;
 			case 'ok':
 				if (pendingSave) {
@@ -3297,6 +3661,12 @@ declare function acquireVsCodeApi(): {
 	// Decorations that do not depend on host state can land before the first state push.
 	decorateFields();
 	bindDataTips();
+	bindProviderEditor();
+	bindMcpEditor();
+	const agentModelOpen = $('agent-model-open');
+	if (agentModelOpen) {
+		agentModelOpen.addEventListener('click', () => showTab('models'));
+	}
 	for (const pane of document.querySelectorAll('section[data-pane]')) {
 		pane.setAttribute('role', 'tabpanel');
 		pane.id = 'pane-' + pane.dataset.pane;

@@ -126,6 +126,18 @@ declare global {
 			hideTip();
 		}
 	});
+	document.addEventListener('focusin', (event?: any) => {
+		const target = event.target.closest?.('[data-tip]');
+		if (target) {
+			showTip(target);
+		}
+	});
+	document.addEventListener('focusout', (event?: any) => {
+		const target = event.target.closest?.('[data-tip]');
+		if (target && !target.contains(event.relatedTarget)) {
+			hideTip();
+		}
+	});
 	document.addEventListener('mousedown', (event?: any) => {
 		hideTip();
 		if (!event.target.closest?.('.pill') && !modelFlyout.contains(event.target) && !event.target.closest?.('#context-ring') && !event.target.closest?.('#context-card')) {
@@ -3974,16 +3986,33 @@ declare global {
 		post({ type: 'deleteMessages', sessionId: deleteMode.sessionId, turn: deleteMode.from });
 	}
 
-	function welcome() {
+	function welcomeHtml() {
 		const workspace = (state && state.workspace) || '';
-		return add(
-			'welcome',
+		const setup =
+			state && state.modelReady === false
+				? '<div class="welcome-setup"><p>' +
+					esc(state.setupHint || 'Add a provider to start chatting.') +
+					'</p><button type="button" class="primary" data-setup="provider">Add provider</button></div>'
+				: '';
+		return (
 			'<div class="welcome-head"><span class="welcome-mark" aria-hidden="true">◉</span><h2>Comonad</h2></div>' +
-				'<div class="welcome-workspace"><span class="welcome-label">Workspace</span><code>' +
-				esc(workspace || 'no folder open') +
-				'</code></div>' +
-				'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference context</span><span><code>$</code> for skills</span></div>',
+			'<div class="welcome-workspace"><span class="welcome-label">Workspace</span><code>' +
+			esc(workspace || 'no folder open') +
+			'</code></div>' +
+			setup +
+			'<div class="welcome-keys"><span><code>/</code> for commands</span><span><code>@</code> to reference context</span><span><code>$</code> for skills</span></div>'
 		);
+	}
+
+	function welcome() {
+		return add('welcome', welcomeHtml());
+	}
+
+	function refreshWelcome() {
+		const card = messagesEl.querySelector('.msg.welcome');
+		if (card) {
+			card.innerHTML = welcomeHtml();
+		}
 	}
 
 	/** Draws a whole transcript: the one path used by a reload, a chat switch and a display change. */
@@ -4170,6 +4199,28 @@ declare global {
 		}
 	}
 
+	let renderedSession: any = null;
+	let renderedView = '';
+	let renderedCard = '';
+
+	function reusableTurns(sessionId?: any, list?: any) {
+		if (sessionId !== renderedSession || currentView() !== renderedView || toolCardMode() !== renderedCard) {
+			return false;
+		}
+		const nodes = [...messagesEl.querySelectorAll(':scope > .turn')];
+		if (!nodes.length || nodes.length > list.length) {
+			return false;
+		}
+		for (let i = 0; i < nodes.length; i++) {
+			const prev = nodes[i]._turn;
+			const next = list[i];
+			if (!prev || !next || prev.index !== next.index || prev.prompt !== next.prompt || prev.at !== next.at) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	function renderTurns(list?: any, sessionId?: any, summary?: any, page?: any, runningHere?: any) {
 		closePlanMenu(false);
 		turns = list || [];
@@ -4196,24 +4247,38 @@ declare global {
 		live = null;
 		// The editor's own DOM is about to be thrown away: destroy the instance before the redraw.
 		closeEdit();
-		toolCards.clear();
-		messagesEl.innerHTML = '';
-		if (summaryInfo) {
-			messagesEl.appendChild(summaryCard(summaryInfo));
-			messagesEl.appendChild(summaryDetails());
-		}
-		if (!turns.length) {
-			if (!summaryInfo) {
-				welcome();
-			}
-		} else {
-			for (const turn of turns) {
-				turnEl(turn);
-				renderSteps(turn);
-				renderFoot(turn);
+		const reuse = !runningHere && reusableTurns(sessionId, turns);
+		if (reuse) {
+			const nodes = [...messagesEl.querySelectorAll(':scope > .turn')];
+			for (let i = nodes.length; i < turns.length; i++) {
+				turnEl(turns[i]);
+				renderSteps(turns[i]);
+				renderFoot(turns[i]);
 			}
 			refreshActions();
+		} else {
+			toolCards.clear();
+			messagesEl.innerHTML = '';
+			if (summaryInfo) {
+				messagesEl.appendChild(summaryCard(summaryInfo));
+				messagesEl.appendChild(summaryDetails());
+			}
+			if (!turns.length) {
+				if (!summaryInfo) {
+					welcome();
+				}
+			} else {
+				for (const turn of turns) {
+					turnEl(turn);
+					renderSteps(turn);
+					renderFoot(turn);
+				}
+				refreshActions();
+			}
 		}
+		renderedSession = sessionId;
+		renderedView = currentView();
+		renderedCard = toolCardMode();
 		if (summaryInfo) {
 			updateSummaryDetails(summaryInfo);
 		}
@@ -5170,7 +5235,7 @@ declare global {
 			esc(message.reason || '') +
 			'</div><ul class="calls">' +
 			calls +
-			'</ul><div class="actions"><button class="primary" data-d="allow">Allow once</button><button data-d="always">Always allow</button><button class="ghost" data-d="deny">Deny</button></div></div>';
+			'</ul><div class="actions"><button class="primary" data-d="allow">Allow once</button><button data-d="always">Always allow</button><button class="ghost" data-d="deny">Deny</button></div><p class="a-hint">Always allow writes a rule to Settings → Policies → Allow.</p></div>';
 		// The question belongs to the turn that asked it, so it sits with that turn's steps.
 		if (live) {
 			live.turn._steps.appendChild(root);
@@ -5596,6 +5661,10 @@ declare global {
 	);
 
 	messagesEl.addEventListener('click', (event?: any) => {
+		if (event.target.closest?.('[data-setup="provider"]')) {
+			post({ type: 'configureModel' });
+			return;
+		}
 		if (handleRichClick(event)) {
 			return;
 		}
@@ -5846,12 +5915,14 @@ declare global {
 
 	function chatRow(item?: any) {
 		const active = item.id === (state && state.sessionId);
-		const row = document.createElement('button');
-		row.type = 'button';
+		const row = document.createElement('div');
 		row.className = 'chat' + (active ? ' is-active' : '');
 		row.dataset.tip =
 			item.title + '\nUpdated ' + new Date(item.updatedAt).toLocaleString() + ' — click to continue this chat';
-		row.innerHTML =
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'chat-open';
+		open.innerHTML =
 			'<span class="text"><span class="name">' +
 			esc(item.title) +
 			'</span>' +
@@ -5859,7 +5930,24 @@ declare global {
 			'</span><span class="ago">' +
 			ago(item.updatedAt) +
 			'</span>';
-		row.addEventListener('click', () => post({ type: 'switchSession', id: item.id }));
+		open.addEventListener('click', () => post({ type: 'switchSession', id: item.id }));
+		const actions = document.createElement('span');
+		actions.className = 'chat-actions';
+		const action = (label?: any, type?: any) => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'ghost';
+			button.textContent = label;
+			button.addEventListener('click', (event?: any) => {
+				event.stopPropagation();
+				post({ type, id: item.id });
+			});
+			actions.append(button);
+		};
+		action('Rename', 'renameSession');
+		action('Fork', 'forkSession');
+		action('Delete', 'deleteSession');
+		row.append(open, actions);
 		return row;
 	}
 
@@ -5957,15 +6045,33 @@ declare global {
 						: local.state === 'connecting'
 							? 'is connecting'
 							: 'is disconnected') +
-					(local.error ? ' (' + local.error + ')' : '') +
-					' — run "Comonad: Reconnect Local Model Host"'
+					(local.error ? ' (' + local.error + ')' : '')
 				: '';
-		const notice = [state.suspended ? '⏸ waiting for approval — send /resume' : '', localNote].filter(Boolean).join('  ·  ');
 		const node = $('chat-notice');
-		if (node) {
-			node.textContent = notice;
-			node.hidden = !notice;
+		if (!node) {
+			return;
 		}
+		node.innerHTML = '';
+		const addAction = (text?: any, label?: any, type?: any) => {
+			const line = document.createElement('span');
+			line.textContent = text + ' ';
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'ghost';
+			button.textContent = label;
+			button.addEventListener('click', () => post({ type }));
+			node.append(line, button);
+		};
+		if (state.suspended) {
+			addAction('Waiting for approval.', 'Resume', 'resume');
+		}
+		if (localNote) {
+			addAction(localNote.replace(' — run "Comonad: Reconnect Local Model Host"', ''), 'Reconnect', 'reconnectLocal');
+		}
+		if (state.modelReady === false) {
+			addAction(state.setupHint || 'No runnable model.', 'Add provider', 'configureModel');
+		}
+		node.hidden = !node.childElementCount;
 	}
 
 	/* ------------------------------------------------------------------ context usage */
@@ -6191,7 +6297,14 @@ declare global {
 		}
 		// The model list arrives on its own `models` message; the state only names the current pick.
 		modelState.model = state.model;
-		modelState.modelLabel = state.modelLabel || state.model || 'auto';
+		modelState.modelLabel =
+			state.modelReady === false ? 'Add a provider' : state.modelLabel || state.model || 'auto';
+		refreshWelcome();
+		const title = $('session-title');
+		if (title) {
+			title.hidden = !state.sessionTitle;
+			title.textContent = state.sessionTitle || '';
+		}
 		modelState.reasoningEffort = state.reasoningEffort || 'auto';
 		modelState.reasoningEffortResolved = state.reasoningEffortResolved || '';
 		modelState.contextWindow = Number(state.contextWindow) || 0;
@@ -7849,6 +7962,9 @@ declare global {
 		}
 		generationPill.menu.dataset.filled = 'yes';
 		for (const item of items) {
+			if (item.value === 'normal') {
+				continue;
+			}
 			generationPill.menu.append(
 				choiceRow({ id: item.value, label: item.label, description: GENERATION_TIPS[item.value] }, '', () => runGeneration(item.value), generationPill),
 			);
@@ -7911,10 +8027,7 @@ declare global {
 			exitDeleteMode();
 			return;
 		}
-		// Escape only stops a running turn; with nothing running it must not poison the next one.
-		if (running) {
-			requestStop();
-		}
+		// Escape closes overlays. Stopping a turn stays on the Stop button.
 	});
 	// The header controls (recent chats, settings, new session) are title-bar commands now.
 	// Searching goes through the extension, which also matches message text.

@@ -258,6 +258,9 @@ export function chatPanel(ctx: Context): void {
 	const listeners = new Map<vscode.Webview, vscode.Disposable>();
 	let view: vscode.WebviewView | null = null;
 	let panel: vscode.WebviewPanel | null = null;
+	/** Last key check for the active chat's model. `known()` is sync; the key read is not. */
+	let cachedModelReady: boolean | undefined;
+	let cachedSetupHint = '';
 	/** One panel-owned turn per session; Agent may run other sessions at the same time. */
 	const runs = new Map<string, PanelRun>();
 	const runFor = (sessionId: string | undefined): PanelRun | undefined =>
@@ -492,6 +495,7 @@ export function chatPanel(ctx: Context): void {
 			running: activeRunning,
 			runningSessionId: activeRunning ? session?.id ?? null : null,
 			sessionId: session?.id ?? null,
+			sessionTitle: session?.title ?? '',
 			workspace: config.workingDirectory,
 			mode: config.mode,
 			approval: config.approval,
@@ -529,6 +533,8 @@ export function chatPanel(ctx: Context): void {
 			})),
 			model: config.model,
 			modelLabel: ctx.model.describe(config.model),
+			modelReady: cachedModelReady ?? ctx.model.known(config.model),
+			setupHint: cachedSetupHint,
 			// The active chat may pin its own model; the disconnect hint follows that one, not the
 			// global default the composer pill shows.
 			sessionModel: config.model,
@@ -1049,6 +1055,49 @@ export function chatPanel(ctx: Context): void {
 		return streamed ? null : { type: 'command', text: text || '(no reply)' };
 	};
 
+	const setupStatus = async (session = ctx.sessions.active()): Promise<{ ready: boolean; hint: string }> => {
+		const config = ctx.settings.get(session);
+		const model = config.model;
+		const known = ctx.model.known(model);
+		const keyed = known ? await ctx.model.keyReady(model) : false;
+		if (known && keyed) {
+			return { ready: true, hint: '' };
+		}
+		if (!known) {
+			return {
+				ready: false,
+				hint:
+					model === 'auto'
+						? 'No provider is configured — add one to start chatting.'
+						: `Model "${model}" is unavailable — add a provider or pick another model.`,
+			};
+		}
+		return { ready: false, hint: `${ctx.model.describe(model)} has no API key.` };
+	};
+
+	const refreshModelReady = (session = ctx.sessions.active()): void => {
+		void setupStatus(session).then((status) => {
+			if (status.ready === cachedModelReady && status.hint === cachedSetupHint) {
+				return;
+			}
+			cachedModelReady = status.ready;
+			cachedSetupHint = status.hint;
+			refreshState(session);
+		});
+	};
+
+	const refuseIfModelMissing = async (source?: vscode.Webview, text?: string): Promise<boolean> => {
+		const status = await setupStatus();
+		cachedModelReady = status.ready;
+		cachedSetupHint = status.hint;
+		if (status.ready) {
+			return false;
+		}
+		post({ type: 'notice', text: status.hint }, source);
+		post({ type: 'send-refused', ...(text ? { text } : {}) }, source);
+		return true;
+	};
+
 	const refreshState = (session = ctx.sessions.active()): void => {
 		if (!clients.size) {
 			return;
@@ -1056,9 +1105,13 @@ export function chatPanel(ctx: Context): void {
 		// Composed and posted in one turn, so it is enqueued in call order with turn-start/turn-end: a
 		// snapshot can never arrive behind the turn it describes.
 		post(state(session));
+		refreshModelReady(session);
 		const activeRunning = sessionRunning(session?.id);
 		if (panel) {
 			panel.title = session ? `Comonad · ${trimTitle(session.title)}` : 'Comonad';
+		}
+		if (view) {
+			view.description = session ? trimTitle(session.title) : '';
 		}
 		if (!session) {
 			if ([...clients].some((client) => published.has(client))) {
@@ -1757,6 +1810,10 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'send-refused' }, source);
 			return;
 		}
+		// Slash commands such as `/help` still run with no provider. A model turn does not.
+		if (!slashName(text.trim()) && (await refuseIfModelMissing(source))) {
+			return;
+		}
 		const run: PanelRun = {
 			sessionId: active?.id ?? '',
 			trigger: 'normal',
@@ -2017,6 +2074,9 @@ export function chatPanel(ctx: Context): void {
 		if (sessionRunning(session.id)) {
 			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' });
 			post({ type: 'send-refused', ...(trigger === 'quiet' && text ? { text } : {}) });
+			return;
+		}
+		if (await refuseIfModelMissing(undefined, trigger === 'quiet' ? text : undefined)) {
 			return;
 		}
 		const turns = turnsOf(session.transcript);
@@ -2928,6 +2988,21 @@ export function chatPanel(ctx: Context): void {
 				case 'resume':
 					await resume();
 					break;
+				case 'reconnectLocal':
+					await vscode.commands.executeCommand('comonad.reconnectLocalModelHost');
+					break;
+				case 'renameSession':
+					await vscode.commands.executeCommand('comonad.renameSession', String(message.id ?? ''));
+					break;
+				case 'deleteSession':
+					await vscode.commands.executeCommand('comonad.deleteSession', String(message.id ?? ''));
+					break;
+				case 'forkSession':
+					if (typeof message.id === 'string' && message.id) {
+						ctx.sessions.setActive(message.id);
+					}
+					await vscode.commands.executeCommand('comonad.forkSession');
+					break;
 				case 'openUrl':
 					await openLink(String(message.url ?? ''));
 					break;
@@ -3590,6 +3665,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		</div>
 	</div>
 </header>
+<div id="session-title" hidden></div>
 <main id="messages"></main>
 <!-- A subagent's own conversation: the parent chat stays underneath, untouched. -->
 <div id="subagent-view" hidden role="dialog" aria-modal="true" aria-label="Subagent session">
@@ -3665,7 +3741,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		<div id="context-card" class="context-card" role="dialog" aria-labelledby="context-card-title" hidden></div>
 		<div id="controls">
 			<div class="pill" data-control="model">
-				<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="pill-label"></span><span class="chev">▾</span></button>
+				<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Model"><span class="pill-label"></span><span class="chev">▾</span></button>
 				<div class="pill-menu" hidden></div>
 			</div>
 			<div class="pill" id="task-graph-wrap" data-control="tasks" hidden>
@@ -3685,10 +3761,10 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 					</svg>
 				</button>
 				<div class="pill pill-caret" data-control="generate">
-					<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" data-tip="Generation type — Normal, Continue, Impersonate, Swipe, Regenerate, Quiet"><span class="pill-label">Generate</span><span class="chev">▾</span></button>
+					<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="More generation types" data-tip="More — Continue, Impersonate, Swipe, Regenerate, Quiet"><span class="pill-label">More</span><span class="chev">▾</span></button>
 					<div class="pill-menu" hidden></div>
 				</div>
-				<button id="stop" class="ghost" data-tip="Stop the running turn (Esc) — background tasks keep running; stop them in the Task Graph" hidden>Stop</button>
+				<button id="stop" class="ghost" data-tip="Stop the running turn — background tasks keep running; stop them in the Task Graph" hidden>Stop</button>
 				<button id="send" class="primary" data-tip="Send — Enter">Send</button>
 			</div>
 		</div>
@@ -3696,15 +3772,15 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 	</div>
 	<div id="pills">
 		<div class="pill" data-control="mode">
-			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="pill-label"></span><span class="chev">▾</span></button>
+			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Work mode"><span class="pill-label"></span><span class="chev">▾</span></button>
 			<div class="pill-menu" hidden></div>
 		</div>
 		<div class="pill" data-control="approval">
-			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="pill-label"></span><span class="chev">▾</span></button>
+			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Tool approval"><span class="pill-label"></span><span class="chev">▾</span></button>
 			<div class="pill-menu" hidden></div>
 		</div>
 		<div class="pill" data-control="sandbox">
-			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false"><span class="pill-label"></span><span class="chev">▾</span></button>
+			<button class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Sandbox mode"><span class="pill-label"></span><span class="chev">▾</span></button>
 			<div class="pill-menu" hidden></div>
 		</div>
 		<span id="environment" hidden></span>

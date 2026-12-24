@@ -3,6 +3,8 @@
 Comonad 自带聊天。用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开，它位于右侧的
 Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里通过 `@comonad` 使用。
 
+没有可运行的 provider 时，空聊天会提供 **Add provider**。在配置好带密钥的 provider 之前，模型回合会被拒绝；`/help` 这类 slash 命令仍可运行。
+
 ## 会话
 
 标题栏有四个控件：**Recent Chats**、**Select Messages**、**Settings** 和 **New Session**。
@@ -12,6 +14,7 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 - 列表默认只显示本工作区的聊天；**This workspace** 按钮可切到 **All workspaces**，避免其它文件夹的历史混进来。
 - `Cmd+N`（聊天外为 `Ctrl+Alt+N`）新建干净会话，并把焦点放进输入框。
 - 在 Activity Bar 的 **Comonad** 视图里右键会话，可重命名、删除或 fork。
+- **Recent chats** 的每一行也提供 **Rename**、**Fork** 和 **Delete**。当前标题显示在转录上方。
 - Fork 的标题带编号（`Title (fork 1)`…），并使用新的检查点身份。
 
 ## 输入区
@@ -60,7 +63,6 @@ provider 的本地/远程 **Default model** 只在该 provider 没有显式模�
 | **Mode** | agent 能做什么 —— 见[安全](/zh/guide/safety) |
 | **Tool approval** | 没有规则匹配时如何处理调用 |
 | **Sandbox** | OS 强制的读写范围（Sandbox mode） |
-| **Tool cards** | 工具卡初始状态：collapsed（默认）、preview、open |
 
 聊天输入区的每个选择都会保存到当前聊天的 **Session** 层，而不是设置文件。Model、Reasoning、
 Context window 菜单、Mode、Tool approval、Sandbox 胶囊以及计划卡片的 **Build** 都遵循这一规则。
@@ -134,7 +136,7 @@ queued/running/verifying 时，删除会被拒绝。压缩不会删除聊天消�
 
 ### 生成类型
 
-**Send** 旁的 ▾ 提供六种生成类型：
+**Send** 回答输入框。旁边的 **More** 提供其余生成类型：
 
 | 类型 | 效果 |
 | --- | --- |

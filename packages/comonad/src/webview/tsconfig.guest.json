@@ -12,6 +12,7 @@
 	"include": [
 		"./chat.ts",
 		"./settings.ts",
+		"./mermaid-boot.ts",
 		"./guest-dom.d.ts",
 		"../lib/chat-protocol.ts",
 		"../lib/settings-protocol.ts",

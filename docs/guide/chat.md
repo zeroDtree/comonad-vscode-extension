@@ -4,6 +4,9 @@ Comonad ships its own chat. Open it with **Comonad: Open Chat** (`Cmd+Alt+C` / `
 lives in the Secondary Side Bar on the right. The same sessions are available from the `@comonad`
 participant in VS Code's built-in chat view.
 
+With no runnable provider, the empty chat offers **Add provider**. A model turn is refused until a
+provider with a key is configured; slash commands such as `/help` still run.
+
 ## Sessions
 
 The title bar has four controls: **Recent Chats**, **Select Messages**, **Settings** and **New Session**.
@@ -14,6 +17,7 @@ The title bar has four controls: **Recent Chats**, **Select Messages**, **Settin
   **All workspaces**, so chats from another folder never mix into the current one by accident.
 - `Cmd+N` (`Ctrl+Alt+N` outside the chat) starts a clean session and focuses the composer.
 - Right-click a session in the **Comonad** Activity Bar view to rename, delete or fork it.
+- **Recent chats** also offers **Rename**, **Fork** and **Delete** on each row. The current title is shown above the transcript.
 - Forks are numbered (`Title (fork 1)`, …) and start with a fresh checkpoint identity.
 
 ## Composer
@@ -72,7 +76,6 @@ Below the input:
 | **Mode** | What the agent may do at all — see [Safety](/guide/safety) |
 | **Tool approval** | What happens to a call no rule matched |
 | **Sandbox** | The OS-enforced read and write range |
-| **Tool cards** | How a tool card starts: collapsed (default), preview or open |
 
 Every pick in the chat composer is saved to the active chat's **Session** scope, not to a
 settings file. The Model, Reasoning and Context window menus, the Mode, Tool approval and Sandbox
@@ -166,7 +169,7 @@ cuts the transcript.
 
 ### Generation types
 
-The ▾ beside **Send** offers six generation types:
+**Send** answers the box. **More** beside it offers the other generation types:
 
 | Type | Effect |
 | --- | --- |
