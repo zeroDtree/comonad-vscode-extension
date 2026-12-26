@@ -105,7 +105,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `dangerousCommands` | `ask` | 危险命令确认的去向：`ask` 显示确认、`allow` 直接运行、`llm_review` 交给独立的一次性模型，模型拒绝或无法回答时回退给用户 |
 | `approvalResponse` | `ask` | Approval response policy：`ask` 交给应答方并失败关闭；`never` 直接拒绝 |
 | `network` | `false` | Network access policy：网络工具与 shell 内网络；回环仍可用 |
-| `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`（Workspace read）、`read-only`（Read only）、`workspace-write`（Workspace write）、`danger-full-access`（No sandbox） |
+| `sandboxMode` | `workspace-write` | Sandbox mode：`workspace-read`（Workspace read）、`read-only`（Read only）、`workspace-write`（Workspace write）、`danger-full-access`（No sandbox）。没有 OS 沙箱时只有 No sandbox 生效 |
 | `denyReadPaths` | `.env`、`**/.env` | 文件工具与沙箱拒绝读取的路径 |
 | `scratchCleanup` | `on-open` | 启动时清理过期会话 scratch（`on-open`），或只由 `/clean` / 设置按钮手动清理（`manual`） |
 | `scratchRetainDays` | `7` | scratch 树闲置多少天后清理；`0` 表示清理所有过期树 |

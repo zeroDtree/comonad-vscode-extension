@@ -403,9 +403,9 @@ async function statusText(ctx: Context): Promise<string> {
 	];
 	if (sandbox === 'none') {
 		lines.push(
-			config.sandboxMode === 'danger-full-access' && config.network
-				? '- No OS sandbox: shell commands run unconfined under the No sandbox mode.'
-				: '- No OS sandbox: shell commands are refused; use No sandbox with network access on to run them unconfined.',
+			config.network
+				? '- No OS sandbox: only No sandbox can be used; writable shell commands run unconfined.'
+				: '- No OS sandbox: only No sandbox can be used; shell commands are refused until network access is on.',
 		);
 	}
 	const loopback = remote

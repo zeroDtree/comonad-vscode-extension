@@ -10,7 +10,7 @@ import { asReasoningEffort } from '../lib/effort';
 import { hasActiveWork } from '../lib/runs';
 import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
-import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
+import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside, sandboxModeForHost } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { policyFromConfig, sanitizeSessionSettings } from './settings';
 import { sanitizeTaskGraph, type RunNotification, type TaskGraph, type TaskRun } from '../lib/task-graph';
@@ -1266,11 +1266,20 @@ export class Sessions extends Service {
 	private loadAll(): Session[] {
 		const all = this.store.list();
 		for (const session of all) {
+			this.honorHostSandbox(session);
 			this.loaded.set(session.id, session);
 			this.loadedStamp.set(session.id, this.store.stamp(session.id) ?? '');
 		}
 		this.historyCache = all.filter((session) => !session.parentId);
 		return all;
+	}
+
+	/** A root chat on a host with no OS sandbox runs as No sandbox, whatever the file still says. */
+	private honorHostSandbox(session: Session): void {
+		if (session.parentId || session.subagent) {
+			return;
+		}
+		session.policy.sandboxMode = sandboxModeForHost(session.policy.sandboxMode, this.ctx.host.sandboxKind());
 	}
 
 	/** Update the history cache after a write; the document itself is reloaded on next read. */
@@ -1283,6 +1292,7 @@ export class Sessions extends Service {
 
 	/** Cache a document that was just built or copied and is already normalized. */
 	private remember(session: Session): void {
+		this.honorHostSandbox(session);
 		this.loaded.set(session.id, session);
 		this.loadedStamp.set(session.id, this.store.stamp(session.id) ?? '');
 		this.rememberHistory(session);
@@ -1310,16 +1320,19 @@ export class Sessions extends Service {
 
 	get(id: string): Session | undefined {
 		if (this._draft?.id === id) {
+			this.honorHostSandbox(this._draft);
 			return this._draft;
 		}
 		const loaded = this.loaded.get(id);
 		const stamp = this.store.stamp(id);
 		if (loaded && stamp !== undefined && this.loadedStamp.get(id) === stamp) {
+			this.honorHostSandbox(loaded);
 			return loaded;
 		}
 		// A hand-edited or removed file wins over the cache, exactly as a fresh store read would.
 		const session = this.store.get(id);
 		if (session) {
+			this.honorHostSandbox(session);
 			this.loaded.set(id, session);
 			this.loadedStamp.set(id, this.store.stamp(id) ?? '');
 			// A session created outside `list()` still belongs in the history cache when it is a root.
@@ -1524,6 +1537,7 @@ export class Sessions extends Service {
 			contextWindow: config.contextWindow,
 			workspace: this.ctx.host.workspace(),
 		});
+		this.honorHostSandbox(session);
 		this._draft = session;
 		this._activeId = session.id;
 		this.changed(session.id);

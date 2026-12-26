@@ -3651,6 +3651,19 @@ footer {
 	opacity: 1;
 }
 
+.pill-choice:disabled,
+.pill-choice[aria-disabled='true'] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.pill-choice:disabled:hover,
+.pill-choice[aria-disabled='true']:hover {
+	background: transparent;
+	color: inherit;
+	opacity: 0.45;
+}
+
 .pill-choice.is-on {
 	font-weight: 600;
 	opacity: 1;

@@ -8701,6 +8701,59 @@ suite('Cordis kernel', () => {
 		}
 	});
 
+	test('a host without an OS sandbox treats the saved mode as No sandbox', async () => {
+		const kernel = await createTestKernel({
+			config: { sandboxMode: 'workspace-write', mode: 'aw', approval: 'universal_accept', network: false },
+		});
+		try {
+			kernel.host.sandboxValue = 'none';
+			assert.strictEqual(kernel.ctx.settings.get().sandboxMode, 'danger-full-access');
+			await assert.rejects(() => kernel.ctx.settings.update('sandboxMode', 'workspace-write'), /no OS sandbox/);
+			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
+			kernel.ctx.sessions.updateSettings(session, { sandboxMode: 'read-only' });
+			assert.strictEqual(kernel.ctx.settings.get(session).sandboxMode, 'danger-full-access');
+			assert.notStrictEqual(session.settings?.sandboxMode, 'read-only');
+
+			await kernel.ctx.plugin(fsTools);
+			const write = kernel.ctx.tools.get('write_file');
+			assert.ok(write);
+			const outside = join(kernel.root, 'outside.txt');
+			const written = await write.execute({ path: outside, content: 'open' }, directToolContext(kernel));
+			assert.match(String(written), /wrote /);
+			assert.strictEqual(readFileSync(outside, 'utf8'), 'open');
+
+			const rules = { allow: [], ask: [], deny: [] };
+			const locked = kernel.ctx.agent.policyFor(session);
+			assert.strictEqual(locked.sandboxMode, 'danger-full-access');
+			assert.strictEqual(
+				gateCalls([call('run_shell', { command: 'echo hi' })], lookup, locked, rules, gateEnv('none')).decision,
+				'reject',
+				'network off still refuses a writable shell',
+			);
+			assert.match(
+				gateCalls([call('run_shell', { command: 'echo hi' })], lookup, locked, rules, gateEnv('none')).reason,
+				/network access policy/,
+			);
+			await kernel.ctx.settings.update('network', true);
+			const online = kernel.ctx.agent.policyFor(session);
+			assert.strictEqual(
+				gateCalls([call('run_shell', { command: 'echo hi' })], lookup, online, rules, gateEnv('none')).decision,
+				'allow',
+			);
+			assert.strictEqual(
+				gateCalls([call('run_shell_readonly', { command: 'echo hi' })], lookup, online, rules, gateEnv('none')).decision,
+				'reject',
+			);
+			assert.strictEqual(
+				gateCalls([call('run_shell_test', { command: 'npm test' })], lookup, { ...online, workMode: 'sw' }, rules, gateEnv('none'))
+					.decision,
+				'reject',
+			);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('an approval response policy of never denies without a surface', async () => {
 		const kernel = await createTestKernel({ config: { approval: 'manual', approvalResponse: 'never', mode: 'aw' } });
 		try {
@@ -11642,7 +11695,8 @@ suite('Explicit references', () => {
 		assert.ok(panel.includes('id="environment"'), 'the chip is in the document');
 		assert.ok(panel.includes('sandbox: ctx.host.sandboxKind()'), 'the state carries the sandbox kind');
 		assert.ok(js.includes("state.sandbox === 'none'") && js.includes('remote · no OS sandbox'), 'the guest renders it');
-		assert.ok(css.includes('#environment'), 'and it is styled');
+		assert.ok(js.includes("item.id !== 'danger-full-access'") && js.includes('only No sandbox can be used'), 'confined modes stay visible but locked');
+		assert.ok(css.includes('#environment') && css.includes('.pill-choice:disabled'), 'and it is styled');
 	});
 
 	test('a reference chip carries its pick, and a click opens the lines it read', () => {

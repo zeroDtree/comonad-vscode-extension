@@ -2088,7 +2088,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="sandbox-mode">Sandbox mode</label>
-        <p class="hint">The OS-enforced read and write range for every approved call. It is applied by the file tools and by <code>sandbox-exec</code>/<code>bwrap</code>; a call may narrow it but never widen it.</p>
+        <p class="hint">The OS-enforced read and write range for every approved call. It is applied by the file tools and by <code>sandbox-exec</code>/<code>bwrap</code>; a call may narrow it but never widen it. Without an OS sandbox, only No sandbox can be selected.</p>
         <select id="sandbox-mode" class="control" data-key="sandboxMode"></select>
       </div>
       <div class="field">

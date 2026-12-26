@@ -96,7 +96,7 @@ See [Remote and containers](/guide/remote).
 ### Safety
 
 **Work mode**, **Tool approval** and **Sandbox mode** decide which tools exist, whether a call runs, and the read/write range.
-Without an OS sandbox, including on Windows, a writable shell is refused unless the documented combination of sandbox mode and network is set.
+Without an OS sandbox, including on Windows, only No sandbox can be selected, and a writable shell still needs network access on.
 See [Safety](/guide/safety).
 
 ### Checkpoints and review

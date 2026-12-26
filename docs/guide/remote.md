@@ -70,7 +70,7 @@ SSH forward for the remote machine itself.
 
 Linux uses `bwrap`, macOS `sandbox-exec`.
 When neither is available — common on servers and on Windows — `/status`, the chat and the settings
-panel say **no OS sandbox**.
+panel say **no OS sandbox**, and only No sandbox can be selected.
 See [Safety](/guide/safety#no-os-sandbox) for which shells are refused.
 
 ## Everything else is remote

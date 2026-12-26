@@ -20,7 +20,7 @@ import {
 	type ContextForm,
 } from '../lib/prompt';
 import { parsePromptLayout, parseToolLayout, type PromptBlockSetting, type ToolPromptSetting } from '../lib/prompt-layout';
-import { asSandboxMode, DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
+import { asSandboxMode, DEFAULT_SANDBOX_MODE, NO_OS_SANDBOX_MODE_LOCK, sandboxModeForHost, sandboxModeSelectable } from '../lib/sandbox';
 import type { Approval, ApprovalResponse, Capability, DangerPolicy, ReasoningEffort, SandboxMode, SessionPolicy, WorkMode } from '../lib/types';
 import type { Host, SettingsScope } from './host';
 
@@ -1135,7 +1135,7 @@ export class Settings extends Service {
 			dangerousCommands: asDangerPolicy(raw.dangerousCommands),
 			approvalResponse: oneOf('approvalResponse', APPROVAL_RESPONSES, 'ask'),
 			network: flag('network', false),
-			sandboxMode: asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE),
+			sandboxMode: sandboxModeForHost(asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE), this.host.sandboxKind()),
 			scratchCleanup: oneOf('scratchCleanup', SCRATCH_CLEANUP_MODES, DEFAULT_SCRATCH_CLEANUP),
 			scratchRetainDays: range('scratchRetainDays', DEFAULT_SCRATCH_RETAIN_DAYS, 0, MAX_SCRATCH_RETAIN_DAYS),
 			workingDirectory: (typeof raw.workingDirectory === 'string' ? raw.workingDirectory : '') || folder,
@@ -1280,6 +1280,12 @@ export class Settings extends Service {
 				changed = true;
 			}
 		}
+		if (Object.hasOwn(settings, 'sandboxMode')) {
+			const mode = asSandboxMode(settings.sandboxMode, DEFAULT_SANDBOX_MODE);
+			if (!sandboxModeSelectable(mode, this.host.sandboxKind())) {
+				delete settings.sandboxMode;
+			}
+		}
 		session.settings = Object.keys(settings).length ? settings : undefined;
 		if (changed) {
 			this.ctx.emit('settings/changed');
@@ -1298,14 +1304,28 @@ export class Settings extends Service {
 		return this.host.trusted();
 	}
 
+	/** Refuses a confined sandbox mode on a host that cannot enforce one. */
+	private assertSandboxModeWritable(value: unknown): void {
+		const mode = asSandboxMode(value, DEFAULT_SANDBOX_MODE);
+		if (!sandboxModeSelectable(mode, this.host.sandboxKind())) {
+			throw new Error(NO_OS_SANDBOX_MODE_LOCK);
+		}
+	}
+
 	/** Writes one key through to the host store — the kernel's own, or a plugin's. */
 	async update(key: string, value: unknown, scope?: SettingsScope): Promise<void> {
+		if (key === 'sandboxMode') {
+			this.assertSandboxModeWritable(value);
+		}
 		await this.host.update(key, value, scope);
 		this.ctx.emit('settings/changed');
 	}
 
 	/** Writes several keys into one scope in one file write. */
 	async updateMany(entries: Record<string, unknown>, scope: SettingsScope): Promise<void> {
+		if (Object.hasOwn(entries, 'sandboxMode')) {
+			this.assertSandboxModeWritable(entries.sandboxMode);
+		}
 		await this.host.updateMany(entries, scope);
 		this.ctx.emit('settings/changed');
 	}
@@ -1335,7 +1355,10 @@ export class Settings extends Service {
 			await this.host.update('network', patch.network, scope);
 		}
 		if (patch.sandboxMode) {
-			await this.host.update('sandboxMode', patch.sandboxMode, scope);
+			// A preset may still name Workspace write; on a host with no OS sandbox that pick becomes
+			// No sandbox rather than failing the rest of the preset.
+			const mode = sandboxModeForHost(patch.sandboxMode, this.host.sandboxKind());
+			await this.host.update('sandboxMode', mode, scope);
 		}
 		this.ctx.emit('settings/changed');
 	}

@@ -29,6 +29,23 @@ export function asSandboxMode(value: unknown, fallback: SandboxMode = DEFAULT_SA
 		: fallback;
 }
 
+/** Shown when a host without an OS sandbox is asked to use a confined sandbox mode. */
+export const NO_OS_SANDBOX_MODE_LOCK =
+	'This host has no OS sandbox, so only the No sandbox mode can be used.';
+
+/**
+ * The mode a host can actually honor. Confined modes need an OS sandbox; without one the only
+ * honest choice is No sandbox, even if a settings file still names another mode.
+ */
+export function sandboxModeForHost(mode: SandboxMode, kind: SandboxKind): SandboxMode {
+	return kind === 'none' ? 'danger-full-access' : mode;
+}
+
+/** Whether `mode` may be selected on this host. */
+export function sandboxModeSelectable(mode: SandboxMode, kind: SandboxKind): boolean {
+	return kind !== 'none' || mode === 'danger-full-access';
+}
+
 /** Which reads the mode allows: the workspace alone, or the whole disk. */
 export function sandboxReads(mode: SandboxMode): 'workspace' | 'all' {
 	return mode === 'workspace-read' ? 'workspace' : 'all';

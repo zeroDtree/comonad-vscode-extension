@@ -108,13 +108,18 @@ export async function pickApprovalResponse(ctx: Context): Promise<void> {
 
 export async function pickSandboxMode(ctx: Context): Promise<void> {
 	const current = ctx.settings.get().sandboxMode;
-	const items = (Object.entries(SANDBOX_LABELS) as [SandboxMode, string][]).map(([name, label]) => ({
-		label: `${name === current ? '$(check) ' : ''}${label.split(' — ')[0]}`,
-		detail: label.split(' — ')[1] ?? '',
-		name,
-	}));
+	const locked = ctx.host.sandboxKind() === 'none';
+	const items = (Object.entries(SANDBOX_LABELS) as [SandboxMode, string][]).map(([name, label]) => {
+		const unavailable = locked && name !== 'danger-full-access';
+		return {
+			label: `${name === current ? '$(check) ' : ''}${label.split(' — ')[0]}${unavailable ? ' (unavailable)' : ''}`,
+			detail: unavailable ? 'This host has no OS sandbox, so only No sandbox can be used.' : (label.split(' — ')[1] ?? ''),
+			name,
+			unavailable,
+		};
+	});
 	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad sandbox mode', ignoreFocusOut: true });
-	if (picked) {
+	if (picked && !picked.unavailable) {
 		await ctx.settings.applyPolicy({ sandboxMode: picked.name });
 	}
 }

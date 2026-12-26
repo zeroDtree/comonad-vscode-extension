@@ -136,12 +136,14 @@ under No sandbox (`danger-full-access`).
 
 ### No OS sandbox
 
-On Windows, or a host without `sandbox-exec`/`bwrap`, a writable shell can only run under the No
-sandbox mode (`danger-full-access`) with the network access policy **on**; every other combination
-refuses it, because the file and network limits could not be enforced. The read-only shell and the
-test shell always need an OS sandbox, because their promises cannot be kept without one. The chat
-footer and `/status` say when the host has no OS sandbox. (`No sandbox` is a mode; `no OS sandbox`
-means the host has no `sandbox-exec`/`bwrap`.)
+On Windows, or a host without `sandbox-exec`/`bwrap`, the four sandbox modes stay visible, but only
+No sandbox (`danger-full-access`) can be selected. The other modes need an OS sandbox to confine
+file tools and shells, so a saved `workspace-write` or `read-only` value is treated as No sandbox
+on that host. A writable shell can then run only when the network access policy is **on**; with
+network **off** it is refused, because the network limit could not be enforced. The read-only
+shell and the test shell always need an OS sandbox, because their promises cannot be kept without
+one. The chat footer and `/status` say when the host has no OS sandbox. (`No sandbox` is a mode;
+`no OS sandbox` means the host has no `sandbox-exec`/`bwrap`.)
 
 ### Workspace boundary details
 

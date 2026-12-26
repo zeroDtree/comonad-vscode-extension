@@ -2557,7 +2557,7 @@ export function chatPanel(ctx: Context): void {
 			const workspace = session.policy.workingDirectory || ctx.settings.workspace();
 			const absolute = await guardPath(workspace, target.path, {
 				access: 'read',
-				sandboxMode: session.policy.sandboxMode,
+				sandboxMode: ctx.settings.get(session).sandboxMode,
 				denyReadPaths: session.policy.denyReadPaths,
 			});
 			if (!existsSync(absolute)) {
@@ -2651,7 +2651,7 @@ export function chatPanel(ctx: Context): void {
 			const workspace = session.policy.workingDirectory || ctx.settings.workspace();
 			const absolute = await guardPath(workspace, target.path, {
 				access: 'read',
-				sandboxMode: session.policy.sandboxMode,
+				sandboxMode: ctx.settings.get(session).sandboxMode,
 				denyReadPaths: session.policy.denyReadPaths,
 			});
 			content = await readFile(absolute, 'utf8');
@@ -3101,6 +3101,10 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'setSandboxMode':
 					if (typeof message.sandboxMode === 'string' && message.sandboxMode in SANDBOX_LABELS) {
+						if (ctx.host.sandboxKind() === 'none' && message.sandboxMode !== 'danger-full-access') {
+							post({ type: 'notice', text: 'This host has no OS sandbox, so only No sandbox can be selected.' }, source);
+							break;
+						}
 						saveSessionSettings({ sandboxMode: message.sandboxMode as SandboxMode });
 					}
 					break;
@@ -3255,7 +3259,7 @@ export function chatPanel(ctx: Context): void {
 		try {
 			const absolute = await guardPath(workspace, path, {
 				access: 'read',
-				sandboxMode: session.policy.sandboxMode,
+				sandboxMode: ctx.settings.get(session).sandboxMode,
 				denyReadPaths: session.policy.denyReadPaths,
 			});
 			if (!existsSync(absolute)) {

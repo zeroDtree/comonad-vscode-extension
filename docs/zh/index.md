@@ -96,7 +96,7 @@ workspace 扩展可以调用远程宿主上的 provider。
 ### 安全
 
 **Work mode**、**Tool approval** 与 **Sandbox mode** 决定存在哪些工具、一次调用是否执行，以及读写范围。
-没有 OS 沙箱时（包括 Windows），可写 shell 会被拒绝，除非进入文档写明的 sandbox mode 与网络组合。
+没有 OS 沙箱时（包括 Windows），只能选择 No sandbox，且可写 shell 仍需打开网络访问。
 见[安全](/zh/guide/safety)。
 
 ### 检查点与审查

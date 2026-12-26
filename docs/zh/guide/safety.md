@@ -125,10 +125,12 @@ Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每�
 
 ### 没有 OS 沙箱
 
-在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，可写 shell 只能在 No sandbox
-（`danger-full-access`）且 Network access policy 为 **on** 时运行；其它组合一律拒绝，因为文件与网络
-限制都无法强制执行。只读 shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。
-聊天底部和 `/status` 会显示宿主机没有 OS 沙箱。（`No sandbox` 是一种模式；没有 OS 沙箱指宿主机没有
+在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，四种 Sandbox mode 仍会显示，但只能选择
+No sandbox（`danger-full-access`）。另外三种模式需要 OS 沙箱才能约束文件工具和 shell，因此这类
+宿主机上已保存的 `workspace-write` 或 `read-only` 会按 No sandbox 生效。可写 shell 还需要
+Network access policy 为 **on**；网络为 **off** 时仍会拒绝，因为网络限制无法强制执行。只读
+shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。聊天底部和 `/status`
+会显示宿主机没有 OS 沙箱。（`No sandbox` 是一种模式；没有 OS 沙箱指宿主机没有
 `sandbox-exec`/`bwrap`。）
 
 ### 工作区边界细节

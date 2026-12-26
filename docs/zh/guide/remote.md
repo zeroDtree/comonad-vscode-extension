@@ -59,8 +59,8 @@ Provider 的 **Default model** 只在该 provider 没有显式模型时使用，
 ## 沙箱
 
 Linux 使用 `bwrap`，macOS 使用 `sandbox-exec`。
-两者都不可用时——服务器和 Windows 上很常见——`/status`、聊天和设置面板会显示 **no OS sandbox**。
-哪些 shell 会被拒绝，见[安全](/zh/guide/safety#没有-os-沙箱)。
+两者都不可用时——服务器和 Windows 上很常见——`/status`、聊天和设置面板会显示 **no OS sandbox**，
+并且只能选择 No sandbox。哪些 shell 会被拒绝，见[安全](/zh/guide/safety#没有-os-沙箱)。
 
 ## 其他内容仍在远程
 

@@ -704,6 +704,23 @@ declare function acquireVsCodeApi(): {
 		node.title = selected ? String(selected.title || selected.textContent || '') : '';
 	}
 
+	/** On a host with no OS sandbox the confined modes stay visible but cannot be chosen. */
+	function lockSandboxSelect(node?: any, locked?: any) {
+		if (!node || !node.options) {
+			return;
+		}
+		for (const optionNode of Array.from(node.options) as Array<{ value: string; disabled: boolean; title: string }>) {
+			const confined = optionNode.value !== 'danger-full-access';
+			optionNode.disabled = Boolean(locked && confined);
+			if (optionNode.disabled) {
+				optionNode.title = 'This host has no OS sandbox, so only No sandbox can be used.';
+			}
+		}
+		if (locked && node.value !== 'danger-full-access') {
+			node.value = 'danger-full-access';
+		}
+	}
+
 	/** Unique providers behind the model choices, in first-appearance order. */
 	function providersIn(models?: any) {
 		const rows = [];
@@ -1188,6 +1205,7 @@ declare function acquireVsCodeApi(): {
 		fillSelect($('dangerous-commands'), state.labels.dangerous, config.dangerousCommands);
 		fillSelect($('approval-response'), state.labels.approvalResponses, config.approvalResponse);
 		fillSelect($('sandbox-mode'), state.labels.sandboxes, config.sandboxMode);
+		lockSandboxSelect($('sandbox-mode'), state.environment && state.environment.sandbox === 'none');
 		fillSelect($('scratch-cleanup'), state.labels.scratchCleanups || {}, config.scratchCleanup);
 		fillSelect($('display'), state.labels.displays, config.displayForm);
 		fillSelect($('toolCard'), state.labels.toolCards, config.toolCard);
@@ -1235,7 +1253,7 @@ declare function acquireVsCodeApi(): {
 			const mode = config.sandboxMode ? ` · mode: ${shortName(config.sandboxMode)}` : '';
 			note.textContent =
 				environment.sandbox === 'none'
-					? `${where} · ${sandbox}${mode} — shell commands are refused unless the sandbox mode is ${shortName('danger-full-access')} and network access is on.`
+					? `${where} · ${sandbox}${mode} — only No sandbox can be used; shell commands still need network access on.`
 					: `${where} · ${sandbox}${mode}`;
 		}
 	}

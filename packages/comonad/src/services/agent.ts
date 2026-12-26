@@ -780,6 +780,9 @@ export class Agent extends Service {
 				if (input.policy?.workMode && input.policy.capabilities === undefined) {
 					policy.capabilities = [...MODE_CAPS[input.policy.workMode]];
 				}
+				if (this.ctx.host.sandboxKind() === 'none') {
+					policy.sandboxMode = 'danger-full-access';
+				}
 				session.policy = policy;
 			}
 			if (session.modelContext && !this.ctx.sessions.verifyModelContext(session)) {

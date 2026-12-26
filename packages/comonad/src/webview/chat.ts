@@ -224,10 +224,19 @@ declare global {
 			row.type = 'button';
 			row.className = 'pill-choice';
 			row.dataset.value = item.id;
-			row.dataset.tip = item.description ? item.label + ' — ' + item.description : item.label;
+			row.disabled = item.disabled === true;
+			row.setAttribute('aria-disabled', String(row.disabled));
+			row.dataset.tip = item.disabled
+				? item.disabledReason || 'This choice is unavailable on this host.'
+				: item.description
+					? item.label + ' — ' + item.description
+					: item.label;
 			row.innerHTML = '<span class="pill-choice-label">' + esc((item.id === current ? '✓ ' : '') + (item.label || item.id)) + '</span>';
 			row.classList.toggle('is-on', item.id === current);
 			row.addEventListener('click', () => {
+				if (row.disabled) {
+					return;
+				}
 				closeMenu(entry);
 				if (item.id !== entry.current) {
 					entry.send(item.id);
@@ -6264,7 +6273,24 @@ declare global {
 		renderChats();
 		fillPill(modePill, state.modes, state.mode, 'Work mode — what the agent may do');
 		fillPill(approvalPill, state.approvals, state.approval, 'Tool approval policy — what happens to a call no rule matched');
-		fillPill(sandboxPill, state.sandboxes, state.sandboxMode, 'Sandbox mode — how far reads and writes may reach');
+		const sandboxLocked = state.sandbox === 'none';
+		const sandboxItems = (state.sandboxes || []).map((item?: any) =>
+			sandboxLocked && item.id !== 'danger-full-access'
+				? {
+						...item,
+						disabled: true,
+						disabledReason: 'This host has no OS sandbox, so only No sandbox can be used.',
+					}
+				: item,
+		);
+		fillPill(
+			sandboxPill,
+			sandboxItems,
+			state.sandboxMode,
+			sandboxLocked
+				? 'Sandbox mode — this host has no OS sandbox, so only No sandbox can be used'
+				: 'Sandbox mode — how far reads and writes may reach',
+		);
 		fillGenerations();
 		// Switching the display form, the tool card mode or the process default redraws what is on
 		// screen — never during a turn, where the transcript is being written to. A mode change also
@@ -6314,11 +6340,9 @@ declare global {
 		environmentChip.hidden = !noSandbox;
 		environmentChip.textContent = noSandbox ? (state.remote ? 'remote · no OS sandbox' : 'no OS sandbox') : '';
 		environmentChip.dataset.tip = noSandbox
-			? state.sandboxMode === 'danger-full-access'
-				? state.network
-					? 'No OS sandbox on this host; the No sandbox mode runs shell commands unconfined.'
-					: 'No OS sandbox on this host, so the network access policy cannot be enforced.\nShell commands are refused until network is on; then the No sandbox mode runs them unconfined.'
-				: 'No OS sandbox on this host — shell commands are refused.\nChoose No sandbox with network on to run them unconfined.'
+			? state.network
+				? 'No OS sandbox on this host, so only No sandbox can be used.\nWritable shell commands run unconfined.'
+				: 'No OS sandbox on this host, so only No sandbox can be used.\nThe network access policy cannot be enforced; shell commands are refused until network is on.'
 			: '';
 		refreshTip();
 		renderChatNotice();
