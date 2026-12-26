@@ -4,6 +4,10 @@ All notable changes to the "comonad" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.3.1] — 2026-12-26
+
+- Enforce No sandbox mode on hosts without an OS sandbox
+
 ## [1.3.0] — 2026-12-24
 
 - Update changelog and remove session title from chat UI
