@@ -17,4 +17,4 @@ The recommended install is the **Comonad Extension Pack** (`zeroDtree.comonad-ex
 Install this extension on the client when a remote window should keep keys and model traffic on your computer.
 The workspace extension `zeroDtree.comonad` still has to be installed on the remote.
 
-See the [main README](https://github.com/zeroDtree/comonad-vscode-extension#readme) and the [Models guide](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html).
+See the [main README](https://github.com/zeroDtree/comonad#readme) and the [Models guide](https://blog.zerodtree.com/comonad/guide/models.html).

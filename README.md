@@ -1,3 +1,5 @@
+> **Comonad has moved to [zeroDtree/comonad](https://github.com/zeroDtree/comonad).** This README describes the earlier VS Code extension. For current installation instructions, see the [English](https://blog.zerodtree.com/comonad/) or [中文](https://blog.zerodtree.com/comonad/zh/) guide.
+
 <div align="center">
 
 <a href="https://github.com/zeroDtree/comonad-vscode-extension"><img src="https://raw.githubusercontent.com/zeroDtree/comonad-vscode-extension/main/packages/comonad/resources/icon.png" width="112" alt="Comonad"></a>
@@ -14,7 +16,7 @@ No provider is configured out of the box.
 [![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.137-007ACC)](https://code.visualstudio.com/)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE)
 
-**[Docs](https://blog.zerodtree.com/comonad-vscode-extension/)** &nbsp;·&nbsp; **[Marketplace](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack)** &nbsp;·&nbsp; **English** · [中文](https://blog.zerodtree.com/comonad-vscode-extension/zh/)
+**[Docs](https://blog.zerodtree.com/comonad/)** &nbsp;·&nbsp; **[Marketplace](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack)** &nbsp;·&nbsp; **English** · [中文](https://blog.zerodtree.com/comonad/zh/)
 
 </div>
 
@@ -61,7 +63,7 @@ To build and install both VSIX files locally:
 
 Open **Settings → Models**.
 Add a preset or a custom endpoint, then save the key.
-See [Models](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html).
+See [Models](https://blog.zerodtree.com/comonad/guide/models.html).
 
 ### 3 · Open chat
 
@@ -87,32 +89,32 @@ flowchart LR
 
 | Feature | What you get |
 | --- | --- |
-| [Models](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html) | A preset for a major API, or a custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini |
-| [Local and remote hosts](https://blog.zerodtree.com/comonad-vscode-extension/guide/remote.html) | Remote providers run on the workspace host; **Comonad Local Model Host** keeps local-provider keys and model HTTP on your computer |
-| [Safety](https://blog.zerodtree.com/comonad-vscode-extension/guide/safety.html) | **Work mode**, **tool approval** and **sandbox mode** decide which tools exist, whether a call runs, and the read/write range |
-| [Checkpoints and review](https://blog.zerodtree.com/comonad-vscode-extension/guide/checkpoints.html) | File-tool writes are journaled per file and reviewed with **Keep**, **Undo** or **Review**; shell writes are not journaled |
-| [Decision trace](https://blog.zerodtree.com/comonad-vscode-extension/guide/audit.html) | `/audit <call_id>` reconstructs the decision path of one tool call |
-| [Extending](https://blog.zerodtree.com/comonad-vscode-extension/guide/extend.html) | Cordis plugins, `SKILL.md` skills, orchestration and MCP |
+| [Models](https://blog.zerodtree.com/comonad/guide/models.html) | A preset for a major API, or a custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini |
+| [Local and remote hosts](https://blog.zerodtree.com/comonad/guide/remote.html) | Remote providers run on the workspace host; **Comonad Local Model Host** keeps local-provider keys and model HTTP on your computer |
+| [Safety](https://blog.zerodtree.com/comonad/guide/safety.html) | **Work mode**, **tool approval** and **sandbox mode** decide which tools exist, whether a call runs, and the read/write range |
+| [Checkpoints and review](https://blog.zerodtree.com/comonad/guide/checkpoints.html) | File-tool writes are journaled per file and reviewed with **Keep**, **Undo** or **Review**; shell writes are not journaled |
+| [Decision trace](https://blog.zerodtree.com/comonad/guide/audit.html) | `/audit <call_id>` reconstructs the decision path of one tool call |
+| [Extending](https://blog.zerodtree.com/comonad/guide/extend.html) | Cordis plugins, `SKILL.md` skills, orchestration and MCP |
 
 ## Documentation
 
-The full guide is at **<https://blog.zerodtree.com/comonad-vscode-extension/>**.
-The source lives in [`docs/`](https://github.com/zeroDtree/comonad-vscode-extension/tree/main/docs).
+The full guide is at **<https://blog.zerodtree.com/comonad/>**.
+The source lives in [`docs/`](https://github.com/zeroDtree/comonad/tree/main/docs).
 
 | Start | What it covers |
 | --- | --- |
-| [Chat](https://blog.zerodtree.com/comonad-vscode-extension/guide/chat.html) | Sessions, composer, transcript, tool cards, `@` references |
-| [Models](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html) | Providers, wires, local and remote refs |
-| [Safety](https://blog.zerodtree.com/comonad-vscode-extension/guide/safety.html) | Modes, approval policies, rules, sandboxing, secrets |
-| [Decision trace](https://blog.zerodtree.com/comonad-vscode-extension/guide/audit.html) | `/audit <call_id>` and the record behind each tool call |
-| [Context](https://blog.zerodtree.com/comonad-vscode-extension/guide/context.html) | Window budget and proactive compaction |
-| [Graphs](https://blog.zerodtree.com/comonad-vscode-extension/guide/graphs.html) | The Mermaid turn loop |
-| [Orchestration](https://blog.zerodtree.com/comonad-vscode-extension/guide/orchestration.html) | Task graph, 14 roles, delegation, acceptance |
-| [Checkpoints and review](https://blog.zerodtree.com/comonad-vscode-extension/guide/checkpoints.html) | Journal, Keep/Undo, restore points |
-| [Skills](https://blog.zerodtree.com/comonad-vscode-extension/guide/skills.html) | `SKILL.md` folders and `$name` mentions |
-| [Extending](https://blog.zerodtree.com/comonad-vscode-extension/guide/extend.html) | Plugins, hooks, subagent roles, MCP |
-| [Remote and containers](https://blog.zerodtree.com/comonad-vscode-extension/guide/remote.html) | Remote SSH, WSL and Dev Containers |
-| [Reference](https://blog.zerodtree.com/comonad-vscode-extension/reference/commands.html) | Commands, tools and settings |
+| [Chat](https://blog.zerodtree.com/comonad/guide/chat.html) | Sessions, composer, transcript, tool cards, `@` references |
+| [Models](https://blog.zerodtree.com/comonad/guide/models.html) | Providers, wires, local and remote refs |
+| [Safety](https://blog.zerodtree.com/comonad/guide/safety.html) | Modes, approval policies, rules, sandboxing, secrets |
+| [Decision trace](https://blog.zerodtree.com/comonad/guide/audit.html) | `/audit <call_id>` and the record behind each tool call |
+| [Context](https://blog.zerodtree.com/comonad/guide/context.html) | Window budget and proactive compaction |
+| [Graphs](https://blog.zerodtree.com/comonad/guide/graphs.html) | The Mermaid turn loop |
+| [Orchestration](https://blog.zerodtree.com/comonad/guide/orchestration.html) | Task graph, 14 roles, delegation, acceptance |
+| [Checkpoints and review](https://blog.zerodtree.com/comonad/guide/checkpoints.html) | Journal, Keep/Undo, restore points |
+| [Skills](https://blog.zerodtree.com/comonad/guide/skills.html) | `SKILL.md` folders and `$name` mentions |
+| [Extending](https://blog.zerodtree.com/comonad/guide/extend.html) | Plugins, hooks, subagent roles, MCP |
+| [Remote and containers](https://blog.zerodtree.com/comonad/guide/remote.html) | Remote SSH, WSL and Dev Containers |
+| [Reference](https://blog.zerodtree.com/comonad/reference/commands.html) | Commands, tools and settings |
 
 ## Development
 
